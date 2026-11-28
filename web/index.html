@@ -544,10 +544,10 @@ button[data-act="refresh-news-signal"]{width:30px!important;height:30px!importan
 "use strict";
 const API="https://lamar-trading-bot.vercel.app/api";
 const PLANS=[
- {key:"weekly",title:"Weekly",price:"USD 9.23",description:"7 days · 5 analyses per day"},
- {key:"monthly",title:"Monthly",price:"USD 25.21",description:"1 month · 10 analyses per day"},
- {key:"three_months",title:"3 Months",price:"USD 63.69",description:"3 months · 30 analyses per day",badge:"MOST POPULAR"},
- {key:"six_months",title:"6 Months",price:"USD 127.38",description:"6 months · 50 analyses per day"}
+ {key:"weekly",title:"Weekly",price:"USD 9.23",localPrice:"UGX 39,900",description:"7 days · 5 analyses per day"},
+ {key:"monthly",title:"Monthly",price:"USD 25.21",localPrice:"UGX 108,800",description:"1 month · 10 analyses per day"},
+ {key:"three_months",title:"3 Months",price:"USD 63.69",localPrice:"UGX 274,900",description:"3 months · 30 analyses per day",badge:"MOST POPULAR"},
+ {key:"six_months",title:"6 Months",price:"USD 127.38",localPrice:"UGX 549,700",description:"6 months · 50 analyses per day"}
 ];
 const GROUPS=[
  {name:"Major Forex",items:["EURUSD","GBPUSD","USDJPY","USDCHF","USDCAD","AUDUSD","NZDUSD"]},
@@ -580,7 +580,7 @@ const state={
  newsSignal:null,newsSignalBusy:false,newsSignalError:"",
  selectedInstrument:"EURUSD",instrumentPickerOpen:false,instrumentSearch:"",focus:"DAY TRADE",focusPickerOpen:false,timeframeSelectorOpen:false,optionalTimeframes:[],images:{H4:"",M15:"","1D":"","1H":"","5M":"","1M":""},analysisBusy:false,analysisError:"",analysisResult:null,
  communityPosts:[],communityBusy:false,communityError:"",communityCanPost:false,communityImage:"",communityMeta:null,communityProfile:null,communityProfileError:"",communityMembers:[],communityMembersLoading:false,communityMemberDirection:"followers",communityMembersError:"",communityFollowBusyId:"",profileAvatarBusy:false,activeCommentsPostId:"",communityComments:[],
- toolsTab:"TOOLS",selectedPlan:"monthly",lessons:[],lessonProgress:[],selectedLessonId:"",selectedQuizOption:null,quizFeedback:"",journal:[],toolError:"",toolNotice:"",
+ toolsTab:"TOOLS",selectedPlan:"monthly",relworxBusy:false,relworxChecking:false,relworxPhone:"",relworxMessage:"",relworxPayment:(()=>{try{const ref=sessionStorage.getItem("lm_relworx_pending_ref");return ref?{customer_reference:ref,plan:""}:null}catch(_){return null}})(),lessons:[],lessonProgress:[],selectedLessonId:"",selectedQuizOption:null,quizFeedback:"",journal:[],toolError:"",toolNotice:"",
  autoTrader:null,autoTraderError:"",autoTraderBusy:false,marketSelectedSymbol:"",marketInterval:"15min",marketCandles:[],marketChartBusy:false,marketChartError:"",marketChartUpdatedAt:"",marketAlerts:[],marketAlertsError:"",chatMessages:[],chatConversationId:"",chatBusy:false,chatTyping:false,chatError:"",chatLoading:false,chatSupportStatus:"bot",chatAssignedAgent:"",chatConversations:[],chatAgentIsAgent:false,chatAgentDisplayName:"",chatAgentScreen:"customer",chatAgentConversationId:"",chatAgentQueue:[],chatAgentQueueLoading:false,chatAgentQueueError:"",chatAgentActiveCount:0,chatAgentMaxActiveChats:1,chatAgentBusyId:"",chatAgentMessages:[],chatAgentLoading:false,chatAgentReplyDraft:"",chatAgentReplyBusy:false,chatAgentResolved:false,chatBotAvatarDataUrl:"",chatBotIsOwner:false,adminMonitor:null,adminMonitorBusy:false,adminMonitorError:"",adminMonitorConversationId:"",adminMonitorScrollTop:0,googleNonce:"",googleScriptLoading:false,
  appearance:localStorage.getItem("lm_appearance")||"blue",notifications:localStorage.getItem("lm_web_notifications")==="true",communityDraft:"",communityUserId:"",chatDraft:"",chatAttachment:"",chatUploadBusy:false,chatVoiceActive:false,supabaseClient:null,autoTraderTab:"OVERVIEW",autoTraderLinkCode:"",autoTraderLinkExpires:"",autoTraderSelectedPlan:"3 Months"
 };
@@ -897,12 +897,61 @@ function communityMembersView(){
 function subHeader(title,subtitle){
  return '<div class="sub-header-row"><button class="btn outline sub-header-back" data-act="back">← BACK</button><div class="sub-header-copy"><h1>'+safe(title)+'</h1><p>'+safe(subtitle)+'</p></div></div>'
 }
+async function startRelworxCheckout(){
+ if(state.relworxBusy)return;
+ const field=$("#relworx-msisdn");
+ const msisdn=String(field?.value||state.relworxPhone||"").trim();
+ state.relworxPhone=msisdn;
+ if(!msisdn){state.relworxMessage="Enter your Uganda MTN or Airtel mobile money number.";render();return}
+ state.relworxBusy=true;state.relworxChecking=false;state.relworxMessage="Sending a secure payment approval prompt to your phone…";state.relworxPayment=null;
+ try{sessionStorage.removeItem("lm_relworx_pending_ref")}catch(_){}
+ render();
+ try{
+  const result=await api("/relworx?action=create",{method:"POST",body:{plan:state.selectedPlan,msisdn},timeout:45000});
+  if(!result.customer_reference||!result.internal_reference)throw new Error(result.message||"Relworx did not return a valid payment reference.");
+  state.relworxPayment={customer_reference:result.customer_reference,plan:result.plan||state.selectedPlan,amount_ugx:result.amount_ugx||0};
+  try{sessionStorage.setItem("lm_relworx_pending_ref",result.customer_reference)}catch(_){}
+  state.relworxMessage=result.message||"Approve the payment prompt on your phone, then check the payment status.";
+ }catch(e){state.relworxMessage=e.message||"Relworx checkout could not be started."}
+ finally{state.relworxBusy=false;render()}
+}
+async function checkRelworxPaymentStatus(){
+ if(!state.relworxPayment?.customer_reference||state.relworxChecking)return;
+ state.relworxChecking=true;state.relworxMessage="Checking the payment directly with Relworx…";render();
+ try{
+  const ref=state.relworxPayment.customer_reference;
+  const result=await api("/relworx?action=status&customer_reference="+encodeURIComponent(ref),{timeout:30000});
+  if(result.status==="completed"||result.active){
+   state.relworxMessage="Payment confirmed. Your LM Analyzer subscription is now active on this account.";
+   state.relworxPayment=null;
+   try{sessionStorage.removeItem("lm_relworx_pending_ref")}catch(_){}
+   await loadProfile();
+  }else if(result.status==="failed"||result.status==="reversed"){
+   state.relworxMessage="Relworx reports that this payment did not complete. Start a new checkout to try again.";
+   state.relworxPayment=null;
+   try{sessionStorage.removeItem("lm_relworx_pending_ref")}catch(_){}
+  }else{
+   state.relworxMessage=result.message||"Payment is still pending. Approve the prompt on your phone and check again.";
+  }
+ }catch(e){state.relworxMessage=e.message||"Could not check payment status."}
+ finally{state.relworxChecking=false;render()}
+}
 function plansView(){
+ const payment=state.relworxPayment;
+ const paymentBlock=payment?
+  '<div class="notice" style="margin-top:13px"><strong>PAYMENT REQUEST CREATED</strong><p class="muted small" style="line-height:1.55;margin:7px 0">A payment prompt was sent for '+safe(payment.plan||"your selected plan")+(payment.amount_ugx?' · UGX '+Number(payment.amount_ugx).toLocaleString():"")+'. Approve the prompt on your phone. The subscription stays inactive until Relworx confirms payment.</p><button type="button" class="btn full" data-act="check-relworx-status" '+(state.relworxChecking?"disabled":"")+'>'+(state.relworxChecking?"CHECKING…":"CHECK PAYMENT STATUS")+'</button></div>'
+  :'';
  return subHeader("PLANS","Choose your LM Analyzer subscription")+
- '<section class="glass card"><div class="row-between"><div><div class="eyebrow">LM ANALYZER SUBSCRIPTION</div><h2 style="font-size:20px;margin:5px 0">Choose Your Plan</h2></div><span class="pill blue">WEB + ANDROID</span></div>'+
- '<p class="muted small">A single LM Analyzer account is shared across the website and Android app. Once a website payment is collected and verified by the provider webhook, the same subscription entitlement unlocks the Android app automatically when you sign in with this account.</p>'+
- PLANS.map(p=>'<button class="plan '+(state.selectedPlan===p.key?"selected":"")+'" data-plan="'+p.key+'"><div class="plan-row"><strong>'+p.title+(p.badge?'<span class="pill gold" style="margin-left:8px">'+p.badge+'</span>':"")+'</strong><span class="price">'+p.price+'</span></div><p>'+p.description+'</p></button>').join("")+
- '<div class="divider"></div><div class="row-between"><strong>PAYMENT PROVIDER</strong><span class="pill gold">MERCHANT SETUP PENDING</span></div><p class="muted small" style="line-height:1.55">Website checkout is being prepared with Boldrails. Payment collection cannot be switched on until merchant approval, production API credentials and the verified payment webhook are in place. No money is taken from this screen yet.</p><div class="btn-row"><a class="btn outline" href="https://boldrails.com/payments/uganda" target="_blank" rel="noopener">BOLDRAILS INFORMATION ↗</a><a class="btn subtle" href="mailto:info@boldrails.com">CONTACT MERCHANT TEAM</a></div><div class="notice" style="margin-top:12px">Do not send money to a manual number or third-party account for a website subscription. The website will show a live checkout only after payment confirmation can securely activate the shared LM Analyzer subscription record.</div></section>';
+ '<section class="glass card"><div class="row-between"><div><div class="eyebrow">LM ANALYZER SUBSCRIPTION</div><h2 style="font-size:20px;margin:5px 0">Choose Your Plan</h2></div><span class="pill blue">WEBSITE CHECKOUT</span></div>'+
+ '<p class="muted small" style="line-height:1.6">Website subscriptions are collected through Relworx using Uganda MTN or Airtel Mobile Money. After Relworx confirms payment, your subscription is saved to your LM Analyzer account and is recognised by the Android app when you sign in with the same account.</p>'+
+ '<p class="muted small" style="line-height:1.6"><strong>Android purchases are separate:</strong> subscriptions purchased inside the Android app continue to use Google Play Billing. Relworx is not used by the Android app.</p>'+
+ PLANS.map(p=>'<button class="plan '+(state.selectedPlan===p.key?"selected":"")+'" data-plan="'+p.key+'"><div class="plan-row"><strong>'+p.title+(p.badge?'<span class="pill gold" style="margin-left:8px">'+p.badge+'</span>':"")+'</strong><span class="price">'+p.price+'</span></div><p>'+p.description+' · '+p.localPrice+'</p></button>').join("")+
+ '<div class="divider"></div><div class="eyebrow">PAY SECURELY WITH RELWORX</div><label class="field-label" for="relworx-msisdn" style="display:block;margin:11px 0 6px">Uganda mobile money number</label><input class="field" id="relworx-msisdn" type="tel" inputmode="tel" autocomplete="tel" placeholder="+256 7XX XXX XXX" value="'+safe(state.relworxPhone)+'" '+(state.relworxBusy?"disabled":"")+' style="width:100%;box-sizing:border-box">'+
+ '<p class="caption" style="line-height:1.5">Use the MTN or Airtel number that should receive the payment approval prompt. The amount is charged in UGX.</p>'+
+ '<button type="button" class="btn full" data-act="start-relworx-checkout" style="margin-top:10px" '+(state.relworxBusy||payment?"disabled":"")+'>'+(state.relworxBusy?"SENDING PAYMENT PROMPT…":"PAY SECURELY WITH RELWORX")+'</button>'+
+ (state.relworxMessage?'<div class="'+(/error|could not|invalid|failed/i.test(state.relworxMessage)?"error":"notice")+'" style="margin-top:11px">'+safe(state.relworxMessage)+'</div>':"")+
+ paymentBlock+
+ '<div class="notice" style="margin-top:13px">Do not close the payment page until you have checked the result. LM Analyzer only activates a website subscription after the Relworx transaction is verified by the backend. A pending or cancelled prompt never unlocks paid access.</div></section>';
 }
 function analyzerView(){const p=profile(),selected=state.selectedInstrument,q=(state.instrumentSearch||"").trim().toUpperCase();const groups=GROUPS.map(g=>({...g,items:g.items.filter(x=>x.toUpperCase().includes(q))})).filter(g=>g.items.length);const picker=state.instrumentPickerOpen?'<div class="instrument-overlay" style="position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.78);backdrop-filter:blur(12px);display:flex;align-items:center;justify-content:center;padding:16px"><section class="glass card" style="width:min(560px,100%);max-height:84vh;display:flex;flex-direction:column;padding:20px;border:1px solid var(--border);box-shadow:0 24px 80px rgba(0,0,0,.55)"><div class="row-between"><div><h2 class="section-title" style="font-size:22px">Choose Instrument</h2><div class="muted small">Search or scroll to select the market you want analysed.</div></div><button class="btn outline" data-act="close-instrument-picker" aria-label="Close instrument picker">×</button></div><input id="instrument-search" type="search" value="'+safe(state.instrumentSearch||"")+'" placeholder="Search instrument…" autocomplete="off" style="width:100%;margin:16px 0;padding:13px 15px;border-radius:14px;border:1px solid var(--border);background:rgba(255,255,255,.06);color:var(--white);font:inherit;outline:none"><div style="overflow-y:auto;min-height:0;flex:1">'+(groups.length?groups.map(g=>'<div class="eyebrow" style="color:var(--bright);padding:10px 4px 6px">'+safe(g.name)+'</div>'+g.items.map(x=>'<button data-instrument="'+safe(x)+'" style="width:100%;display:flex;align-items:center;gap:12px;padding:14px 13px;margin-bottom:7px;text-align:left;border:1px solid '+(selected===x?'var(--bright)':'var(--border)')+';border-radius:13px;background:'+(selected===x?'rgba(40,130,255,.16)':'rgba(255,255,255,.035)')+';color:var(--white);font:inherit"><span style="color:var(--bright)">◆</span><strong style="flex:1">'+safe(x)+'</strong>'+(selected===x?'<span style="color:#35d18a;font-size:18px">✓</span>':'')+'</button>').join("")).join(""):'<div class="muted small" style="text-align:center;padding:28px 10px">No instrument found. Try another symbol.</div>')+'</div></section></div>':'';return subHeader("LM ANALYZER","4H + 15M chart intelligence")+'<section class="glass card"><div class="row-between"><div><strong>'+safe(p.full_name||"Trader")+'</strong><div class="muted small">'+safe(p.email||"")+'</div></div><span class="pill '+(canAnalyze()?"green":"gold")+'">'+safe(isOwner()?"UNLIMITED":allowanceText())+'</span></div>'+(canAnalyze()?"":'<div class="notice">Your analysis allowance is unavailable or expired. Choose a paid plan to continue.</div><button class="btn full" data-sub="PLANS" style="margin-top:9px">VIEW PLANS</button>')+'</section><section class="glass card" style="margin-top:12px"><h2 class="section-title">Market selection</h2><div class="field-wrap"><label class="field-label">Choose instrument</label><button class="btn outline full" data-act="open-instrument-picker" style="display:flex;justify-content:space-between;align-items:center;min-height:50px"><strong>'+safe(selected)+'</strong><span>⌕ &nbsp; CHANGE</span></button><div class="caption" style="margin-top:7px">Selected instrument: <strong>'+safe(selected)+'</strong></div></div><div class="field-wrap"><label class="field-label">Trade focus</label><button type="button" class="btn outline full lm-selector-button" data-act="open-focus-selector"><strong>'+safe(state.focus)+'</strong><span>⌄</span></button></div></section><section class="glass card" style="margin-top:12px"><h2 class="section-title">Chart evidence</h2></div></section><section class="glass card" style="margin-top:12px"><h2 class="section-title">Chart evidence</h2><div class="upload-grid" style="margin-top:12px">'+uploadBox("H4","4H · Higher timeframe")+uploadBox("M15","15M · Execution timeframe")+'</div><div class="field-wrap"><label class="field-label">Choose Other Timeframes</label><button type="button" class="lm-timeframe-selector" data-act="open-timeframe-selector"><span class="plus">+</span><span class="lm-timeframe-selector-copy"><strong>Choose Other Timeframes</strong><small>'+ (state.optionalTimeframes.length?state.optionalTimeframes.length+" selected · tap to edit":"Optional · select additional chart timeframes") +'</small></span><span>›</span></button><div class="upload-grid" style="margin-top:10px">'+state.optionalTimeframes.map(x=>uploadBox(x,x+" · Optional chart")).join("")+'</div></div><button class="btn full" style="margin-top:17px" data-act="submit-analysis" '+(state.analysisBusy||!canAnalyze()?"disabled":"")+'>'+(state.analysisBusy?"ANALYSING…":"ANALYSE CHARTS")+'</button>'+(state.analysisError?'<div class="error">'+safe(state.analysisError)+'</div>':"")+(state.analysisResult?resultView(state.analysisResult):"")+'</section>'+picker+focusSelectorModal()+timeframeSelectorModal()}
 
@@ -1587,6 +1636,8 @@ document.addEventListener("click",async e=>{
  if(a==="save-journal"){const body={action:"journal",instrument:$("journal-instrument").value.trim().toUpperCase(),direction:$("journal-direction").value,account_balance:Number($("journal-balance").value),risk_percent:Number($("journal-risk").value),entry_price:Number($("journal-entry").value)||null,stop_loss:Number($("journal-stop").value)||null,take_profit:Number($("journal-target").value)||null,outcome:$("journal-outcome").value,notes:$("journal-notes").value};await api("/trader_tools?action=journal",{method:"POST",body});showMsg("Journal entry saved.","success");await loadJournal()}
  if(a==="send-feedback"){await api("/trader_tools?action=feedback",{method:"POST",body:{action:"feedback",category:$("feedback-type").value,message:$("feedback-message").value}});showMsg("Feedback submitted.","success")}
  if(a==="android-purchase")showMsg("Open LM Analyzer on Android and select the same plan to complete Google Play checkout. No browser payment has been started.","notice");
+ if(a==="start-relworx-checkout")await startRelworxCheckout();
+ if(a==="check-relworx-status")await checkRelworxPaymentStatus();
  if(a==="test-notification"){if(!("Notification"in window))throw new Error("This browser does not support desktop notifications.");const permission=await Notification.requestPermission();if(permission==="granted")new Notification("LM Analyzer",{body:"Browser notification test."});else throw new Error("Notification permission was not granted.")}
  }catch(err){showMsg(err.message,"error")}return}
  const adminConversation=e.target.closest("[data-admin-monitor]");if(adminConversation){const scroll=$(".admin-monitor-scroll");if(scroll)state.adminMonitorScrollTop=scroll.scrollTop;state.adminMonitorConversationId=state.adminMonitorConversationId===adminConversation.dataset.adminMonitor?"":adminConversation.dataset.adminMonitor;await loadAdminMonitorWeb(true);return}
