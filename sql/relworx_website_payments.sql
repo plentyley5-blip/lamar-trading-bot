@@ -103,12 +103,16 @@ BEGIN
        AND status = 'active'
        AND expires_at > NOW();
 
-    v_start := GREATEST(COALESCE(v_existing_expiry, NOW()), NOW());
+    -- Keep the new row immediately active for the existing quota reader,
+    -- while preserving any already-paid remaining time in the expiry date.
+    v_start := NOW();
 
     IF COALESCE(v_order.duration_days, 0) > 0 THEN
-        v_expires := v_start + make_interval(days => v_order.duration_days);
+        v_expires := GREATEST(COALESCE(v_existing_expiry, NOW()), NOW())
+                     + make_interval(days => v_order.duration_days);
     ELSE
-        v_expires := v_start + make_interval(months => v_order.duration_months);
+        v_expires := GREATEST(COALESCE(v_existing_expiry, NOW()), NOW())
+                     + make_interval(months => v_order.duration_months);
     END IF;
 
     INSERT INTO public.subscriptions (
