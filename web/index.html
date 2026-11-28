@@ -908,10 +908,12 @@ async function startRelworxCheckout(){
  render();
  try{
   const result=await api("/relworx?action=create",{method:"POST",body:{plan:state.selectedPlan,msisdn},timeout:45000});
-  if(!result.customer_reference||!result.internal_reference)throw new Error(result.message||"Relworx did not return a valid payment reference.");
+  if(!result.customer_reference)throw new Error(result.message||"Relworx did not return a payment reference.");
   state.relworxPayment={customer_reference:result.customer_reference,plan:result.plan||state.selectedPlan,amount_ugx:result.amount_ugx||0};
   try{sessionStorage.setItem("lm_relworx_pending_ref",result.customer_reference)}catch(_){}
-  state.relworxMessage=result.message||"Approve the payment prompt on your phone, then check the payment status.";
+  state.relworxMessage=result.internal_reference
+   ?(result.message||"Approve the payment prompt on your phone, then check the payment status.")
+   :(result.message||"Relworx is still confirming this payment request. Do not submit another payment. Check the status again shortly.");
  }catch(e){state.relworxMessage=e.message||"Relworx checkout could not be started."}
  finally{state.relworxBusy=false;render()}
 }
