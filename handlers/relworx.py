@@ -381,8 +381,11 @@ def verify_webhook_signature(handler, payload):
 
 
 def handle_create(handler):
-    token = extract_bearer_token(handler)
-    user = verify_access_token(token) if token else None
+    try:
+        token = extract_bearer_token(handler)
+        user = verify_access_token(token)
+    except ValueError as exc:
+        return send_json(handler, 401, {"error": str(exc)[:240]})
     if not isinstance(user, dict) or not user.get("id"):
         return send_json(handler, 401, {"error": "Please sign in again."})
 
@@ -445,8 +448,11 @@ def handle_create(handler):
 
 
 def handle_status(handler, params):
-    token = extract_bearer_token(handler)
-    user = verify_access_token(token) if token else None
+    try:
+        token = extract_bearer_token(handler)
+        user = verify_access_token(token)
+    except ValueError as exc:
+        return send_json(handler, 401, {"error": str(exc)[:240]})
     if not isinstance(user, dict) or not user.get("id"):
         return send_json(handler, 401, {"error": "Please sign in again."})
 
@@ -509,7 +515,13 @@ def handle_webhook(handler):
         return send_json(handler, 200, {"success": True, "status": "already_completed"})
     if order.get("status") != "pending":
         return send_json(handler, 200, {"success": True, "status": "not_pending"})
-    if internal_reference != str(order.get("relworx_internal_reference") or ""):
+    saved_internal_reference = str(order.get("relworx_internal_reference") or "").strip()
+    if not saved_internal_reference:
+        # Relworx can call the webhook immediately after accepting the request,
+        # before the create handler has saved its internal reference. A 503
+        # tells Relworx to retry after the order update commits.
+        return send_json(handler, 503, {"error": "Payment request is still being finalized. Please retry this webhook."})
+    if internal_reference != saved_internal_reference:
         return send_json(handler, 401, {"error": "Relworx internal reference does not match the saved order."})
 
     if state in ("failed", "failure", "cancelled", "canceled", "reversed", "invalid"):
