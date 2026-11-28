@@ -1521,6 +1521,10 @@ function render(){
  const oldChatScrollTop=oldChatBox?oldChatBox.scrollTop:0;
  const oldChatWasAtBottom=oldChatBox?oldChatBox.scrollHeight-oldChatBox.scrollTop-oldChatBox.clientHeight<90:false;
  if(oldChatDraft&&!state.chatBusy)state.chatDraft=oldChatDraft.value;
+ const oldRelworxPhoneField=state.sub==="PLANS"?$("relworx-msisdn"):null;
+ const relworxPhoneHadFocus=!!oldRelworxPhoneField&&document.activeElement===oldRelworxPhoneField;
+ const relworxPhoneSelection=oldRelworxPhoneField?{start:oldRelworxPhoneField.selectionStart,end:oldRelworxPhoneField.selectionEnd}:null;
+ if(oldRelworxPhoneField&&!state.relworxBusy)state.relworxPhone=oldRelworxPhoneField.value;
  applyAppearance();
  const root=$("app");
  if(!state.token||!state.profile){
@@ -1547,6 +1551,17 @@ function render(){
  }
  let body=state.sub?subView():({HOME:homeView,TRADE:tradeView,COMMUNITY:communityView,MARKETS:marketsView,TOOLS:toolsView,PROFILE:profileView}[state.page]||homeView)();
  root.innerHTML=state.sub==="LIVE_CHAT"?'<div class="chat-app-shell"><main class="chat-app-content">'+body+'</main></div>':'<div class="shell"><main class="content">'+body+'</main></div>'+(!state.sub?nav():"");
+ if(relworxPhoneHadFocus){
+  requestAnimationFrame(()=>{
+   if(state.sub!=="PLANS"||state.relworxBusy)return;
+   const field=$("relworx-msisdn");
+   if(!field)return;
+   try{
+    field.focus({preventScroll:true});
+    if(relworxPhoneSelection&&typeof field.setSelectionRange==="function")field.setSelectionRange(relworxPhoneSelection.start,relworxPhoneSelection.end);
+   }catch(_){field.focus()}
+  });
+ }
  if(preserveCustomerChat){
   requestAnimationFrame(()=>{
    if(state.sub!=="LIVE_CHAT"||state.chatAgentIsAgent)return;
