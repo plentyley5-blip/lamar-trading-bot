@@ -183,6 +183,14 @@ def relworx_config():
     return api_key, account_no
 
 
+class RelworxAPIError(RuntimeError):
+    """Safe, structured upstream API failure; never includes request credentials."""
+    def __init__(self, status, message):
+        self.upstream_status = int(status)
+        self.safe_message = str(message or "Relworx rejected the request.")[:240]
+        super().__init__(self.safe_message)
+
+
 def relworx_api(path, method="GET", payload=None):
     api_key, _account_no = relworx_config()
     headers = {
@@ -213,9 +221,14 @@ def relworx_api(path, method="GET", payload=None):
         except json.JSONDecodeError:
             result = {}
         message = result.get("message") or result.get("error") or "Relworx rejected the payment request."
-        raise RuntimeError(str(message)[:240]) from exc
+        # Log only the upstream status and a bounded provider message. Never log
+        # authorization headers, API keys, phone numbers, or payment payloads.
+        safe_message = re.sub(r"[\\r\\n\\t]+", " ", str(message))[:240]
+        print("RELWORX_UPSTREAM_ERROR status=%s message=%s" % (exc.code, safe_message))
+        raise RelworxAPIError(exc.code, safe_message) from exc
     except (urllib.error.URLError, TimeoutError) as exc:
-        raise RuntimeError("Relworx is temporarily unavailable. Try again shortly.") from exc
+        print("RELWORX_TRANSPORT_ERROR type=%s" % type(exc).__name__)
+        raise RuntimeError("Relworx connection failed. Please try again shortly.") from exc
 
 
 def create_payment_order(user_id, plan_key, plan, amount_ugx, merchant_reference):
@@ -568,9 +581,17 @@ class handler(BaseHTTPRequestHandler):
             return send_json(self, 400, {"error": "Unknown Relworx action."})
         except ValueError as exc:
             return send_json(self, 400, {"error": str(exc)[:240]})
+        except RelworxAPIError as exc:
+            # Preserve a meaningful upstream status for diagnostics. 502 means
+            # our backend reached Relworx but Relworx rejected/failed the call.
+            return send_json(self, 502, {
+                "error": "Relworx API error: " + exc.safe_message,
+                "upstream_status": exc.upstream_status,
+            })
         except RuntimeError as exc:
             return send_json(self, 503, {"error": str(exc)[:240]})
-        except Exception:
+        except Exception as exc:
+            print("RELWORX_HANDLER_ERROR type=%s" % type(exc).__name__)
             return send_json(self, 500, {"error": "Relworx payment could not be processed."})
 
     def log_message(self, *_args):
