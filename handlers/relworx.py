@@ -183,6 +183,10 @@ def relworx_config():
     return api_key, account_no
 
 
+class RelworxTransportError(RuntimeError):
+    """The provider request timed out or could not establish a connection."""
+
+
 class RelworxAPIError(RuntimeError):
     """Safe, structured upstream API failure; never includes request credentials."""
     def __init__(self, status, message):
@@ -228,7 +232,7 @@ def relworx_api(path, method="GET", payload=None):
         raise RelworxAPIError(exc.code, safe_message) from exc
     except (urllib.error.URLError, TimeoutError) as exc:
         print("RELWORX_TRANSPORT_ERROR type=%s" % type(exc).__name__)
-        raise RuntimeError("Relworx connection failed. Please try again shortly.") from exc
+        raise RelworxTransportError("Relworx did not respond before the connection timed out.") from exc
 
 
 def create_payment_order(user_id, plan_key, plan, amount_ugx, merchant_reference):
@@ -441,6 +445,32 @@ def handle_create(handler):
             merchant_reference,
             {"relworx_internal_reference": internal_reference},
         )
+    except RelworxTransportError:
+        # A timed-out POST is ambiguous: Relworx may have accepted the request
+        # even though its response never reached us. Never mark it failed or
+        # blindly submit a second charge. Reconcile by our unique customer ref.
+        recovered = {}
+        try:
+            recovered = get_relworx_status(merchant_reference)
+        except Exception:
+            pass
+        recovered_internal = str(recovered.get("internal_reference") or "").strip()
+        if recovered_internal:
+            update_order(
+                merchant_reference,
+                {"relworx_internal_reference": recovered_internal},
+            )
+            return send_json(handler, 200, {
+                "success": True, "status": "pending",
+                "customer_reference": merchant_reference,
+                "internal_reference": recovered_internal,
+                "message": "Relworx accepted the request. Approve the payment prompt on your phone and check its status.",
+            })
+        return send_json(handler, 202, {
+            "success": True, "status": "pending",
+            "customer_reference": merchant_reference,
+            "message": "Relworx did not return a confirmation in time. We are safely checking this request. Do not submit another payment for this plan yet.",
+        })
     except Exception:
         try:
             update_order(merchant_reference, {"status": "failed"})
@@ -484,7 +514,25 @@ def handle_status(handler, params):
         return send_json(handler, 200, {"success": True, "status": order.get("status", "failed"), "active": False})
     internal_reference = str(order.get("relworx_internal_reference") or "").strip()
     if not internal_reference:
-        return send_json(handler, 200, {"success": True, "status": "pending", "active": False, "message": "Waiting for Relworx to finish creating the payment request."})
+        # Relworx can accept a request-payment POST even when our connection
+        # times out before its response arrives. Its status endpoint also accepts
+        # the merchant/customer reference, so reconcile without creating a new charge.
+        try:
+            recovered = get_relworx_status(customer_reference)
+        except RelworxTransportError:
+            return send_json(handler, 200, {
+                "success": True, "status": "pending", "active": False,
+                "message": "Relworx is still responding slowly. This payment request remains under verification; do not pay again.",
+            })
+        recovered_internal = str(recovered.get("internal_reference") or "").strip()
+        if not recovered_internal:
+            return send_json(handler, 200, {
+                "success": True, "status": "pending", "active": False,
+                "message": "Relworx has not confirmed this request yet. We will keep checking safely.",
+            })
+        internal_reference = recovered_internal
+        update_order(customer_reference, {"relworx_internal_reference": internal_reference})
+        order["relworx_internal_reference"] = internal_reference
 
     payment = get_relworx_status(internal_reference)
     returned_state = status_value(payment)
