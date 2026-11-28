@@ -48,7 +48,7 @@
 .auth-card-native .auth-subtitle{margin:7px 0 18px;color:var(--muted);font-size:13px}
 .auth-form-native{display:flex;flex-direction:column;gap:10px;position:relative;z-index:12;pointer-events:auto}.auth-card-native,.auth-screen{pointer-events:auto}
 .auth-input-wrap{position:relative;z-index:2;width:100%;margin:0;pointer-events:auto}
-.auth-input-native{display:block;position:relative;z-index:20;width:100%;height:56px;padding:0 20px;border:1.5px solid #294768;border-radius:7px;background:rgba(3,11,24,.18);color:#fff;font-size:18px;line-height:1.25;outline:none;opacity:1;pointer-events:auto;touch-action:manipulation;-webkit-user-select:text;user-select:text;-webkit-appearance:none;appearance:none;caret-color:#2F8CFF;-webkit-text-fill-color:#fff}
+.auth-input-native{display:block;position:relative;z-index:20;width:100%;height:56px;padding:0 20px;border:1.5px solid #294768;border-radius:7px;background:rgba(3,11,24,.18);color:#fff;font-size:18px;line-height:1.25;outline:none;opacity:1;pointer-events:auto;touch-action:pan-y;-webkit-user-select:text;user-select:text;-webkit-appearance:none;appearance:none;caret-color:#2F8CFF;-webkit-text-fill-color:#fff}
 .auth-input-native::placeholder{color:#AFC0D2;opacity:1}
 .auth-input-native:focus,.auth-input-native:focus-visible{border-color:#2F8CFF;box-shadow:0 0 0 3px rgba(47,140,255,.22);outline:2px solid rgba(47,140,255,.35);outline-offset:1px}
 .auth-password-wrap{position:relative}
@@ -578,7 +578,7 @@ const state={
  history:[],historyFilter:"ALL",selectedHistoryId:"",analysisExpandedSections:{"TRADE SETUP":true},analysisRiskOpen:false,analysisRiskForm:null,analysisRiskError:"",analysisRiskOutput:null,focusPickerOpen:false,timeframeSelectorOpen:false,quotes:[],marketCategory:"Forex",marketBusy:false,marketError:"",
  news:[],newsBusy:false,newsError:"",selectedEvent:null,selectedNewsInstrument:"",
  newsSignal:null,newsSignalBusy:false,newsSignalError:"",
- selectedInstrument:"EURUSD",instrumentPickerOpen:false,instrumentSearch:"",focus:"DAY TRADE",focusPickerOpen:false,timeframeSelectorOpen:false,optionalTimeframes:[],images:{H4:"",M15:"","1D":"","1H":"","5M":"","1M":""},imageNames:{},imageUploadBusy:{},analysisBusy:false,analysisError:"",analysisResult:null,
+ selectedInstrument:"EURUSD",instrumentPickerOpen:false,instrumentSearch:"",focus:"DAY TRADE",focusPickerOpen:false,timeframeSelectorOpen:false,optionalTimeframes:[],images:{H4:"",M15:"","1D":"","1H":"","5M":"","1M":""},imageNames:{},imageUploadBusy:{},imageErrors:{},analysisBusy:false,analysisError:"",analysisResult:null,
  communityPosts:[],communityBusy:false,communityError:"",communityCanPost:false,communityImage:"",communityMeta:null,communityProfile:null,communityProfileError:"",communityMembers:[],communityMembersLoading:false,communityMemberDirection:"followers",communityMembersError:"",communityFollowBusyId:"",profileAvatarBusy:false,activeCommentsPostId:"",communityComments:[],
  toolsTab:"TOOLS",selectedPlan:"monthly",relworxBusy:false,relworxChecking:false,relworxPhone:"",relworxMessage:"",relworxPayment:(()=>{try{const ref=sessionStorage.getItem("lm_relworx_pending_ref");return ref?{customer_reference:ref,plan:""}:null}catch(_){return null}})(),lessons:[],lessonProgress:[],selectedLessonId:"",selectedQuizOption:null,quizFeedback:"",journal:[],toolError:"",toolNotice:"",
  autoTrader:null,autoTraderError:"",autoTraderBusy:false,marketSelectedSymbol:"",marketInterval:"15min",marketCandles:[],marketChartBusy:false,marketChartError:"",marketChartUpdatedAt:"",marketAlerts:[],marketAlertsError:"",chatMessages:[],chatConversationId:"",chatBusy:false,chatTyping:false,chatError:"",chatLoading:false,chatSupportStatus:"bot",chatAssignedAgent:"",chatConversations:[],chatAgentIsAgent:false,chatAgentDisplayName:"",chatAgentScreen:"customer",chatAgentConversationId:"",chatAgentQueue:[],chatAgentQueueLoading:false,chatAgentQueueError:"",chatAgentActiveCount:0,chatAgentMaxActiveChats:1,chatAgentBusyId:"",chatAgentMessages:[],chatAgentLoading:false,chatAgentReplyDraft:"",chatAgentReplyBusy:false,chatAgentResolved:false,chatBotAvatarDataUrl:"",chatBotIsOwner:false,adminMonitor:null,adminMonitorBusy:false,adminMonitorError:"",adminMonitorConversationId:"",adminMonitorScrollTop:0,googleNonce:"",googleScriptLoading:false,
@@ -617,7 +617,7 @@ function pageHead(title,sub){return '<div class="page-head"><h1>'+safe(title)+'<
 function showMsg(message,type){state.message=message;state.msgType=type||"notice";render()}
 function msgBox(){return state.message?'<div class="'+(state.msgType==="error"?"error":state.msgType==="success"?"success":"notice")+'">'+safe(state.message)+'</div>':""}
 function authView(){
- const input=(id,type,placeholder,value,autocomplete)=>'<div class="auth-input-wrap"><input class="auth-input-native" id="'+id+'" name="'+id+'" type="'+type+'" placeholder="'+placeholder+'" value="'+safe(value||"")+'" autocomplete="'+autocomplete+'" autocapitalize="off" autocorrect="off" spellcheck="false" tabindex="0" aria-label="'+placeholder+'" '+(type==="email"?'inputmode="email" enterkeyhint="next"':'inputmode="text" enterkeyhint="go"')+' /></div>';
+ const input=(id,type,placeholder,value,autocomplete)=>'<div class="auth-input-wrap"><input class="auth-input-native" id="'+id+'" name="'+id+'" type="'+(type==="email"?"text":type)+'" placeholder="'+placeholder+'" value="'+safe(value||"")+'" autocomplete="'+autocomplete+'" autocapitalize="none" autocorrect="off" spellcheck="false" tabindex="0" aria-label="'+placeholder+'" '+(type==="email"?'inputmode="email" enterkeyhint="next"':'inputmode="text" enterkeyhint="go"')+' /></div>';
  const emailField=input("auth-email","email","Email",state.authEmail,"email");
  const passwordField='<div class="auth-input-wrap auth-password-wrap"><input class="auth-input-native" id="auth-password" name="password" type="password" placeholder="Password" value="'+safe(state.authPassword||"")+'" autocomplete="'+(state.authMode==="signup"?"new-password":"current-password")+'" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="text" enterkeyhint="go" tabindex="0" aria-label="Password" /><button type="button" class="auth-eye" id="auth-eye" aria-label="Show password"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.7-7 10-7 10 7 10 7-3.7 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path d="M3 21 21 3"/></svg></button></div>';
  const googleButton='<div class="google-signin-native" id="google-signin"><button type="button" class="google-fallback-native" id="google-fallback"><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#4285F4" d="M43.6 24.5c0-1.4-.1-2.8-.4-4.1H24v7.8h11c-.5 2.5-1.9 4.6-4.1 6v5h6.6c3.9-3.6 6.1-8.8 6.1-14.7Z"/><path fill="#34A853" d="M24 44c5.5 0 10.1-1.8 13.5-4.8l-6.6-5c-1.8 1.2-4 1.9-6.9 1.9-5.3 0-9.8-3.6-11.4-8.4H5.8v5.2C9.2 39.5 16 44 24 44Z"/><path fill="#FBBC05" d="M12.6 27.7a12 12 0 0 1 0-7.4v-5.2H5.8a20 20 0 0 0 0 17.8l6.8-5.2Z"/><path fill="#EA4335" d="M24 11.9c3 0 5.7 1 7.8 3.1l5.8-5.8C34.1 6 29.5 4 24 4 16 4 9.2 8.5 5.8 15.1l6.8 5.2c1.6-4.8 6.1-8.4 11.4-8.4Z"/></svg>Continue with Google</button></div>';
@@ -969,7 +969,28 @@ function timeframeSelectorModal(){
  const selected=state.optionalTimeframes[0]||"";
  return '<div class="lm-choice-overlay"><section class="lm-choice-sheet" role="dialog" aria-modal="true"><header><div><h2>Choose Other Timeframes</h2><div class="caption">4H and 15M remain compulsory. Select one extra chart timeframe.</div></div><button type="button" class="analysis-risk-close" data-act="close-timeframe-selector">×</button></header><div class="choice-list">'+options.map(x=>'<button type="button" class="lm-choice-option '+(selected===x[0]?"selected":"")+'" data-timeframe-selection="'+x[0]+'"><span class="choice-copy"><strong>'+x[0]+' · '+x[1]+'</strong><small>'+x[2]+'</small></span><span class="lm-choice-check">'+(selected===x[0]?"✓":"›")+'</span></button>').join("")+'</div></section></div>';
 }
-function uploadBox(key,label){const data=state.images[key],busy=!!(state.imageUploadBusy&&state.imageUploadBusy[key]),name=state.imageNames&&state.imageNames[key];return '<div class="chart-upload-field"><label class="field-label" for="file-'+key+'">'+safe(label)+'</label><label class="upload-box '+(data?'has-chart':'')+'" for="file-'+key+'">'+(busy?'<span class="spinner"></span><strong>PREPARING CHART…</strong><small>Please keep this screen open</small>':data?'<span class="chart-upload-confirm">✓ CHART UPLOADED</span><img src="'+data+'" alt="'+safe(label)+' preview"><strong class="chart-upload-filename">'+safe(name||"Chart ready")+'</strong><small>Tap to replace this chart</small>':'<span class="plus">＋</span><strong>Tap to upload chart</strong><small>PNG, JPG or WEBP</small>')+'</label><input class="chart-file-input" id="file-'+key+'" type="file" accept="image/png,image/jpeg,image/webp" aria-label="Upload '+safe(label)+'" data-file="'+key+'" '+(busy?'disabled':'')+'></div>'}
+function uploadBox(key,label){const data=state.images[key],busy=!!(state.imageUploadBusy&&state.imageUploadBusy[key]),name=state.imageNames&&state.imageNames[key],error=state.imageErrors&&state.imageErrors[key];return '<div class="chart-upload-field"><label class="field-label" for="file-'+key+'">'+safe(label)+'</label><label class="upload-box '+(data?'has-chart':'')+'" for="file-'+key+'">'+(busy?'<span class="spinner"></span><strong>PREPARING CHART…</strong><small>Please keep this screen open</small>':data?'<span class="chart-upload-confirm">✓ CHART UPLOADED</span><img src="'+data+'" alt="'+safe(label)+' preview"><strong class="chart-upload-filename">'+safe(name||"Chart ready")+'</strong><small>Tap to replace this chart</small>':'<span class="plus">＋</span><strong>Tap to upload chart</strong><small>PNG, JPG or WEBP</small>')+'</label><input class="chart-file-input" id="file-'+key+'" type="file" accept="image/*" aria-label="Upload '+safe(label)+'" data-file="'+key+'" '+(busy?'disabled':'')+'>'+(error?'<div class="error chart-upload-error">'+safe(error)+'</div>':"")+'</div>'}
+async function handleChartFileSelection(input){
+ const file=input&&input.files&&input.files[0];if(!file)return;
+ const key=input.dataset.file;if(!key)return;
+ state.imageErrors[key]="";state.imageUploadBusy[key]=true;state.imageNames[key]=file.name||"Selected chart";
+ render();
+ try{
+  if(file.type&&!file.type.startsWith("image/"))throw new Error("Choose an image file such as PNG, JPG or WEBP.");
+  const image=await compressFile(file);
+  if(!image||!image.startsWith("data:image/"))throw new Error("The browser could not create a chart preview from this file.");
+  state.images[key]=image;state.imageNames[key]=file.name||"Chart uploaded";state.imageErrors[key]="";
+ }catch(err){state.images[key]="";state.imageNames[key]="";state.imageErrors[key]=err.message||"Could not prepare this chart. Try a PNG or JPG screenshot."}
+ finally{state.imageUploadBusy[key]=false;render()}
+}
+function bindChartFileInputs(){
+ const root=$("app");if(!root)return;
+ root.querySelectorAll('input[type="file"][data-file]').forEach(input=>{
+  if(input.dataset.lmUploadBound==="1")return;
+  input.dataset.lmUploadBound="1";
+  input.addEventListener("change",()=>{void handleChartFileSelection(input)});
+ });
+}
 function resultView(r){return '<div class="divider"></div><div class="row-between"><h2 class="section-title">AI ANALYSIS RESULT</h2><span class="pill blue">'+safe(r.signal||"WAIT")+'</span></div><div class="metric-grid" style="margin-top:12px">'+metric("Instrument",r.instrument||state.selectedInstrument)+metric("Confidence",String(r.confidence??"—")+"%")+metric("Entry",r.entry||"—")+metric("Stop loss",r.stop_loss||"—")+metric("Take profit 1",r.take_profit_1||"—")+metric("Take profit 2",r.take_profit_2||"—")+'</div><div class="notice">'+safe(r.trade_idea||r.setup_status||"Review all levels and invalidation conditions before making a decision.")+'</div>'}
 async function compressFile(file){
  return new Promise((resolve,reject)=>{
@@ -1512,6 +1533,8 @@ async function restoreSupabaseBrowserSession(){
  try{const client=await getSupabaseBrowserClient(),{data,error}=await client.auth.getSession();if(error)throw error;const session=data?.session;if(session?.access_token){state.token=session.access_token;state.refresh=session.refresh_token||"";localStorage.setItem("lm_access_token",state.token);if(state.refresh)localStorage.setItem("lm_refresh_token",state.refresh);if(location.search.includes("code="))history.replaceState(null,"",location.pathname)}}catch(e){console.warn("Supabase session restore failed:",e.message||e)}
 }
 function render(){
+ const oldAuthField=document.activeElement&&document.activeElement.matches&&document.activeElement.matches(".auth-input-native")?{id:document.activeElement.id,start:document.activeElement.selectionStart,end:document.activeElement.selectionEnd}:null;
+ if(oldAuthField&&(!state.token||!state.profile))captureAuthDraft();
  if(state.sub==="LIVE_CHAT"&&state.chatAgentScreen==="customer"&&$("customer-support-chat")){
   refreshCustomerSupportChatDom();
   return;
@@ -1550,10 +1573,12 @@ function render(){
    button.innerHTML=reveal?'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.7-7 10-7 10 7 10 7-3.7 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>':'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.7-7 10-7 10 7 10 7-3.7 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path d="M3 21 21 3"/></svg>';
   });
   $("google-fallback")?.addEventListener("click",()=>startGoogleOAuth());
+  if(oldAuthField)requestAnimationFrame(()=>{const field=$(oldAuthField.id);if(!field)return;try{field.focus({preventScroll:true});if(typeof field.setSelectionRange==="function"&&oldAuthField.start!==null)field.setSelectionRange(oldAuthField.start,oldAuthField.end)}catch(_){field.focus()}});
   return;
  }
  let body=state.sub?subView():({HOME:homeView,TRADE:tradeView,COMMUNITY:communityView,MARKETS:marketsView,TOOLS:toolsView,PROFILE:profileView}[state.page]||homeView)();
  root.innerHTML=state.sub==="LIVE_CHAT"?'<div class="chat-app-shell"><main class="chat-app-content">'+body+'</main></div>':'<div class="shell"><main class="content">'+body+'</main></div>'+(!state.sub?nav():"");
+ bindChartFileInputs();
  if(relworxPhoneHadFocus){
   requestAnimationFrame(()=>{
    if(state.sub!=="PLANS"||state.relworxBusy)return;
@@ -1584,10 +1609,6 @@ function go(page){state.sub="";state.page=page;state.message="";if(page==="TRADE
 function openSub(s){state.sub=s;state.message="";if(s==="HIGH_IMPACT_NEWS"){if(!canNews()){state.sub="PLANS"}else loadNews()}if(s==="LIVE_CHAT")loadSupportChat();if(s==="ADMIN_MONITORING")loadAdminMonitorWeb();if(s==="FOLLOWERS"||s==="FOLLOWING"){state.communityMemberDirection=s.toLowerCase();loadCommunityMembersWeb()}if(s==="LEARNING")loadLessons();if(s==="JOURNAL")loadJournal();if(s==="MT5_AUTO_TRADER")loadAutoTrader();render()}
 function back(){if(state.sub==="NEWS_SIGNAL"){state.sub="NEWS_INSTRUMENTS"}else if(state.sub==="NEWS_INSTRUMENTS"){state.sub="HIGH_IMPACT_NEWS"}else{state.sub=""}render()}
 async function startup(){await restoreSupabaseBrowserSession();if(!state.token){render();return}try{await loadProfile();render();loadDashboardStats();if(canNews())loadNews();}catch(e){if(state.refresh){try{await refreshSession();await loadProfile();render();loadDashboardStats();return}catch(_){}}await logout();state.message=e.message;state.msgType="error";render()}}
-const MOBILE_TEXT_INPUTS="#auth-email,#auth-password,#auth-name,#auth-confirm,#instrument-search";
-function activateMobileTextInput(target){const field=target&&target.closest?target.closest(MOBILE_TEXT_INPUTS):null;if(!field||field.disabled||field.readOnly)return;try{field.focus({preventScroll:true})}catch(_){field.focus()}}
-document.addEventListener("pointerdown",e=>activateMobileTextInput(e.target),true);
-document.addEventListener("touchend",e=>{if(!("PointerEvent" in window))activateMobileTextInput(e.target)},true);
 document.addEventListener("click",async e=>{
  const riskOverlay=e.target.closest(".analysis-risk-overlay");if(riskOverlay&&e.target===riskOverlay){state.analysisRiskOpen=false;state.analysisRiskError="";render();return}
  const choiceOverlay=e.target.closest(".lm-choice-overlay");if(choiceOverlay&&e.target===choiceOverlay){state.focusPickerOpen=false;state.timeframeSelectorOpen=false;render();return}
@@ -1679,7 +1700,7 @@ document.addEventListener("click",async e=>{
 });
 document.addEventListener("input",e=>{if(e.target.id==="relworx-msisdn")state.relworxPhone=e.target.value;if(e.target.id==="agent-chat-draft")state.chatAgentReplyDraft=e.target.value;if(e.target.id==="risk-instrument"){const symbol=e.target.value.trim().toUpperCase(),saved=loadWebLotProfile(symbol);["tick-size","tick-value","volume-step","min-volume"].forEach((field,i)=>{const input=$("risk-"+field);if(input)input.value=saved?[saved.tickSize,saved.tickValue,saved.volumeStep,saved.minVolume][i]:""})}if(e.target.matches("[data-risk-field]")){state.analysisRiskForm=state.analysisRiskForm||{};state.analysisRiskForm[e.target.dataset.riskField]=e.target.value;state.analysisRiskError=""}if(e.target.id==="community-body")state.communityDraft=e.target.value;if(e.target.id==="chat-draft"){state.chatDraft=e.target.value;const send=$("chat-send");if(send)send.disabled=state.chatBusy||(!e.target.value.trim()&&!state.chatAttachment)}if(e.target.id==="instrument-search"){state.instrumentSearch=e.target.value;const results=$("instrument-results");if(results)results.innerHTML=instrumentPickerResults(state.instrumentSearch,state.selectedInstrument)}});
 document.addEventListener("change",async e=>{if(e.target.id==="instrument-select"){state.selectedInstrument=e.target.value;render();return}if(e.target.id==="chat-image"){const file=e.target.files&&e.target.files[0];if(file){try{state.chatAttachment=await compressSupportImage(file);render()}catch(err){state.chatError=err.message;render()}}}
- if(e.target.matches("[data-file]")){const key=e.target.dataset.file,file=e.target.files&&e.target.files[0];if(!file)return;e.target.value="";state.analysisError="";state.imageUploadBusy[key]=true;state.imageNames[key]=file.name||"Selected chart";render();try{const image=await compressFile(file);state.images[key]=image;state.imageNames[key]=file.name||"Chart uploaded";state.analysisError=""}catch(err){state.analysisError=err.message||"The selected chart could not be prepared.";delete state.imageNames[key]}finally{state.imageUploadBusy[key]=false;render()}}if(e.target.id==="profile-avatar"){
+ if(e.target.id==="profile-avatar"){
  const file=e.target.files&&e.target.files[0];if(file){
   state.profileAvatarBusy=true;render();
   try{
