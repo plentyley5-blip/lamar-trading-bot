@@ -74,8 +74,8 @@
       "destination": "/api/router?route=payment"
     },
     {
-      "source": "/api/pesapal",
-      "destination": "/api/router?route=pesapal"
+      "source": "/api/relworx",
+      "destination": "/api/router?route=relworx"
     },
     {
       "source": "/api/register_device",
