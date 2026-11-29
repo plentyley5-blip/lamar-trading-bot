@@ -26,7 +26,7 @@ LOCAL = ZoneInfo("Africa/Kampala")
 PRE_MINUTES = 5
 POST_MINUTES = 5
 POST_WINDOW_HOURS = 1
-MAX_JOBS_PER_RUN = 8
+MAX_JOBS_PER_RUN = 4
 
 
 def _base():
