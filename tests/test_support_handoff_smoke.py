@@ -10,6 +10,7 @@ security.extract_bearer_token = lambda handler: "test"
 security.get_supabase_service_key = lambda: "test-key"
 security.get_supabase_url = lambda: "https://example.supabase.co"
 security.verify_access_token = lambda token: {"id": "test-user"}
+security.is_owner_user = lambda user: False
 sys.modules["api"] = api
 sys.modules["api.user_security"] = security
 
