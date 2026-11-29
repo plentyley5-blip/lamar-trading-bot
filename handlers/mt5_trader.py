@@ -1273,7 +1273,31 @@ def _claim_news_trade_command(device):
             "risk_percent": risk_percent, "max_lot": max_lot},
             prefer="return=representation")
         if isinstance(claimed, list) and claimed:
-            return claimed[0]
+            item = claimed[0]
+            try:
+                expiry = datetime.fromisoformat(str(item["expires_at"]).replace("Z", "+00:00"))
+                expiry_epoch = int(expiry.timestamp())
+            except (KeyError, TypeError, ValueError, OverflowError):
+                _db_request("PATCH", _query("lm_news_trade_commands",
+                    id="eq." + str(item["id"]), status="eq.claimed"),
+                    {"status": "rejected", "completed_at": _now_iso(),
+                     "execution_result": {"reason": "Invalid pending-order expiry timestamp."}},
+                    prefer="return=minimal")
+                continue
+            return {
+                "id": str(item["id"]),
+                "setup_id": str(item["setup_id"]),
+                "symbol": str(item["symbol"]),
+                "direction": str(item["direction"]),
+                "order_type": str(item["order_type"]),
+                "entry": "{:.10f}".format(float(item["entry"])),
+                "stop_loss": "{:.10f}".format(float(item["stop_loss"])),
+                "take_profit_1": "{:.10f}".format(float(item["take_profit_1"])),
+                "take_profit_2": "{:.10f}".format(float(item["take_profit_2"])),
+                "risk_percent": "{:.4f}".format(risk_percent),
+                "max_lot": "{:.5f}".format(max_lot),
+                "expires_at_epoch": str(expiry_epoch),
+            }
     return None
 
 
