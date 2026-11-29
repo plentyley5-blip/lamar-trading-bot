@@ -1,0 +1,36 @@
+name: LM High Impact News Worker
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lm-high-impact-news-worker
+  cancel-in-progress: false
+
+jobs:
+  process-news:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Trigger authenticated news worker
+        env:
+          LM_NEWS_WORKER_SECRET: ${{ secrets.LM_NEWS_WORKER_SECRET }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${LM_NEWS_WORKER_SECRET}" ]; then
+            echo "::error::Repository secret LM_NEWS_WORKER_SECRET is not configured."
+            exit 1
+          fi
+          timestamp="$(date +%s)"
+          signature="$(printf '%s' "$timestamp" | openssl dgst -sha256 -hmac "$LM_NEWS_WORKER_SECRET" | awk '{print $2}')"
+          curl --fail --silent --show-error --max-time 55 \
+            -X POST "https://lamar-trading-bot.vercel.app/api/news_worker" \
+            -H "X-LM-Timestamp: $timestamp" \
+            -H "X-LM-Signature: $signature" \
+            -H "Content-Type: application/json"
