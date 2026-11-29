@@ -146,6 +146,22 @@ def _normalize_events(data, today, end_day=None):
     return out[:50]
 
 
+def _cache_ttl_for_events(events, now_local):
+    """Refresh more often around high-impact releases so Actual data reaches post-news checks."""
+    for event in events if isinstance(events, list) else []:
+        try:
+            event_dt = datetime.strptime(
+                str(event.get("date", "")) + " " + str(event.get("time", "")),
+                "%a %d %b %Y %H:%M",
+            ).replace(tzinfo=LOCAL_TZ)
+        except (TypeError, ValueError):
+            continue
+        seconds = (event_dt - now_local).total_seconds()
+        if -30 * 60 <= seconds <= 30 * 60:
+            return 20
+    return CACHE_TTL_SECONDS
+
+
 class _ForexFactoryHTMLParser(HTMLParser):
     """Extract event metadata from Forex Factory calendar rows when weekly JSON ends early."""
     def __init__(self):
@@ -284,7 +300,8 @@ def fetch(force=False):
         with _CACHE_LOCK:
             if CACHE["day"] == today_text and CACHE["events"]:
                 CACHE["stale"] = True
-                CACHE["expires"] = time.time() + 60
+                retry_ttl = min(60, _cache_ttl_for_events(CACHE["events"], now_local))
+                CACHE["expires"] = time.time() + retry_ttl
                 return list(CACHE["events"])
         if isinstance(exc, RuntimeError):
             raise
@@ -293,7 +310,7 @@ def fetch(force=False):
     updated_at = _now_local().isoformat(timespec="seconds")
     with _CACHE_LOCK:
         CACHE.update({
-            "expires": time.time() + CACHE_TTL_SECONDS,
+            "expires": time.time() + _cache_ttl_for_events(events, now_local),
             "day": today_text,
             "updated_at": updated_at,
             "events": events,
