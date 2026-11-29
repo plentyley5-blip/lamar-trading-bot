@@ -1568,8 +1568,9 @@ async function resumeSupportBotWeb(){
  }catch(e){state.chatError=e.message||"Could not return to LM Support Bot."}
  finally{state.chatBusy=false;render();scrollSupportChatToLatest()}
 }
-async function loadAutoTrader(silent=false){
- if(state.autoTraderBusy)return;
+async function loadAutoTrader(silent=false,force=false){
+ if(state.autoTraderBusy&&!force)return;
+ const wasBusy=state.autoTraderBusy;
  state.autoTraderBusy=true;state.autoTraderError="";
  if(!silent)render();
  try{
@@ -1593,7 +1594,7 @@ async function loadAutoTrader(silent=false){
   state.autoTraderError="";
  }catch(e){state.autoTraderError=e.message}
  finally{
-  state.autoTraderBusy=false;
+  state.autoTraderBusy=wasBusy;
   if(state.sub==="MT5_AUTO_TRADER"){
    if(!silent||["OVERVIEW","POSITIONS","AI ACTIVITY"].includes(state.autoTraderTab||"OVERVIEW"))render();
    else updateAutoTraderStatusDom();
@@ -1630,7 +1631,7 @@ async function connectAutoTraderVps(){
   const passwordField=$("auto-account-password");if(passwordField)passwordField.value="";
   state.autoTraderNotice=r.message||"Broker connection request accepted by the MT5 VPS.";
   state.autoTraderBrokerName="";state.autoTraderBrokerServer="";state.autoTraderAccountLogin="";state.autoTraderAccountMode="demo";
-  state.autoTraderVps=r;await loadAutoTrader(true);
+  state.autoTraderVps=r;await loadAutoTrader(true,true);
  }catch(e){const passwordField=$("auto-account-password");if(passwordField)passwordField.value="";state.autoTraderError=e.message}
  finally{state.autoTraderBusy=false;render()}
 }
