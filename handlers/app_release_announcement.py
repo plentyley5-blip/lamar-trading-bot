@@ -180,7 +180,7 @@ class handler(BaseHTTPRequestHandler):
                 "PATCH",
                 "/rest/v1/lm_app_release_announcements?id=eq." + urllib.parse.quote(announcement_id, safe=""),
                 {"status": status, "devices_sent": sent, "devices_failed": failed,
-                 "completed_at": "now()"},
+                 "completed_at": datetime.now(timezone.utc).isoformat()},
                 prefer="return=minimal",
             )
             _respond(self, 200 if sent > 0 else 502, {
