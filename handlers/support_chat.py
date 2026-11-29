@@ -586,18 +586,31 @@ def send_fcm_to_agents(agent_ids, title, body, conversation_id):
 
 
 def alert_available_agents(conversation):
-    agents = available_agents()
-    if not agents:
+    # Notify every active, registered support agent, including agents currently
+    # at their chat limit. They still need to know that another customer is
+    # waiting; capacity is used for assignment, not for suppressing the alert.
+    active_rows = supabase_request(
+        "GET", "support_agents",
+        {"is_active": "eq.true", "select": "user_id", "limit": "1000"},
+    )
+    active_ids = list(dict.fromkeys(
+        str(row.get("user_id", "")).strip()
+        for row in (active_rows if isinstance(active_rows, list) else [])
+        if isinstance(row, dict) and row.get("user_id")
+    ))
+    available_count = len(available_agents())
+    if not active_ids:
         return {"available_agents": 0, "push_sent": 0}
-    agent_ids = [str(agent["user_id"]) for agent in agents]
     title = "New LM Analyzer support request"
     issue = str(conversation.get("title") or "Customer needs assistance")[:90]
     delivery = send_fcm_to_agents(
-        agent_ids, title, "A customer is waiting: " + issue,
+        active_ids, title, "A customer is waiting: " + issue,
         str(conversation.get("id", "")),
     )
-    return {"available_agents": len(agents), "push_sent": int(delivery.get("sent", 0))}
-
+    return {
+        "available_agents": available_count,
+        "push_sent": int(delivery.get("sent", 0)),
+    }
 
 def set_waiting_for_human(conversation, reason=""):
     conversation_id = str(conversation["id"])
