@@ -1037,6 +1037,17 @@ def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_ass
         }
 
     if signal_time <= now < event_dt:
+        # A short scheduling grace handles polling/cron jitter without allowing
+        # a late setup to be created minutes after the intended T-5 release.
+        if (now - signal_time).total_seconds() > 90 and not stored:
+            return {
+                "instrument": symbol, "stage": "PRE_NEWS",
+                "signal": "UPCOMING", "confidence": 0,
+                "setup_status": "PRE_NEWS_WINDOW_MISSED",
+                "headline": "PRE-NEWS SIGNAL WINDOW MISSED",
+                "event_at": _iso(event_dt),
+                "warning": "The T-5 generation window was missed. This event will not produce a late replacement setup.",
+            }
         if stored:
             if stored.get("setup_status") == "GENERATING":
                 return {
