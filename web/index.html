@@ -1569,6 +1569,7 @@ async function resumeSupportBotWeb(){
  finally{state.chatBusy=false;render();scrollSupportChatToLatest()}
 }
 function autoTraderBrokerFormInUse(){
+ if(autoTraderBrokerFocusLock)return true;
  if(state.sub!=="MT5_AUTO_TRADER"||(state.autoTraderTab||"OVERVIEW")!=="OVERVIEW")return false;
  if(state.autoTrader?.connected||state.autoTrader?.vps?.connected)return false;
  const form=document.querySelector(".auto-broker-form");
@@ -1649,9 +1650,9 @@ async function connectAutoTraderVps(){
  const password=$("auto-account-password")?.value||"";
  const mode=$("auto-account-mode")?.value||"demo";
  const realConsent=$("auto-real-consent")?.checked===true;
- if(!broker||!server||!login||!password){state.autoTraderError="Complete broker, server, MT5 login and password before connecting.";render();return}
- if(mode==="real"&&!realConsent){state.autoTraderError="Confirm that you own this real trading account before connecting.";render();return}
- state.autoTraderBusy=true;state.autoTraderError="";state.autoTraderNotice="Sending an encrypted connection request to the private MT5 VPS…";render();
+ if(!broker||!server||!login||!password){state.autoTraderError="Complete broker, server, MT5 login and password before connecting.";const status=$("auto-server-search-status");if(status)status.textContent=state.autoTraderError;return}
+ if(mode==="real"&&!realConsent){state.autoTraderError="Confirm that you own this real trading account before connecting.";const status=$("auto-server-search-status");if(status)status.textContent=state.autoTraderError;return}
+ autoTraderBrokerFocusLock=false;state.autoTraderBusy=true;state.autoTraderError="";state.autoTraderNotice="Sending an encrypted connection request to the private MT5 VPS…";render(true);
  try{
   const r=await api("/mt5_trader",{method:"POST",body:{action:"vps_connect",broker_name:broker,broker_server:server,account_login:login,password,account_mode:mode,confirm_real_account:realConsent}});
   const passwordField=$("auto-account-password");if(passwordField)passwordField.value="";
@@ -1765,7 +1766,9 @@ async function restoreSupabaseBrowserSession(){
  const cfg=window.LM_ANALYZER_CONFIG||{};if(!cfg.supabaseUrl||!cfg.supabaseAnonKey||!window.supabase?.createClient)return;
  try{const client=await getSupabaseBrowserClient(),{data,error}=await client.auth.getSession();if(error)throw error;const session=data?.session;if(session?.access_token){state.token=session.access_token;state.refresh=session.refresh_token||"";localStorage.setItem("lm_access_token",state.token);if(state.refresh)localStorage.setItem("lm_refresh_token",state.refresh);if(location.search.includes("code="))history.replaceState(null,"",location.pathname)}}catch(e){console.warn("Supabase session restore failed:",e.message||e)}
 }
-function render(){
+let autoTraderBrokerFocusLock=false;
+function render(force=false){
+ if(!force&&autoTraderBrokerFocusLock&&state.sub==="MT5_AUTO_TRADER"&&(state.autoTraderTab||"OVERVIEW")==="OVERVIEW"&&!(state.autoTrader?.connected||state.autoTrader?.vps?.connected)){updateAutoTraderStatusDom();return}
  const oldAuthField=document.activeElement&&document.activeElement.matches&&document.activeElement.matches(".auth-input-native")?{id:document.activeElement.id,start:document.activeElement.selectionStart,end:document.activeElement.selectionEnd}:null;
  if(oldAuthField&&(!state.token||!state.profile))captureAuthDraft();
  if(state.sub==="LIVE_CHAT"&&state.chatAgentScreen==="customer"&&$("customer-support-chat")){
@@ -1844,6 +1847,8 @@ function go(page){state.sub="";state.page=page;state.message="";if(page==="TRADE
 function openSub(s){state.sub=s;state.message="";if(s==="HIGH_IMPACT_NEWS"){if(!canNews()){state.sub="PLANS"}else loadNews()}if(s==="LIVE_CHAT")loadSupportChat();if(s==="ADMIN_MONITORING")loadAdminMonitorWeb();if(s==="FOLLOWERS"||s==="FOLLOWING"){state.communityMemberDirection=s.toLowerCase();loadCommunityMembersWeb()}if(s==="LEARNING")loadLessons();if(s==="JOURNAL")loadJournal();if(s==="MT5_AUTO_TRADER")loadAutoTrader();render()}
 function back(){if(state.sub==="NEWS_SIGNAL"){state.sub="NEWS_INSTRUMENTS"}else if(state.sub==="NEWS_INSTRUMENTS"){state.sub="HIGH_IMPACT_NEWS"}else{state.sub=""}render()}
 async function startup(){await restoreSupabaseBrowserSession();if(!state.token){render();return}try{await loadProfile();render();loadDashboardStats();if(canNews())loadNews();}catch(e){if(state.refresh){try{await refreshSession();await loadProfile();render();loadDashboardStats();return}catch(_){}}await logout();state.message=e.message;state.msgType="error";render()}}
+document.addEventListener("focusin",e=>{if(e.target?.closest?.(".auto-broker-form"))autoTraderBrokerFocusLock=true});
+document.addEventListener("pointerdown",e=>{if(!e.target?.closest?.(".auto-broker-form"))autoTraderBrokerFocusLock=false});
 document.addEventListener("input",e=>{
  if(e.target?.id==="auto-broker-name")state.autoTraderBrokerName=e.target.value;
  if(e.target?.id==="auto-broker-server")state.autoTraderBrokerServer=e.target.value;
