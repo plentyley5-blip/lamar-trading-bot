@@ -756,6 +756,340 @@ void OnDeinit(const int reason)
    SaveState();
 }
 
+
+
+datetime g_last_news_command_poll = 0;
+
+double NewsNormalizeVolume(const string symbol, const double value)
+{
+   double step = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
+   if(step <= 0.0) return 0.0;
+   int digits = 0;
+   double x = step;
+   while(digits < 8 && MathAbs(x - MathRound(x)) > 0.00000001)
+   {
+      x *= 10.0;
+      digits++;
+   }
+   return NormalizeDouble(MathFloor(value / step + 0.000000001) * step, digits);
+}
+
+void ReportNewsCommand(const string command_id, const string status,
+                       const string reason, const ulong ticket1, const ulong ticket2)
+{
+   if(g_device_token == "" || command_id == "") return;
+   string body;
+   if(status == "placed")
+   {
+      body = StringFormat(
+         "{\"action\":\"news_report\",\"account_login\":%I64d,\"broker_server\":\"%s\","
+         "\"command_id\":\"%s\",\"status\":\"placed\",\"order_tickets\":[%I64u,%I64u]}",
+         AccountInfoInteger(ACCOUNT_LOGIN), JsonEscape(AccountInfoString(ACCOUNT_SERVER)),
+         JsonEscape(command_id), ticket1, ticket2);
+   }
+   else
+   {
+      body = StringFormat(
+         "{\"action\":\"news_report\",\"account_login\":%I64d,\"broker_server\":\"%s\","
+         "\"command_id\":\"%s\",\"status\":\"rejected\",\"reason\":\"%s\"}",
+         AccountInfoInteger(ACCOUNT_LOGIN), JsonEscape(AccountInfoString(ACCOUNT_SERVER)),
+         JsonEscape(command_id), JsonEscape(reason));
+   }
+   string response;
+   int http = HttpRequest("POST", "", body, g_device_token, response);
+   if(http != 200)
+      Print("LM AUTO TRADER NEWS: Could not report command ", command_id,
+            ". HTTP ", http, ". Check backend status before retrying.");
+}
+
+bool PlaceConfirmedNewsPendingOrders(const string command_id,
+                                     const string symbol,
+                                     const string direction,
+                                     const string order_type_text,
+                                     const double entry_raw,
+                                     const double stop_raw,
+                                     const double tp1_raw,
+                                     const double tp2_raw,
+                                     const double risk_percent,
+                                     const double max_lot,
+                                     const datetime expiry,
+                                     ulong &ticket1,
+                                     ulong &ticket2,
+                                     string &failure)
+{
+   ticket1 = 0;
+   ticket2 = 0;
+   failure = "";
+
+   if(!AccountInfoInteger(ACCOUNT_TRADE_ALLOWED) ||
+      !TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) ||
+      !MQLInfoInteger(MQL_TRADE_ALLOWED))
+   {
+      failure = "MT5 terminal or account trading permission is disabled.";
+      return false;
+   }
+   if(AccountModeText() == "real" && !InpAllowLiveTrading)
+   {
+      failure = "Live-account order permission is disabled in the EA settings.";
+      return false;
+   }
+   if(!SymbolSelect(symbol, true))
+   {
+      failure = "The news instrument is not available in Market Watch.";
+      return false;
+   }
+
+   MqlTick tick;
+   if(!SymbolInfoTick(symbol, tick) || tick.ask <= 0.0 || tick.bid <= 0.0 || tick.ask < tick.bid)
+   {
+      failure = "A valid broker quote is not available for the news instrument.";
+      return false;
+   }
+
+   int digits = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
+   double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
+   double entry = NormalizeDouble(entry_raw, digits);
+   double sl = NormalizeDouble(stop_raw, digits);
+   double tp1 = NormalizeDouble(tp1_raw, digits);
+   double tp2 = NormalizeDouble(tp2_raw, digits);
+   if(point <= 0.0 || entry <= 0.0 || sl <= 0.0 || tp1 <= 0.0 || tp2 <= 0.0)
+   {
+      failure = "The confirmed news setup contains invalid prices.";
+      return false;
+   }
+
+   ENUM_ORDER_TYPE pending_type;
+   if(order_type_text == "BUY_STOP" && direction == "BUY") pending_type = ORDER_TYPE_BUY_STOP;
+   else if(order_type_text == "BUY_LIMIT" && direction == "BUY") pending_type = ORDER_TYPE_BUY_LIMIT;
+   else if(order_type_text == "SELL_STOP" && direction == "SELL") pending_type = ORDER_TYPE_SELL_STOP;
+   else if(order_type_text == "SELL_LIMIT" && direction == "SELL") pending_type = ORDER_TYPE_SELL_LIMIT;
+   else
+   {
+      failure = "The confirmed direction and pending-order type do not match.";
+      return false;
+   }
+
+   if(direction == "BUY" && !(sl < entry && tp1 > entry && tp2 > tp1))
+   {
+      failure = "BUY entry, stop-loss and target geometry is invalid.";
+      return false;
+   }
+   if(direction == "SELL" && !(sl > entry && tp1 < entry && tp2 < tp1))
+   {
+      failure = "SELL entry, stop-loss and target geometry is invalid.";
+      return false;
+   }
+
+   double min_distance = (double)SymbolInfoInteger(symbol, SYMBOL_TRADE_STOPS_LEVEL) * point;
+   if(min_distance < point) min_distance = point;
+   if(MathAbs(entry - sl) < min_distance ||
+      MathAbs(entry - tp1) < min_distance ||
+      MathAbs(entry - tp2) < min_distance)
+   {
+      failure = "The confirmed news levels violate the broker minimum stop distance.";
+      return false;
+   }
+   if(pending_type == ORDER_TYPE_BUY_STOP && entry < tick.ask + min_distance)
+   {
+      failure = "BUY STOP entry is no longer above the current ask by the broker minimum distance.";
+      return false;
+   }
+   if(pending_type == ORDER_TYPE_BUY_LIMIT && entry > tick.ask - min_distance)
+   {
+      failure = "BUY LIMIT entry is no longer below the current ask by the broker minimum distance.";
+      return false;
+   }
+   if(pending_type == ORDER_TYPE_SELL_STOP && entry > tick.bid - min_distance)
+   {
+      failure = "SELL STOP entry is no longer below the current bid by the broker minimum distance.";
+      return false;
+   }
+   if(pending_type == ORDER_TYPE_SELL_LIMIT && entry < tick.bid + min_distance)
+   {
+      failure = "SELL LIMIT entry is no longer above the current bid by the broker minimum distance.";
+      return false;
+   }
+
+   if(expiry <= TimeTradeServer() + 10)
+   {
+      failure = "The confirmed news order window has already expired.";
+      return false;
+   }
+   long expiration_modes = SymbolInfoInteger(symbol, SYMBOL_EXPIRATION_MODE);
+   if((expiration_modes & SYMBOL_EXPIRATION_SPECIFIED) == 0)
+   {
+      failure = "This broker does not support specified-expiration pending orders for the instrument.";
+      return false;
+   }
+
+   double risk = AccountInfoDouble(ACCOUNT_EQUITY) * risk_percent / 100.0 * LM_RISK_BUFFER;
+   if(risk <= 0.0 || risk_percent <= 0.0 || max_lot <= 0.0)
+   {
+      failure = "The account risk budget or maximum lot is invalid.";
+      return false;
+   }
+   double one_lot_loss = 0.0;
+   ENUM_ORDER_TYPE market_side = (direction == "BUY" ? ORDER_TYPE_BUY : ORDER_TYPE_SELL);
+   if(!OrderCalcProfit(market_side, symbol, 1.0, entry, sl, one_lot_loss))
+   {
+      failure = "The broker could not calculate the loss at the confirmed stop-loss.";
+      return false;
+   }
+   one_lot_loss = MathAbs(one_lot_loss);
+   if(one_lot_loss <= 0.0)
+   {
+      failure = "The confirmed stop-loss does not produce a valid risk estimate.";
+      return false;
+   }
+
+   double volume_min = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN);
+   double volume_max = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MAX);
+   double volume_step = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
+   if(volume_min <= 0.0 || volume_step <= 0.0 || volume_max < volume_min)
+   {
+      failure = "Broker volume limits are unavailable.";
+      return false;
+   }
+   double requested_total = MathMin(max_lot, MathMin(volume_max, risk / one_lot_loss));
+   double total_volume = NewsNormalizeVolume(symbol, requested_total);
+   double volume1 = NewsNormalizeVolume(symbol, total_volume / 2.0);
+   double volume2 = NewsNormalizeVolume(symbol, total_volume - volume1);
+   if(volume1 < volume_min || volume2 < volume_min)
+   {
+      failure = "The account risk budget is too small for two separate TP1/TP2 orders at this broker's minimum lot.";
+      return false;
+   }
+
+   double margin1 = 0.0, margin2 = 0.0;
+   if(!OrderCalcMargin(pending_type, symbol, volume1, entry, margin1) ||
+      !OrderCalcMargin(pending_type, symbol, volume2, entry, margin2))
+   {
+      failure = "The broker could not calculate pending-order margin.";
+      return false;
+   }
+   if(margin1 + margin2 > AccountInfoDouble(ACCOUNT_MARGIN_FREE))
+   {
+      failure = "Insufficient free margin for both news pending orders.";
+      return false;
+   }
+
+   g_trade.SetExpertMagicNumber(InpMagicNumber);
+   g_trade.SetDeviationInPoints(InpMaximumSlippagePoints);
+   g_trade.SetTypeFillingBySymbol(symbol);
+   string short_id = StringSubstr(command_id, 0, 8);
+   string comment1 = "LM NEWS " + short_id + " TP1";
+   string comment2 = "LM NEWS " + short_id + " TP2";
+   bool first_ok = false;
+   bool second_ok = false;
+
+   if(pending_type == ORDER_TYPE_BUY_STOP)
+   {
+      first_ok = g_trade.BuyStop(volume1, entry, symbol, sl, tp1, ORDER_TIME_SPECIFIED, expiry, comment1);
+      if(first_ok) ticket1 = g_trade.ResultOrder();
+      if(first_ok && ticket1 > 0)
+      {
+         second_ok = g_trade.BuyStop(volume2, entry, symbol, sl, tp2, ORDER_TIME_SPECIFIED, expiry, comment2);
+         if(second_ok) ticket2 = g_trade.ResultOrder();
+      }
+   }
+   else if(pending_type == ORDER_TYPE_BUY_LIMIT)
+   {
+      first_ok = g_trade.BuyLimit(volume1, entry, symbol, sl, tp1, ORDER_TIME_SPECIFIED, expiry, comment1);
+      if(first_ok) ticket1 = g_trade.ResultOrder();
+      if(first_ok && ticket1 > 0)
+      {
+         second_ok = g_trade.BuyLimit(volume2, entry, symbol, sl, tp2, ORDER_TIME_SPECIFIED, expiry, comment2);
+         if(second_ok) ticket2 = g_trade.ResultOrder();
+      }
+   }
+   else if(pending_type == ORDER_TYPE_SELL_STOP)
+   {
+      first_ok = g_trade.SellStop(volume1, entry, symbol, sl, tp1, ORDER_TIME_SPECIFIED, expiry, comment1);
+      if(first_ok) ticket1 = g_trade.ResultOrder();
+      if(first_ok && ticket1 > 0)
+      {
+         second_ok = g_trade.SellStop(volume2, entry, symbol, sl, tp2, ORDER_TIME_SPECIFIED, expiry, comment2);
+         if(second_ok) ticket2 = g_trade.ResultOrder();
+      }
+   }
+   else
+   {
+      first_ok = g_trade.SellLimit(volume1, entry, symbol, sl, tp1, ORDER_TIME_SPECIFIED, expiry, comment1);
+      if(first_ok) ticket1 = g_trade.ResultOrder();
+      if(first_ok && ticket1 > 0)
+      {
+         second_ok = g_trade.SellLimit(volume2, entry, symbol, sl, tp2, ORDER_TIME_SPECIFIED, expiry, comment2);
+         if(second_ok) ticket2 = g_trade.ResultOrder();
+      }
+   }
+
+   if(!first_ok || ticket1 == 0 || !second_ok || ticket2 == 0)
+   {
+      string first_reason = g_trade.ResultRetcodeDescription();
+      if(ticket1 > 0)
+      {
+         if(!g_trade.OrderDelete(ticket1))
+            Print("LM AUTO TRADER NEWS: Rollback failed for orphan TP1 pending order #", ticket1,
+                  ". Manual cancellation may be required.");
+      }
+      failure = "Broker rejected one or both pending orders. " + first_reason;
+      return false;
+   }
+
+   Print("LM AUTO TRADER NEWS: Confirmed ", direction, " pending orders placed for ",
+         symbol, ". TP1 ticket=", ticket1, ", TP2 ticket=", ticket2,
+         ", expiry=", TimeToString(expiry, TIME_DATE|TIME_MINUTES));
+   return true;
+}
+
+void PollConfirmedNewsCommands()
+{
+   if(g_device_token == "") return;
+   if(TimeCurrent() - g_last_news_command_poll < 10) return;
+   if(!AccountInfoInteger(ACCOUNT_TRADE_ALLOWED) ||
+      !TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) ||
+      !MQLInfoInteger(MQL_TRADE_ALLOWED)) return;
+   if(AccountModeText() == "real" && !InpAllowLiveTrading) return;
+   g_last_news_command_poll = TimeCurrent();
+
+   string body = StringFormat(
+      "{\"action\":\"news_claim\",\"account_login\":%I64d,\"broker_server\":\"%s\"}",
+      AccountInfoInteger(ACCOUNT_LOGIN), JsonEscape(AccountInfoString(ACCOUNT_SERVER)));
+   string response;
+   int http = HttpRequest("POST", "", body, g_device_token, response);
+   if(http != 200)
+   {
+      if(http != 400) Print("LM AUTO TRADER NEWS: Command poll failed. HTTP ", http, " ", response);
+      return;
+   }
+
+   string command_id = GetJsonString(response, "id");
+   if(command_id == "") return;
+   string symbol = GetJsonString(response, "symbol");
+   string direction = GetJsonString(response, "direction");
+   string order_type = GetJsonString(response, "order_type");
+   double entry = StringToDouble(GetJsonString(response, "entry"));
+   double sl = StringToDouble(GetJsonString(response, "stop_loss"));
+   double tp1 = StringToDouble(GetJsonString(response, "take_profit_1"));
+   double tp2 = StringToDouble(GetJsonString(response, "take_profit_2"));
+   double risk_percent = StringToDouble(GetJsonString(response, "risk_percent"));
+   double max_lot = StringToDouble(GetJsonString(response, "max_lot"));
+   datetime expiry = (datetime)StringToInteger(GetJsonString(response, "expires_at_epoch"));
+
+   ulong ticket1 = 0, ticket2 = 0;
+   string failure = "";
+   bool placed = PlaceConfirmedNewsPendingOrders(
+      command_id, symbol, direction, order_type, entry, sl, tp1, tp2,
+      risk_percent, max_lot, expiry, ticket1, ticket2, failure);
+   if(placed)
+      ReportNewsCommand(command_id, "placed", "", ticket1, ticket2);
+   else
+   {
+      Print("LM AUTO TRADER NEWS: Pending order setup rejected for ", symbol, ". ", failure);
+      ReportNewsCommand(command_id, "rejected", failure, 0, 0);
+   }
+}
+
 void OnTimer()
 {
    if(g_device_token == "")
@@ -773,6 +1107,7 @@ void OnTimer()
       Print("LM AUTO TRADER: Direct MT5 account authentication completed. Backend terminal sync is active.");
    }
    if(TimeCurrent() - g_last_configure > 60) ConfigureServer();
+   PollConfirmedNewsCommands();
    ManageOpenScalpPositions();
    bool profit_locked = ProfitTargetIsLocked();
    if(profit_locked) CloseAllOurPositions("persistent profit target");
