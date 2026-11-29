@@ -1149,6 +1149,193 @@ def _report_ai_execution(device, body):
     return {"saved": True, "status": status, "decision_id": decision_id}
 
 
+
+
+def _claim_news_trade_command(device):
+    """Claim a confirmed pending news order for this linked MT5 account only."""
+    if not bool(device.get("auto_trade_enabled")):
+        raise RequestError("Auto trading is disabled for this MT5 account.")
+    allowed, _access_source = _has_auto_trader_access(str(device["user_id"]))
+    if not allowed:
+        raise RequestError("An active LM AUTO TRADER subscription is required.")
+    sessions = _db_request("GET", _query(
+        "lm_mt5_trading_sessions",
+        select="id,status,risk_config",
+        device_id="eq." + str(device["id"]),
+        user_id="eq." + str(device["user_id"]),
+        status="eq.active",
+        limit="1",
+    ))
+    if not isinstance(sessions, list) or not sessions:
+        raise RequestError("The LM AUTO TRADER session is not active for this MT5 account.")
+    snapshots = _db_request("GET", _query(
+        "lm_mt5_account_snapshots",
+        select="equity,terminal_connected,positions,updated_at",
+        device_id="eq." + str(device["id"]),
+        user_id="eq." + str(device["user_id"]),
+        limit="1",
+    ))
+    snapshot = snapshots[0] if isinstance(snapshots, list) and snapshots else None
+    if not snapshot or snapshot.get("terminal_connected") is not True or _iso_age_seconds(snapshot.get("updated_at")) > 45:
+        raise RequestError("MT5 account telemetry is stale. No news order can be submitted.")
+    config = sessions[0].get("risk_config") if isinstance(sessions[0].get("risk_config"), dict) else {}
+    equity = float(snapshot.get("equity") or 0)
+    if not math.isfinite(equity) or equity <= 0:
+        raise RequestError("The MT5 account equity is invalid.")
+    now = _now_iso()
+    today = datetime.now(timezone.utc).date().isoformat()
+    risk_rows = _db_request("GET", _query(
+        "lm_mt5_daily_risk_state",
+        select="daily_loss_locked,drawdown_locked,trades_opened",
+        device_id="eq." + str(device["id"]),
+        trading_day="eq." + today,
+        limit="1",
+    ))
+    risk_state = risk_rows[0] if isinstance(risk_rows, list) and risk_rows else {}
+    if risk_state.get("daily_loss_locked") is True or risk_state.get("drawdown_locked") is True:
+        raise RequestError("The MT5 account is risk-locked. The news command will not be executed.")
+    if int(risk_state.get("trades_opened") or 0) >= int(config.get("max_trades_per_day", 3) or 3):
+        raise RequestError("The account has reached its daily trade limit.")
+    positions = snapshot.get("positions") if isinstance(snapshot.get("positions"), list) else []
+    managed_positions = [
+        p for p in positions
+        if isinstance(p, dict) and int(p.get("magic_number", 0) or 0) == MT5_MAGIC_NUMBER
+    ]
+    if len(managed_positions) >= int(config.get("max_open_positions", 1) or 1):
+        raise RequestError("The account has reached its maximum open-position limit.")
+
+    commands = _db_request("GET", _query(
+        "lm_news_trade_commands",
+        select="id,setup_id,symbol,direction,order_type,entry,stop_loss,take_profit_1,take_profit_2,risk_percent,max_lot,expires_at",
+        device_id="eq." + str(device["id"]),
+        user_id="eq." + str(device["user_id"]),
+        action="eq.PLACE_PENDING",
+        status="eq.pending",
+        expires_at="gt." + now,
+        order="created_at.asc",
+        limit="5",
+    ))
+    if not isinstance(commands, list) or not commands:
+        return None
+
+    for command in commands:
+        setup_rows = _db_request("GET", _query(
+            "lm_news_trade_setups",
+            select="id,setup_status,confirmation_status,signal,order_type,entry,stop_loss,take_profit_1,take_profit_2",
+            id="eq." + str(command["setup_id"]),
+            user_id="eq." + str(device["user_id"]),
+            instrument="eq." + str(command["symbol"]),
+            limit="1",
+        ))
+        if not isinstance(setup_rows, list) or not setup_rows:
+            _db_request("PATCH", _query(
+                "lm_news_trade_commands", id="eq." + str(command["id"]), status="eq.pending"
+            ), {"status": "cancelled", "completed_at": now,
+                "execution_result": {"reason": "The original news setup no longer exists."}},
+                prefer="return=minimal")
+            continue
+        setup = setup_rows[0]
+        if setup.get("setup_status") != "CONFIRMED" or setup.get("confirmation_status") != "CONFIRMED":
+            _db_request("PATCH", _query(
+                "lm_news_trade_commands", id="eq." + str(command["id"]), status="eq.pending"
+            ), {"status": "cancelled", "completed_at": now,
+                "execution_result": {"reason": "Post-news confirmation is missing or no longer valid."}},
+                prefer="return=minimal")
+            continue
+        matches = (
+            str(setup.get("signal")) == str(command.get("direction"))
+            and str(setup.get("order_type")) == str(command.get("order_type"))
+            and all(
+                abs(float(setup.get(field) or 0) - float(command.get(field) or 0)) <= 1e-9
+                for field in ("entry", "stop_loss", "take_profit_1", "take_profit_2")
+            )
+        )
+        if not matches:
+            _db_request("PATCH", _query(
+                "lm_news_trade_commands", id="eq." + str(command["id"]), status="eq.pending"
+            ), {"status": "cancelled", "completed_at": now,
+                "execution_result": {"reason": "The queued order no longer matches the confirmed setup."}},
+                prefer="return=minimal")
+            continue
+        max_lot = min(float(config.get("max_lot", 0.01) or 0.01), float(command.get("max_lot") or 0.01))
+        risk_percent = min(float(config.get("risk_per_trade_percent", 0.5) or 0.5),
+                           float(command.get("risk_percent") or 0.5))
+        if max_lot <= 0 or risk_percent <= 0:
+            continue
+        claimed = _db_request("PATCH", _query(
+            "lm_news_trade_commands",
+            id="eq." + str(command["id"]),
+            device_id="eq." + str(device["id"]),
+            status="eq.pending",
+            expires_at="gt." + now,
+            select="id,setup_id,symbol,direction,order_type,entry,stop_loss,take_profit_1,take_profit_2,risk_percent,max_lot,expires_at",
+        ), {"status": "claimed", "claimed_at": now,
+            "risk_percent": risk_percent, "max_lot": max_lot},
+            prefer="return=representation")
+        if isinstance(claimed, list) and claimed:
+            return claimed[0]
+    return None
+
+
+def _report_news_trade_command(device, body):
+    command_id = str(body.get("command_id", "")).strip()
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", command_id):
+        raise RequestError("Invalid news trade command reference.")
+    status = str(body.get("status", "")).strip().lower()
+    if status not in ("placed", "rejected"):
+        raise RequestError("Invalid news trade execution status.")
+    commands = _db_request("GET", _query(
+        "lm_news_trade_commands",
+        select="id,setup_id,user_id,device_id,status",
+        id="eq." + command_id,
+        device_id="eq." + str(device["id"]),
+        user_id="eq." + str(device["user_id"]),
+        status="eq.claimed",
+        limit="1",
+    ))
+    if not isinstance(commands, list) or not commands:
+        raise RequestError("This news command is not claimed by this MT5 account.")
+    result = {"reported_at": _now_iso()}
+    if status == "rejected":
+        result["reason"] = str(body.get("reason", "MT5 rejected the pending order."))[:300]
+        new_status = "rejected"
+        tickets = []
+    else:
+        raw_tickets = body.get("order_tickets")
+        if not isinstance(raw_tickets, list) or len(raw_tickets) != 2:
+            raise RequestError("MT5 must report both pending-order tickets (TP1 and TP2).")
+        tickets = [
+            int(_number(item, "order_ticket", 1, 9223372036854775807, integer=True))
+            for item in raw_tickets
+        ]
+        if tickets[0] == tickets[1]:
+            raise RequestError("TP1 and TP2 pending orders must have different tickets.")
+        result["order_tickets"] = tickets
+        new_status = "placed"
+    updated = _db_request("PATCH", _query(
+        "lm_news_trade_commands",
+        id="eq." + command_id,
+        device_id="eq." + str(device["id"]),
+        status="eq.claimed",
+        select="id,setup_id,status",
+    ), {
+        "status": new_status, "completed_at": _now_iso(),
+        "order_tickets": tickets, "execution_result": result,
+        "updated_at": _now_iso(),
+    }, prefer="return=representation")
+    if not isinstance(updated, list) or not updated:
+        raise RequestError("The MT5 news execution report could not be saved.")
+    _db_request("PATCH", _query(
+        "lm_news_trade_setups",
+        id="eq." + str(commands[0]["setup_id"]),
+        user_id="eq." + str(device["user_id"]),
+    ), {
+        "execution_status": "PENDING_ORDERS_PLACED" if new_status == "placed" else "PENDING_ORDER_REJECTED",
+        "updated_at": _now_iso(),
+    }, prefer="return=minimal")
+    return {"saved": True, "status": new_status, "command_id": command_id,
+            "order_tickets": tickets}
+
 def _claim_signal(device, body):
     signal_id = str(body.get("signal_id", "")).strip()
     if not re.fullmatch(r"[0-9a-fA-F-]{36}", signal_id):
@@ -1643,6 +1830,10 @@ class handler(BaseHTTPRequestHandler):
                 json_response(self, 200, _record_market_data(device, body))
             elif action == "ai_report":
                 json_response(self, 200, _report_ai_execution(device, body))
+            elif action == "news_claim":
+                json_response(self, 200, {"command": _claim_news_trade_command(device)})
+            elif action == "news_report":
+                json_response(self, 200, _report_news_trade_command(device, body))
             else:
                 json_response(self, 400, {"error": "Unknown MT5 action."})
         except RequestError as exc:
