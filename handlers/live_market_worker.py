@@ -165,7 +165,7 @@ def _deliver(alert,s,paid_users,free_users):
         except Exception as exc: print("live market delivery claim error:",type(exc).__name__)
     if not claimed: return {"eligible":0,"accepted":0}
     result=notify_user_ids([u for u,_ in claimed],alert["title"],alert["body"],{
-        "type":"live_market_alert","alert_id":str(alert["id"]),"instrument":s["instrument"],
+        "type":"live_market_alert","notification_category":"market_condition_alert","alert_id":str(alert["id"]),"instrument":s["instrument"],
         "timeframe":s["timeframe"],"alert_kind":s["kind"],"direction":s["direction"],
         "price":str(s["price"]),"candle_time":s["candle_time"]})
     status="sent" if int(result.get("sent",0))>0 else "failed"
