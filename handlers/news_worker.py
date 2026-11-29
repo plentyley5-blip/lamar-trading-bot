@@ -50,7 +50,9 @@ def _request(method, path, payload=None, prefer=None):
 
 
 def _event_key(event):
-    raw = "|".join(str(event.get(k, "")) for k in ("currency", "title", "date", "time"))
+    raw = "LM_NEWS_LIFECYCLE_V2|" + "|".join(
+        str(event.get(k, "")) for k in ("currency", "title", "date", "time")
+    )
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
