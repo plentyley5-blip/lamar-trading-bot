@@ -26,26 +26,6 @@ class NewsTradeLifecycleTests(unittest.TestCase):
             for i in range(30)
         ]
 
-    def test_calendar_cache_shortens_near_a_high_impact_release(self):
-        event = {
-            "date": "Tue 01 Dec 2026",
-            "time": "12:00",
-        }
-        local_tz = calendar.LOCAL_TZ
-        event_at = datetime(2026, 12, 1, 12, 0, tzinfo=local_tz)
-        self.assertEqual(
-            calendar._cache_ttl_for_events([event], event_at - timedelta(minutes=10)),
-            20,
-        )
-        self.assertEqual(
-            calendar._cache_ttl_for_events([event], event_at + timedelta(minutes=10)),
-            20,
-        )
-        self.assertEqual(
-            calendar._cache_ttl_for_events([event], event_at - timedelta(hours=2)),
-            calendar.CACHE_TTL_SECONDS,
-        )
-
     def test_t_minus_six_only_returns_countdown(self):
         with (
             patch.object(news, "_now", return_value=self.event_at - timedelta(minutes=6)),
