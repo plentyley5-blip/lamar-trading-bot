@@ -1184,14 +1184,9 @@ def _claim_news_trade_command(device):
         raise RequestError("The MT5 account equity is invalid.")
     now = _now_iso()
     today = datetime.now(timezone.utc).date().isoformat()
-    risk_rows = _db_request("GET", _query(
-        "lm_mt5_daily_risk_state",
-        select="daily_loss_locked,drawdown_locked,trades_opened",
-        device_id="eq." + str(device["id"]),
-        trading_day="eq." + today,
-        limit="1",
-    ))
-    risk_state = risk_rows[0] if isinstance(risk_rows, list) and risk_rows else {}
+    # Recalculate daily loss and drawdown from the latest live equity before
+    # any news order is released to the terminal.
+    risk_state = _ensure_daily_risk(device, equity, config)
     if risk_state.get("daily_loss_locked") is True or risk_state.get("drawdown_locked") is True:
         raise RequestError("The MT5 account is risk-locked. The news command will not be executed.")
     if int(risk_state.get("trades_opened") or 0) >= int(config.get("max_trades_per_day", 3) or 3):
