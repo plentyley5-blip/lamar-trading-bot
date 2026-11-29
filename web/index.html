@@ -1555,35 +1555,104 @@ async function loadAutoTrader(silent=false){
  if(state.autoTraderBusy)return;
  state.autoTraderBusy=true;state.autoTraderError="";
  if(!silent)render();
- try{state.autoTrader=await api("/mt5_trader",{method:"POST",body:{action:"dashboard"}})}
- catch(e){state.autoTraderError=e.message}
+ try{
+  const legacy=await api("/mt5_trader",{method:"POST",body:{action:"dashboard"}});
+  let vps={configured:false,connected:false,status:"vps_not_configured"};
+  try{vps=await api("/mt5_trader",{method:"POST",body:{action:"vps_dashboard"}})}catch(e){vps={configured:true,connected:false,status:"unavailable",message:e.message||"VPS status unavailable"}}
+  state.autoTraderVps=vps;
+  state.autoTrader={
+   ...legacy,
+   vps,
+   connected:!!vps.connected||!!legacy.connected,
+   device:vps.device||legacy.device||null,
+   account:vps.account||legacy.account||null,
+   session:vps.session||legacy.session||{status:"stopped"},
+   telemetry_status:vps.telemetry_status||legacy.telemetry_status||"not_connected",
+   open_positions:vps.open_positions||legacy.open_positions||[],
+   executions:vps.executions||legacy.executions||[],
+   recent_deals:vps.recent_deals||legacy.recent_deals||[],
+   ai_decisions:vps.ai_decisions||legacy.ai_decisions||[]
+  };
+  state.autoTraderError="";
+ }catch(e){state.autoTraderError=e.message}
  finally{
   state.autoTraderBusy=false;
   if(state.sub==="MT5_AUTO_TRADER"){
-   // Refresh dashboard data panels in read-only tabs. Never redraw editable risk fields mid-entry.
    if(!silent||["OVERVIEW","POSITIONS","AI ACTIVITY"].includes(state.autoTraderTab||"OVERVIEW"))render();
    else updateAutoTraderStatusDom();
   }
  }
 }
-async function createAutoTraderLinkCode(){state.autoTraderBusy=true;state.autoTraderError="";render();try{const r=await api("/mt5_trader",{method:"POST",body:{action:"create_link_code"}});state.autoTraderLinkCode=r.link_code||"";state.autoTraderLinkExpires=r.expires_at||"";if(!state.autoTraderLinkCode)throw new Error("The MT5 service did not return a one-time link code.");state.autoTraderNotice=r.instructions||"Enter this one-time code in the LM AUTO TRADER EA inside MT5."}catch(e){state.autoTraderError=e.message}finally{state.autoTraderBusy=false;render()}}
-async function revokeAutoTraderLinks(){if(!window.confirm("Revoke all LM AUTO TRADER terminal links for this account? Existing MT5 connections will stop receiving signals."))return;state.autoTraderBusy=true;state.autoTraderError="";render();try{const r=await api("/mt5_trader",{method:"POST",body:{action:"revoke_all"}});state.autoTraderLinkCode="";state.autoTraderNotice=r.message||"All MT5 terminal links have been revoked.";state.autoTrader=await api("/mt5_trader",{method:"POST",body:{action:"dashboard"}})}catch(e){state.autoTraderError=e.message}finally{state.autoTraderBusy=false;render()}}
-async function saveAutoTraderRisk(){const d=state.autoTrader||{},device=d.device||{},v={action:"configure_user_device",auto_trade_enabled:$("auto-enabled")?.checked===true,risk_per_trade:$("auto-risk")?.value??device.risk_per_trade??.25,max_daily_loss_percent:$("auto-daily-loss")?.value??device.max_daily_loss_percent??2,max_open_positions:$("auto-max-open")?.value??device.max_open_positions??1,max_trades_per_day:$("auto-max-trades")?.value??device.max_trades_per_day??3,max_lot:$("auto-max-lot")?.value??device.max_lot??.1,min_confidence:$("auto-confidence")?.value??device.min_confidence??75,max_signal_age_minutes:$("auto-max-age")?.value??device.max_signal_age_minutes??10,max_entry_deviation_points:$("auto-entry-deviation")?.value??device.max_entry_deviation_points??50,max_spread_points:$("auto-max-spread")?.value??device.max_spread_points??50};state.autoTraderBusy=true;state.autoTraderError="";render();try{const r=await api("/mt5_trader",{method:"POST",body:v});state.autoTraderNotice=r.message||"Risk settings saved. Server-side limits remain authoritative.";state.autoTrader=await api("/mt5_trader",{method:"POST",body:{action:"dashboard"}})}catch(e){state.autoTraderError=e.message}finally{state.autoTraderBusy=false;render()}}
-async function copyAutoTraderCode(){if(!state.autoTraderLinkCode)return;try{await navigator.clipboard.writeText(state.autoTraderLinkCode);state.autoTraderNotice="One-time MT5 link code copied."}catch(_){state.autoTraderNotice="Select and copy the code manually."}render()}
-async function toggleAutoTraderSession(){
- const d=state.autoTrader||{},device=d.device||{};
- if(!device.id)return showMsg("Link an MT5 terminal before starting a session.","error");
- const active=String(d.session?.status||"").toLowerCase()==="active"||device.auto_trade_enabled===true;
- if(!active&&state.autoTrader?.account?.ea_auto_trade_enabled!==true){
-  state.autoTraderError="The MT5 EA is not armed. Enable InpEnableAutoTrading in the EA inputs, attach the EA to a chart, and wait for a fresh account snapshot.";
-  render();return;
- }
- state.autoTraderBusy=true;state.autoTraderError="";state.autoTraderNotice="";
- render();
+async function lookupAutoTraderServers(){
+ const broker=$("auto-broker-name")?.value.trim();
+ if(!broker){state.autoTraderError="Choose or enter your broker name first.";render();return}
+ state.autoTraderBusy=true;state.autoTraderError="";state.autoTraderNotice="Searching the VPS broker directory…";render();
  try{
-  const r=await api("/mt5_trader",{method:"POST",body:{action:active?"session_stop":"session_start",device_id:device.id}});
-  state.autoTraderNotice=r.message||(active?"New entries stopped.":"AI trading session started.");
+  const r=await api("/mt5_trader",{method:"POST",body:{action:"broker_servers",broker_name:broker}});
+  const rows=Array.isArray(r.servers)?r.servers:[];
+  state.autoTraderBrokerServers=rows.map(x=>typeof x==="string"?x:String(x.server||x.name||"")).filter(Boolean);
+  state.autoTraderNotice=state.autoTraderBrokerServers.length
+   ?state.autoTraderBrokerServers.length+" broker server(s) found. Select the exact server below."
+   :"No servers were returned. Enter the exact server name supplied by your broker.";
+ }catch(e){state.autoTraderError=e.message;state.autoTraderNotice=""}
+ finally{state.autoTraderBusy=false;render()}
+}
+async function connectAutoTraderVps(){
+ const broker=$("auto-broker-name")?.value.trim()||"";
+ const server=$("auto-broker-server")?.value.trim()||"";
+ const login=$("auto-account-login")?.value.trim()||"";
+ const password=$("auto-account-password")?.value||"";
+ const mode=$("auto-account-mode")?.value||"demo";
+ const realConsent=$("auto-real-consent")?.checked===true;
+ if(!broker||!server||!login||!password){state.autoTraderError="Complete broker, server, MT5 login and password before connecting.";render();return}
+ if(mode==="real"&&!realConsent){state.autoTraderError="Confirm that you own this real trading account before connecting.";render();return}
+ state.autoTraderBusy=true;state.autoTraderError="";state.autoTraderNotice="Sending an encrypted connection request to the private MT5 VPS…";render();
+ try{
+  const r=await api("/mt5_trader",{method:"POST",body:{action:"vps_connect",broker_name:broker,broker_server:server,account_login:login,password,account_mode:mode,confirm_real_account:realConsent}});
+  const passwordField=$("auto-account-password");if(passwordField)passwordField.value="";
+  state.autoTraderNotice=r.message||"Broker connection request accepted by the MT5 VPS.";
+  state.autoTraderVps=r;await loadAutoTrader(true);
+ }catch(e){const passwordField=$("auto-account-password");if(passwordField)passwordField.value="";state.autoTraderError=e.message}
+ finally{state.autoTraderBusy=false;render()}
+}
+async function disconnectAutoTraderVps(){
+ if(!window.confirm("Disconnect this MT5 broker account from the LM AUTO TRADER VPS? New entries will stop. Open positions will not be closed automatically."))return;
+ state.autoTraderBusy=true;state.autoTraderError="";render();
+ try{
+  const r=await api("/mt5_trader",{method:"POST",body:{action:"vps_disconnect"}});
+  state.autoTraderNotice=r.message||"MT5 broker account disconnected.";
   state.autoTrader=await api("/mt5_trader",{method:"POST",body:{action:"dashboard"}});
+  await loadAutoTrader(true);
+ }catch(e){state.autoTraderError=e.message}
+ finally{state.autoTraderBusy=false;render()}
+}
+async function revokeAutoTraderLinks(){return disconnectAutoTraderVps()}
+async function saveAutoTraderRisk(){
+ const d=state.autoTrader||{},device=d.device||{},isVps=state.autoTrader?.vps?.connected===true;
+ const v={risk_per_trade:$("auto-risk")?.value??device.risk_per_trade??.25,max_daily_loss_percent:$("auto-daily-loss")?.value??device.max_daily_loss_percent??2,max_open_positions:$("auto-max-open")?.value??device.max_open_positions??1,max_trades_per_day:$("auto-max-trades")?.value??device.max_trades_per_day??3,max_lot:$("auto-max-lot")?.value??device.max_lot??.1,min_confidence:$("auto-confidence")?.value??device.min_confidence??75,max_signal_age_minutes:$("auto-max-age")?.value??device.max_signal_age_minutes??10,max_entry_deviation_points:$("auto-entry-deviation")?.value??device.max_entry_deviation_points??50,max_spread_points:$("auto-max-spread")?.value??device.max_spread_points??50};
+ state.autoTraderBusy=true;state.autoTraderError="";render();
+ try{
+  const r=await api("/mt5_trader",{method:"POST",body:isVps?{action:"vps_configure",...v}:{action:"configure_user_device",...v}});
+  state.autoTraderNotice=r.message||"Risk settings saved on the trading server.";
+  await loadAutoTrader(true);
+ }catch(e){state.autoTraderError=e.message}
+ finally{state.autoTraderBusy=false;render()}
+}
+async function toggleAutoTraderSession(){
+ const d=state.autoTrader||{},device=d.device||{},isVps=d.vps?.connected===true;
+ const active=String(d.session?.status||"").toLowerCase()==="active"||device?.auto_trade_enabled===true;
+ if(isVps){
+  if(!active&&!d.vps?.ready){state.autoTraderError=d.vps?.message||"The VPS MT5 terminal is not ready. Confirm the broker login and live account feed first.";render();return}
+ }else{
+  if(!device.id)return showMsg("Connect your broker account before starting a session.","error");
+  if(!active&&state.autoTrader?.account?.ea_auto_trade_enabled!==true){state.autoTraderError="The linked MT5 terminal is not armed. A VPS-hosted MT5 connector is preferred for this dashboard.";render();return}
+ }
+ state.autoTraderBusy=true;state.autoTraderError="";state.autoTraderNotice="";render();
+ try{
+  const action=isVps?(active?"vps_session_stop":"vps_session_start"):(active?"session_stop":"session_start");
+  const r=await api("/mt5_trader",{method:"POST",body:isVps?{action}:{action,device_id:device.id}});
+  state.autoTraderNotice=r.message||(active?"New entries stopped.":"Auto-trading session started.");
+  await loadAutoTrader(true);
  }catch(e){state.autoTraderError=e.message}
  finally{state.autoTraderBusy=false;render()}
 }
