@@ -123,26 +123,38 @@ class handler(BaseHTTPRequestHandler):
             existing_query = urllib.parse.urlencode({"version": "eq." + version, "select": "id,status", "limit": "1"})
             existing = _supabase_request("GET", "/rest/v1/lm_app_release_announcements?" + existing_query) or []
             if existing:
-                _respond(self, 409, {"error": "An announcement for version {} has already been sent or created.".format(version), "existing_status": existing[0].get("status", "")})
-                return
-
-            record = _supabase_request(
-                "POST",
-                "/rest/v1/lm_app_release_announcements",
-                {
-                    "version": version,
-                    "title": title,
-                    "body": message,
-                    "release_url": release_url or None,
-                    "created_by": created_by,
-                    "status": "sending",
-                },
-                prefer="return=representation",
-            )
-            if not isinstance(record, list) or not record:
-                raise RuntimeError("The release announcement record could not be created.")
-            announcement = record[0]
-            announcement_id = str(announcement.get("id", ""))
+                announcement = existing[0]
+                existing_status = str(announcement.get("status", "")).lower()
+                if existing_status in ("sending", "sent", "partial"):
+                    _respond(self, 409, {"error": "An announcement for version {} is already {}.".format(version, existing_status), "existing_status": existing_status})
+                    return
+                announcement_id = str(announcement.get("id", ""))
+                _supabase_request(
+                    "PATCH",
+                    "/rest/v1/lm_app_release_announcements?id=eq." + urllib.parse.quote(announcement_id, safe=""),
+                    {"title": title, "body": message, "release_url": release_url or None,
+                     "created_by": created_by, "status": "sending", "devices_sent": 0,
+                     "devices_failed": 0, "completed_at": None},
+                    prefer="return=minimal",
+                )
+            else:
+                record = _supabase_request(
+                    "POST",
+                    "/rest/v1/lm_app_release_announcements",
+                    {
+                        "version": version,
+                        "title": title,
+                        "body": message,
+                        "release_url": release_url or None,
+                        "created_by": created_by,
+                        "status": "sending",
+                    },
+                    prefer="return=representation",
+                )
+                if not isinstance(record, list) or not record:
+                    raise RuntimeError("The release announcement record could not be created.")
+                announcement = record[0]
+                announcement_id = str(announcement.get("id", ""))
 
             user_ids = _active_user_ids()
             sent = failed = 0
