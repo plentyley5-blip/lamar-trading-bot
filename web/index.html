@@ -1568,6 +1568,17 @@ async function resumeSupportBotWeb(){
  }catch(e){state.chatError=e.message||"Could not return to LM Support Bot."}
  finally{state.chatBusy=false;render();scrollSupportChatToLatest()}
 }
+function autoTraderBrokerFormInUse(){
+ if(state.sub!=="MT5_AUTO_TRADER"||(state.autoTraderTab||"OVERVIEW")!=="OVERVIEW")return false;
+ if(state.autoTrader?.connected||state.autoTrader?.vps?.connected)return false;
+ const form=$(".auto-broker-form");
+ if(!form)return false;
+ const active=document.activeElement;
+ if(active&&form.contains(active))return true;
+ // Keep the password and all unsent entries intact even after focus moves to another field.
+ return ["auto-broker-name","auto-broker-server","auto-account-login","auto-account-password"].some(id=>!!$(id)?.value)
+  ||!!$("auto-real-consent")?.checked;
+}
 async function loadAutoTrader(silent=false,force=false){
  if(state.autoTraderBusy&&!force)return;
  const wasBusy=state.autoTraderBusy;
@@ -1596,10 +1607,9 @@ async function loadAutoTrader(silent=false,force=false){
  finally{
   state.autoTraderBusy=wasBusy;
   if(state.sub==="MT5_AUTO_TRADER"){
-   const brokerFormVisible=(state.autoTraderTab||"OVERVIEW")==="OVERVIEW" && !(state.autoTrader?.connected||state.autoTrader?.vps?.connected);
-   // Silent polling must never replace the active broker form: that destroys native
-   // datalist/select popups, focus, and the password field while the user is typing.
-   if(!silent||!brokerFormVisible)render();
+   // Never replace the existing dashboard DOM while the broker form has focus or
+   // unsent values. Replacing it closes native option popups and erases password entry.
+   if(!autoTraderBrokerFormInUse())render();
    else updateAutoTraderStatusDom();
   }
  }
