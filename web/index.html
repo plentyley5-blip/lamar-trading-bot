@@ -829,7 +829,8 @@ function communityPostCard(p){
  const isSelf=String(p.user_id||"")===String(state.communityUserId||"");
  const image=p.image_url?'<img class="community-post-image" src="'+safe(p.image_url)+'" alt="Community post image">':"";
  const comments=state.activeCommentsPostId===p.id?'<div class="divider"></div><strong class="small">COMMENTS</strong>'+(state.communityComments.map(c=>'<div class="bubble bot"><strong>'+safe(c.author_name||c.sender_name||"Member")+'</strong><div style="margin-top:4px">'+safe(c.body||"")+'</div></div>').join("")||'<p class="caption">No comments yet.</p>')+'<textarea class="field" id="community-comment" rows="2" placeholder="Write a comment…"></textarea><button class="btn outline full" style="margin-top:8px" data-send-comment="'+safe(p.id)+'">SEND COMMENT</button>':"";
- const follow=!isSelf&&p.user_id?'<button class="btn community-follow-button '+(p.is_following?"outline":"subtle")+'" data-toggle-follow="'+safe(p.user_id)+'" data-following="'+(p.is_following?"true":"false")+'">'+(p.is_following?"FOLLOWING":"FOLLOW")+'</button>':"";
+ const followBusy=String(state.communityFollowBusyId||"")===String(p.user_id||"");
+ const follow=!isSelf&&p.user_id?'<button type="button" class="btn community-follow-button '+(p.is_following?"outline":"subtle")+'" data-toggle-follow="'+safe(p.user_id)+'" data-following="'+(p.is_following?"true":"false")+'" '+(followBusy?"disabled":"")+'>'+(followBusy?"…":p.is_following?"FOLLOWING":"FOLLOW")+'</button>':""
  return '<article class="community-post-card"><div class="row-between" style="align-items:flex-start"><div class="post-author"><div class="post-avatar">'+safe(author.trim().charAt(0).toUpperCase()||"L")+'</div><div style="min-width:0"><div class="post-author-name">'+safe(author)+(verified?verifiedBadgeHtml("Verified LM Analyzer member"):"")+'</div><div class="post-meta">'+safe(followerCount)+' followers · '+safe(followingCount)+' following'+(date?" · "+safe(date):"")+'</div></div></div>'+follow+'</div>'+(p.body?'<div class="community-post-body">'+safe(p.body)+'</div>':"")+image+'<div class="community-post-actions"><button class="btn subtle" data-like-post="'+safe(p.id)+'">'+(p.is_liked?"♥ LIKED":"♡ LIKE")+' · '+safe(likeCount)+'</button><button class="btn outline" data-comments="'+safe(p.id)+'">COMMENTS · '+safe(commentCount)+'</button><span class="community-post-counts">◉ '+safe(p.view_count??0)+'</span></div>'+comments+'</article>';
 }
 function communityView(){
@@ -1074,7 +1075,41 @@ function supportView(){return subHeader("Help & Support","LM Analyzer customer a
 
 async function loadCommunityProfileWeb(){state.communityProfileError="";try{const r=await api("/community?action=profile");state.communityProfile=r.profile||null}catch(e){state.communityProfileError=e.message}if(state.page==="PROFILE"&&!state.sub)render()}
 async function loadCommunityMembersWeb(silent=false){if(state.communityMembersLoading)return;state.communityMembersLoading=true;state.communityMembersError="";if(!silent&&(state.sub==="FOLLOWERS"||state.sub==="FOLLOWING"))render();try{const r=await api("/community?action=members&direction="+encodeURIComponent(state.communityMemberDirection));state.communityMembers=Array.isArray(r.members)?r.members:[]}catch(e){state.communityMembersError=e.message}finally{state.communityMembersLoading=false;if(state.sub==="FOLLOWERS"||state.sub==="FOLLOWING")render()}}
-async function toggleCommunityFollow(targetId,following){if(!targetId||state.communityFollowBusyId)return;state.communityFollowBusyId=targetId;render();try{await api("/community",{method:"POST",body:{action:following?"unfollow":"follow",target_user_id:targetId}});await Promise.all([loadCommunityMembersWeb(true),loadCommunityProfileWeb()])}catch(e){showMsg(e.message,"error")}finally{state.communityFollowBusyId="";if(state.sub==="FOLLOWERS"||state.sub==="FOLLOWING")render()}}
+async function toggleCommunityFollow(targetId,following){
+ const id=String(targetId||"").trim();
+ if(!id||state.communityFollowBusyId)return;
+ const nextFollowing=!following;
+ const previousPosts=state.communityPosts;
+ const previousMembers=state.communityMembers;
+ const updateFollowState=rows=>(Array.isArray(rows)?rows:[]).map(row=>{
+  if(String(row.user_id||"")!==id)return row;
+  const oldCount=Number(row.follower_count||0);
+  return {...row,is_following:nextFollowing,follower_count:Math.max(0,oldCount+(nextFollowing?1:-1))};
+ });
+ state.communityFollowBusyId=id;
+ state.communityPosts=updateFollowState(state.communityPosts);
+ state.communityMembers=updateFollowState(state.communityMembers);
+ render();
+ try{
+  const result=await api("/community",{method:"POST",body:{action:following?"unfollow":"follow",target_user_id:id}});
+  if(!result||result.success!==true)throw new Error("The follow request was not confirmed. Please retry.");
+  const refreshTasks=[];
+  if(state.page==="COMMUNITY"&&!state.sub)refreshTasks.push(loadCommunity());
+  if(state.sub==="FOLLOWERS"||state.sub==="FOLLOWING")refreshTasks.push(loadCommunityMembersWeb(true));
+  if(state.page==="PROFILE"&&!state.sub)refreshTasks.push(loadCommunityProfileWeb());
+  if(refreshTasks.length)await Promise.all(refreshTasks);
+  state.message=nextFollowing?"You are now following this member.":"You unfollowed this member.";
+  state.msgType="success";
+ }catch(e){
+  state.communityPosts=previousPosts;
+  state.communityMembers=previousMembers;
+  state.message=e.message||"Could not update the follow status.";
+  state.msgType="error";
+ }finally{
+  state.communityFollowBusyId="";
+  render();
+ }
+}
 async function loadAdminMonitorWeb(silent=false){
  if(state.adminMonitorBusy)return;
  state.adminMonitorBusy=true;
@@ -1556,6 +1591,7 @@ function render(){
  if(!state.token||!state.profile){
   root.innerHTML=authView();
   $("auth-form")?.addEventListener("submit",e=>{e.preventDefault();captureAuthDraft();submitAuth()});
+  $("auth-submit")?.addEventListener("click",e=>{e.preventDefault();if(state.busy)return;captureAuthDraft();submitAuth()});
   ["auth-email","auth-password","auth-name","auth-confirm"].forEach(id=>$(id)?.addEventListener("input",e=>{
    if(id==="auth-email")state.authEmail=e.target.value;
    if(id==="auth-password")state.authPassword=e.target.value;
