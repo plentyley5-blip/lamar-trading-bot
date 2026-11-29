@@ -246,8 +246,11 @@ def _assess(job):
     result.update(levels)
     if stage == "PRE_NEWS":
         result["setup_status"] = "PRE_NEWS_POTENTIAL_" + assessment["signal"]
-        result["order_type"] = "NONE"
-        result["warning"] = "Conditional pre-news levels only. Do not enter before the event reaction confirms the setup."
+        # Entry is placed beyond the recent swing boundary, so the matching
+        # pending-order family is a stop order. This is a suggestion only;
+        # LM Analyzer never submits it to the user's broker.
+        result["order_type"] = "BUY_STOP" if assessment["signal"] == "BUY" else "SELL_STOP"
+        result["warning"] = "Pre-news setup for manual placement in MT5. Suggested pending order only; no broker order is submitted."
     elif late:
         result["setup_status"] = "LATE_ENTRY"
         result["signal"] = "WAIT"
