@@ -134,13 +134,20 @@ class NewsTradeLifecycleTests(unittest.TestCase):
             "severe_conflict": False,
             "reasons": ["Actual data beat forecast.", "Price held above the release breakout."],
         }
+        saved_state = dict(original)
+
+        def fake_db_request(method, path, payload=None, **kwargs):
+            if payload:
+                saved_state.update(payload)
+            return [dict(saved_state, setup_status="CONFIRMED", confirmation_status="CONFIRMED")]
+
         with (
             patch.object(news, "_now", return_value=self.event_at + timedelta(minutes=6)),
             patch.object(news, "get_geopolitical_context", return_value={}),
             patch.object(news, "ai_assess", return_value=assessment) as ai,
             patch.object(news, "trade_levels") as reprice,
             patch.object(news, "_queue_confirmed_setup", return_value=1) as queue,
-            patch.object(news, "_db_request", return_value=[dict(original, setup_status="CONFIRMED", confirmation_status="CONFIRMED")]),
+            patch.object(news, "_db_request", side_effect=fake_db_request),
         ):
             result = news._validate_post_news(
                 self.user["id"], event, "EURUSD", self.candles,
