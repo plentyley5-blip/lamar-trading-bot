@@ -927,6 +927,104 @@ def _configure_user_device(user, body):
     return result
 
 
+def _sanitize_vps_response(value):
+    """Never reflect submitted secrets back to the browser."""
+    if isinstance(value, dict):
+        blocked = {"password", "master_password", "investor_password", "credentials", "secret", "token"}
+        return {str(k): _sanitize_vps_response(v) for k, v in value.items() if str(k).lower() not in blocked}
+    if isinstance(value, list):
+        return [_sanitize_vps_response(item) for item in value[:200]]
+    return value
+
+
+def _vps_request(action, user, payload=None, allow_unconfigured=False):
+    """Relay authenticated account operations to the dedicated Windows MT5 VPS.
+
+    Broker passwords are not stored in Supabase by this API. They are forwarded
+    over HTTPS only when the operator has configured the private VPS connector.
+    """
+    base = os.environ.get("LM_MT5_VPS_URL", "").strip().rstrip("/")
+    secret = os.environ.get("LM_MT5_VPS_SECRET", "").strip()
+    if not base or not secret:
+        if allow_unconfigured:
+            return {
+                "configured": False,
+                "connected": False,
+                "status": "vps_not_configured",
+                "message": "The Windows MT5 VPS connector has not been configured yet. No broker credentials were stored.",
+            }
+        raise RuntimeError("The Windows MT5 VPS connector is not configured. No broker credentials were stored.")
+    parsed = urllib.parse.urlsplit(base)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise RuntimeError("LM_MT5_VPS_URL must be a valid HTTPS endpoint.")
+    request_body = {
+        "action": str(action),
+        "user_id": str(user["id"]),
+        "payload": payload if isinstance(payload, dict) else {},
+    }
+    request = urllib.request.Request(
+        base + "/api/lm-mt5",
+        data=json.dumps(request_body, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "X-LM-VPS-Secret": secret,
+            "Cache-Control": "no-store",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            raw = response.read(128 * 1024).decode("utf-8", errors="replace")
+            result = json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            raise RuntimeError("The Windows MT5 VPS rejected the connector authentication.") from exc
+        if exc.code == 404:
+            raise RuntimeError("The Windows MT5 VPS is reachable but its LM AUTO TRADER connector route is missing.") from exc
+        raise RuntimeError("The Windows MT5 VPS could not complete the request (HTTP {}).".format(exc.code)) from exc
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise RuntimeError("The Windows MT5 VPS is unreachable. Check its service and HTTPS address.") from exc
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("The Windows MT5 VPS returned an invalid response.") from exc
+    if not isinstance(result, dict):
+        raise RuntimeError("The Windows MT5 VPS returned an invalid response.")
+    return _sanitize_vps_response(result)
+
+
+def _vps_connect_payload(body):
+    broker = str(body.get("broker_name", "")).strip()[:100]
+    server = str(body.get("broker_server", "")).strip()[:160]
+    password = body.get("password")
+    if not broker:
+        raise RequestError("Choose or search for your broker.")
+    if not server:
+        raise RequestError("Select or enter the exact MT5 broker server.")
+    try:
+        login_value = float(body.get("account_login"))
+        if not login_value.is_integer():
+            raise ValueError("integer required")
+        login = int(login_value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise RequestError("Enter a valid MT5 account login number.") from exc
+    if login <= 0:
+        raise RequestError("Enter a valid MT5 account login number.")
+    if not isinstance(password, str) or not password or len(password) > 256:
+        raise RequestError("Enter your MT5 trading password.")
+    mode = str(body.get("account_mode", "demo")).strip().lower()
+    if mode not in ("demo", "real"):
+        raise RequestError("Choose Demo or Real account type.")
+    if mode == "real" and body.get("confirm_real_account") is not True:
+        raise RequestError("Confirm that this is your own real trading account before connecting.")
+    return {
+        "broker_name": broker,
+        "broker_server": server,
+        "account_login": login,
+        "password": password,
+        "account_mode": mode,
+    }
+
+
 
 class handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
@@ -957,6 +1055,34 @@ class handler(BaseHTTPRequestHandler):
         try:
             body = _json_body(self)
             action = str(body.get("action", "")).strip().lower()
+            if action in ("vps_dashboard", "broker_servers", "vps_connect", "vps_disconnect", "vps_session_start", "vps_session_stop", "vps_configure"):
+                user = verify_access_token(extract_bearer_token(self))
+                if action == "vps_dashboard":
+                    result = _vps_request("dashboard", user, allow_unconfigured=True)
+                elif action == "broker_servers":
+                    broker = str(body.get("broker_name", "")).strip()[:100]
+                    if not broker:
+                        raise RequestError("Choose or search for your broker first.")
+                    result = _vps_request("broker_servers", user, {"broker_name": broker})
+                elif action == "vps_connect":
+                    result = _vps_request("connect", user, _vps_connect_payload(body))
+                elif action == "vps_disconnect":
+                    result = _vps_request("disconnect", user, {})
+                elif action == "vps_session_start":
+                    result = _vps_request("session_start", user, {})
+                elif action == "vps_session_stop":
+                    result = _vps_request("session_stop", user, {})
+                else:
+                    allowed = (
+                        "risk_per_trade", "max_daily_loss_percent", "max_open_positions",
+                        "max_trades_per_day", "max_lot", "min_confidence",
+                        "max_signal_age_minutes", "max_entry_deviation_points", "max_spread_points", "auto_trade_enabled",
+                    )
+                    payload = {key: body[key] for key in allowed if key in body}
+                    result = _vps_request("configure", user, payload)
+                json_response(self, 200, result)
+                return
+
             if action == "create_link_code":
                 user = verify_access_token(extract_bearer_token(self))
                 json_response(self, 200, _create_link_code(user))
