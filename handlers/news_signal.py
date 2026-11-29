@@ -1,17 +1,23 @@
 """Authenticated, news-only AI outlook and post-release setup endpoint."""
+import hashlib
 import json
 import math
 import os
 import random
+import secrets
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler
 from zoneinfo import ZoneInfo
 
 from analysis_common import json_response
-from api.user_security import extract_bearer_token, verify_access_token, is_owner_user
+from api.user_security import (
+    extract_bearer_token, verify_access_token, is_owner_user,
+    get_supabase_service_key, get_supabase_url,
+)
 from handlers.subscription_access import has_active_subscription
 from handlers.geopolitical_context import get_geopolitical_context
 
@@ -204,8 +210,9 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
       "Geopolitical context can supplement a technical anchor, but can NEVER replace PRICE_STRUCTURE or MOMENTUM; a headline alone must never create a trade. "
       "When no feed is available, analyse the chart normally and do not penalize an otherwise valid technical setup. Never invent sources or geopolitical facts. "
       "If you cannot tell whether a development is already priced in from the supplied evidence, choose UNCERTAIN. "
-      "For PRE_NEWS, EVENT_REACTION is unavailable because the release has not occurred; never claim it is confirmed. "
-      "For POST_NEWS, prioritize actual post-release price reaction, structure and momentum over geopolitical narratives. "
+      "For PRE_NEWS, you MUST choose the stronger directional bias BUY or SELL from the event forecast, previous result, macro context, instrument legs and supplied pre-release price structure. Do not answer WAIT merely because the release has not happened; express uncertainty through a lower confidence score and explain the risk. This is a directional bias, not proof of the eventual outcome. "
+      "For PRE_NEWS, EVENT_REACTION is unavailable and must never be claimed as confirmed. A pending-order setup is executable only if independent server-side confluence and price-risk checks pass. "
+      "For POST_NEWS, validate only the already-stored pre-news direction. You are NOT creating a new trade: return BUY or SELL only when the actual result and observed price reaction support that same direction; return WAIT when it is not confirmed. Never suggest an opposite replacement trade or new Entry/SL/TP levels. "
       "Set severe_conflict true only for a material contradiction that invalidates the proposed direction or makes the setup unsafe; a merely neutral/missing optional filter is NOT severe. "
       "HARD SAFETY: no signal if price data is contradictory/unstable, a safe structural stop cannot be placed, or sensible reward/risk geometry cannot be calculated. "
       "The application independently validates candle freshness and entry/stop/target geometry; do not try to bypass those checks. "
@@ -225,7 +232,7 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
     # Keep the Gemini structured-output contract deliberately small and simple.
     # Direction, relevance and confidence are validated and normalised server-side.
     schema={"type":"object","properties":{
-      "signal":{"type":"string","enum":["BUY","SELL","WAIT"]},
+      "signal":{"type":"string","enum":(["BUY","SELL"] if stage=="PRE_NEWS" else ["BUY","SELL","WAIT"])},
       "confidence":{"type":"integer"},
       "trend_structure":{"type":"string"},"event_bias":{"type":"string"},
       "confirmed_factors":{"type":"array","items":{"type":"string"}},
@@ -534,6 +541,505 @@ def trade_levels(rows,signal):
     return {"entry":fmt(entry),"stop_loss":fmt(stop),"take_profit_1":fmt(tp1),"take_profit_2":fmt(tp2),
             "entry_reached":reached,"late_entry":late,"current_price":fmt(price)}
 
+
+SETUP_SELECT = (
+    "id,user_id,event_key,instrument,event_currency,event_title,event_at,"
+    "signal,confidence,setup_status,order_type,entry,stop_loss,take_profit_1,"
+    "take_profit_2,setup_payload,confirmation_payload,confirmation_status,"
+    "execution_status,generation_token,pre_news_generated_at,confirmed_at,"
+    "expires_at,updated_at"
+)
+
+def _db_request(method, path, payload=None, prefer=None, timeout=12):
+    base = get_supabase_url().rstrip("/")
+    key = get_supabase_service_key()
+    headers = {
+        "apikey": key,
+        "Authorization": "Bearer " + key,
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    if prefer:
+        headers["Prefer"] = prefer
+    data = None if payload is None else json.dumps(
+        payload, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read().decode("utf-8", errors="replace")
+            return json.loads(raw) if raw else None
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:500]
+        print("News setup database request failed:", exc.code, detail[:240])
+        raise RuntimeError("News setup storage is temporarily unavailable.") from exc
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        raise RuntimeError("News setup storage is temporarily unavailable.") from exc
+
+
+def _db_query(table, **params):
+    encoded = urllib.parse.urlencode(params, safe="(),.*:")
+    return "/rest/v1/{}?{}".format(table, encoded)
+
+
+def _now():
+    return datetime.now(TZ)
+
+
+def _iso(value):
+    return value.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _age_seconds(value):
+    try:
+        stamp = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - stamp.astimezone(timezone.utc)).total_seconds()
+    except (TypeError, ValueError):
+        return 10**9
+
+
+def _event_key(event, event_dt):
+    canonical = "|".join((
+        str(event.get("currency", "")).strip().upper(),
+        str(event.get("title", "")).strip().casefold(),
+        event_dt.isoformat(timespec="minutes"),
+    ))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _load_setup(user_id, event_key, symbol):
+    rows = _db_request("GET", _db_query(
+        "lm_news_trade_setups",
+        select=SETUP_SELECT,
+        user_id="eq." + str(user_id),
+        event_key="eq." + event_key,
+        instrument="eq." + symbol,
+        limit="1",
+    ))
+    return rows[0] if isinstance(rows, list) and rows else None
+
+
+def _begin_setup(user_id, event, event_dt, event_key, symbol):
+    payload = {
+        "user_id": str(user_id),
+        "event_key": event_key,
+        "instrument": symbol,
+        "event_currency": str(event.get("currency", "")).upper(),
+        "event_title": str(event.get("title", ""))[:200],
+        "event_at": _iso(event_dt),
+        "setup_status": "GENERATING",
+        "signal": "WAIT",
+        "confidence": 0,
+        "execution_status": "NOT_QUEUED",
+        "generation_token": secrets.token_urlsafe(18),
+        "updated_at": _iso(_now()),
+    }
+    rows = _db_request(
+        "POST",
+        _db_query("lm_news_trade_setups", on_conflict="user_id,event_key,instrument"),
+        payload,
+        prefer="resolution=ignore-duplicates,return=representation",
+    )
+    if isinstance(rows, list) and rows:
+        return rows[0], True
+    existing = _load_setup(user_id, event_key, symbol)
+    if existing and existing.get("setup_status") == "GENERATING":
+        if _age_seconds(existing.get("updated_at")) > 120:
+            token = secrets.token_urlsafe(18)
+            claimed = _db_request(
+                "PATCH",
+                _db_query(
+                    "lm_news_trade_setups",
+                    id="eq." + str(existing["id"]),
+                    setup_status="eq.GENERATING",
+                    updated_at="eq." + str(existing.get("updated_at", "")),
+                    select=SETUP_SELECT,
+                ),
+                {"generation_token": token, "updated_at": _iso(_now())},
+                prefer="return=representation",
+            )
+            if isinstance(claimed, list) and claimed:
+                existing = claimed[0]
+                return existing, True
+    return existing, False
+
+
+def _complete_setup(row, values):
+    values = dict(values)
+    values["updated_at"] = _iso(_now())
+    rows = _db_request(
+        "PATCH",
+        _db_query("lm_news_trade_setups", id="eq." + str(row["id"]),
+                  generation_token="eq." + str(row.get("generation_token", "")),
+                  select=SETUP_SELECT),
+        values,
+        prefer="return=representation",
+    )
+    if isinstance(rows, list) and rows:
+        return rows[0]
+    latest = _load_setup(row["user_id"], row["event_key"], row["instrument"])
+    if latest:
+        return latest
+    raise RuntimeError("The pre-news setup could not be saved.")
+
+
+def _order_type(signal, entry, current_price):
+    if signal == "BUY":
+        return "BUY_STOP" if float(entry) > float(current_price) else "BUY_LIMIT"
+    return "SELL_STOP" if float(entry) < float(current_price) else "SELL_LIMIT"
+
+
+def _setup_payload_from_row(row):
+    value = row.get("setup_payload")
+    return value if isinstance(value, dict) else {}
+
+
+def _setup_response(row, stage, *, message="", validation=None):
+    data = _setup_payload_from_row(row)
+    headline = str(data.get("headline", ""))
+    signal = str(row.get("signal", "WAIT")).upper()
+    if stage == "POST_NEWS":
+        state = str(row.get("setup_status", ""))
+        validation_state = str(row.get("confirmation_status", ""))
+        if state == "CONFIRMED":
+            headline = "POST-NEWS CONFIRMED · ORIGINAL " + signal
+        elif state == "INVALIDATED":
+            headline = "PRE-NEWS " + signal + " SETUP INVALIDATED"
+        elif state == "EXPIRED":
+            headline = "PRE-NEWS SETUP EXPIRED"
+        elif validation_state == "NOT_CONFIRMED":
+            headline = "POST-NEWS VALIDATION · ORIGINAL " + signal
+        else:
+            headline = "POST-NEWS CHECK · ORIGINAL " + signal
+    elif stage == "LIVE_REACTION":
+        headline = "INITIAL NEWS REACTION · " + signal + " ORDER HELD"
+    response = {
+        "instrument": row.get("instrument", ""),
+        "event_title": row.get("event_title", ""),
+        "event_currency": row.get("event_currency", ""),
+        "stage": stage,
+        "signal": row.get("signal", "WAIT"),
+        "confidence": int(row.get("confidence") or 0),
+        "trend_structure": data.get("trend_structure", "Pre-news market structure recorded."),
+        "event_bias": data.get("event_bias", "Directional pre-news bias recorded."),
+        "reasons": data.get("reasons", []),
+        "invalidation": data.get("invalidation", ""),
+        "setup_status": row.get("setup_status", "GENERATING"),
+        "order_type": row.get("order_type") or "NONE",
+        "entry": str(row.get("entry") or ""),
+        "stop_loss": str(row.get("stop_loss") or ""),
+        "take_profit_1": str(row.get("take_profit_1") or ""),
+        "take_profit_2": str(row.get("take_profit_2") or ""),
+        "current_price": str(data.get("current_price", "")),
+        "headline": headline,
+        "setup_id": row.get("id", ""),
+        "expires_at": row.get("expires_at", ""),
+        "execution_status": row.get("execution_status", "NOT_QUEUED"),
+        "confirmation_status": row.get("confirmation_status", ""),
+        "warning": message or data.get("warning", ""),
+        "geopolitical_intelligence": data.get("geopolitical_intelligence", {}),
+    }
+    if validation is not None:
+        response["post_news_validation"] = validation
+    return response
+
+
+def _entry_already_crossed(order_type, entry, tp1, current_price):
+    entry = float(entry)
+    price = float(current_price)
+    target = float(tp1)
+    if order_type == "BUY_STOP":
+        return price >= entry or price >= target
+    if order_type == "BUY_LIMIT":
+        return price <= entry
+    if order_type == "SELL_STOP":
+        return price <= entry or price <= target
+    if order_type == "SELL_LIMIT":
+        return price >= entry
+    return True
+
+
+def _build_pre_news_setup(user_id, event, symbol, rows, event_dt, claim, precomputed_outlook=None, shared_geo=None):
+    geo = shared_geo if isinstance(shared_geo, dict) else get_geopolitical_context(event["currency"])
+    outlook = precomputed_outlook if isinstance(precomputed_outlook, dict) else ai_assess(event, symbol, "PRE_NEWS", rows, geo)
+    signal = outlook["signal"]
+    levels = trade_levels(rows, signal) if signal in ("BUY", "SELL") and outlook["setup_qualified"] else None
+    current_price = rows[-1]["close"]
+    order_type = "NONE"
+    status = "DIRECTIONAL_BIAS_ONLY"
+    warning = (
+        "The AI selected a directional pre-news bias. Entry and protective levels did not pass all "
+        "server-side qualification checks, so no broker order will be staged."
+    )
+    if levels:
+        order_type = _order_type(signal, levels["entry"], current_price)
+        if order_type in ("BUY_STOP", "BUY_LIMIT", "SELL_STOP", "SELL_LIMIT"):
+            status = "STAGED"
+            warning = (
+                "Pre-news pending-order plan is ready for manual placement in MT5. "
+                "LM Analyzer does not submit, modify, or cancel broker orders."
+            )
+        else:
+            levels = None
+    payload = {
+        "signal": signal,
+        "confidence": int(outlook.get("confidence", 0)),
+        "trend_structure": outlook.get("trend_structure", ""),
+        "event_bias": outlook.get("event_bias", ""),
+        "reasons": outlook.get("reasons", []),
+        "invalidation": outlook.get("invalidation", ""),
+        "current_price": fmt(current_price),
+        "warning": warning,
+        "geopolitical_intelligence": outlook.get("geopolitical_intelligence", {}),
+        "headline": ("PRE-NEWS " + signal + " PENDING ORDER") if levels else ("PRE-NEWS " + signal + " BIAS"),
+    }
+    values = {
+        "signal": signal,
+        "confidence": int(outlook.get("confidence", 0)),
+        "setup_status": status,
+        "order_type": order_type,
+        "entry": levels.get("entry") if levels else None,
+        "stop_loss": levels.get("stop_loss") if levels else None,
+        "take_profit_1": levels.get("take_profit_1") if levels else None,
+        "take_profit_2": levels.get("take_profit_2") if levels else None,
+        "setup_payload": payload,
+        "pre_news_generated_at": _iso(_now()),
+        "expires_at": _iso(event_dt + timedelta(minutes=20)),
+        "execution_status": "MANUAL_ONLY" if levels else "NOT_QUEUED",
+    }
+    saved = _complete_setup(claim, values)
+    return _setup_response(saved, "PRE_NEWS", message=warning)
+
+
+def _validate_post_news(user_id, event, symbol, rows, event_dt, row, precomputed_assessment=None, shared_geo=None):
+    current_status = str(row.get("setup_status", ""))
+    if current_status in ("CONFIRMED", "INVALIDATED", "EXPIRED", "DIRECTIONAL_BIAS_ONLY"):
+        return _setup_response(row, "POST_NEWS", message="This pre-news setup is final; post-news does not create a replacement trade.")
+    confirmation_deadline = event_dt + timedelta(minutes=20)
+    now = _now()
+    if now > confirmation_deadline:
+        updated = _db_request(
+            "PATCH",
+            _db_query("lm_news_trade_setups", id="eq." + str(row["id"]), select=SETUP_SELECT),
+            {"setup_status": "EXPIRED", "confirmation_status": "EXPIRED",
+             "execution_status": "NOT_QUEUED", "updated_at": _iso(now)},
+            prefer="return=representation",
+        )
+        latest = updated[0] if isinstance(updated, list) and updated else row
+        return _setup_response(latest, "POST_NEWS", message="The confirmation window expired. The pending setup was not executed.")
+    if not str(event.get("actual", "")).strip():
+        return _setup_response(
+            row, "POST_NEWS",
+            message="Waiting for the published actual result. The original pre-news setup remains unchanged.",
+            validation={"status": "WAITING_FOR_ACTUAL_DATA"},
+        )
+    geo = shared_geo if isinstance(shared_geo, dict) else get_geopolitical_context(event["currency"])
+    assessment = precomputed_assessment if isinstance(precomputed_assessment, dict) else ai_assess(event, symbol, "POST_NEWS", rows, geo)
+    original_signal = str(row.get("signal", "WAIT")).upper()
+    same_direction = assessment.get("signal") == original_signal
+    factors = set(assessment.get("confirmed_factors", []))
+    event_reaction_confirmed = "EVENT_REACTION" in factors
+    technical_anchor = bool({"PRICE_STRUCTURE", "MOMENTUM"}.intersection(factors))
+    has_confluence = (
+        assessment.get("setup_qualified") is True
+        and event_reaction_confirmed
+        and technical_anchor
+        and not assessment.get("severe_conflict")
+    )
+    current_price = rows[-1]["close"]
+    entry_values_exist = all(row.get(key) is not None for key in ("entry", "stop_loss", "take_profit_1", "take_profit_2"))
+    if same_direction and has_confluence and entry_values_exist:
+        crossed = _entry_already_crossed(
+            str(row.get("order_type", "")),
+            row["entry"], row["take_profit_1"], current_price
+        )
+        if crossed:
+            status = "INVALIDATED"
+            message = "The original entry was already crossed during the release reaction. Do not chase price; the pre-news setup will not be replaced."
+            execution_status = "NOT_QUEUED"
+            confirmation_status = "ENTRY_ALREADY_PASSED"
+            queued = 0
+        else:
+            status = "CONFIRMED"
+            message = "Post-news evidence confirms the original pre-news direction. Keep managing the original setup manually in MT5; LM Analyzer does not send broker orders."
+            confirmation_status = "CONFIRMED"
+            execution_status = "MANUAL_ONLY"
+        validation = {
+            "status": confirmation_status,
+            "post_news_signal": assessment.get("signal"),
+            "confidence": assessment.get("confidence", 0),
+            "confirmed_factors": assessment.get("confirmed_factors", []),
+            "conflicting_factors": assessment.get("conflicting_factors", []),
+            "reasons": assessment.get("reasons", []),
+            "actual": event.get("actual", ""),
+            "forecast": event.get("forecast", ""),
+        }
+        updated = _db_request(
+            "PATCH",
+            _db_query("lm_news_trade_setups", id="eq." + str(row["id"]), select=SETUP_SELECT),
+            {"setup_status": status, "confirmation_status": confirmation_status,
+             "confirmation_payload": validation, "confirmed_at": _iso(now) if status == "CONFIRMED" else None,
+             "execution_status": execution_status, "updated_at": _iso(now)},
+            prefer="return=representation",
+        )
+        saved = updated[0] if isinstance(updated, list) and updated else row
+        return _setup_response(
+            saved, "POST_NEWS", message=message,
+            validation={**validation, "manual_execution_only": True, "execution_status": saved.get("execution_status")}
+        )
+
+    opposite_confirmed = (
+        assessment.get("signal") in ("BUY", "SELL")
+        and assessment.get("signal") != original_signal
+        and (assessment.get("setup_qualified") is True or assessment.get("severe_conflict") is True)
+    )
+    if opposite_confirmed:
+        validation = {
+            "status": "INVALIDATED",
+            "post_news_signal": assessment.get("signal"),
+            "confidence": assessment.get("confidence", 0),
+            "confirmed_factors": assessment.get("confirmed_factors", []),
+            "conflicting_factors": assessment.get("conflicting_factors", []),
+            "reasons": assessment.get("reasons", []),
+            "actual": event.get("actual", ""),
+            "forecast": event.get("forecast", ""),
+        }
+        updated = _db_request(
+            "PATCH",
+            _db_query("lm_news_trade_setups", id="eq." + str(row["id"]), select=SETUP_SELECT),
+            {"setup_status": "INVALIDATED", "confirmation_status": "INVALIDATED",
+             "confirmation_payload": validation, "execution_status": "NOT_QUEUED",
+             "updated_at": _iso(now)},
+            prefer="return=representation",
+        )
+        saved = updated[0] if isinstance(updated, list) and updated else row
+        return _setup_response(
+            saved, "POST_NEWS",
+            message="The market reaction contradicted the pre-news direction. Cancel any original pending order you placed manually. No reverse trade is issued."
+            validation=validation,
+        )
+
+    validation = {
+        "status": "NOT_CONFIRMED",
+        "post_news_signal": assessment.get("signal"),
+        "confidence": assessment.get("confidence", 0),
+        "confirmed_factors": assessment.get("confirmed_factors", []),
+        "conflicting_factors": assessment.get("conflicting_factors", []),
+        "reasons": assessment.get("reasons", []),
+        "actual": event.get("actual", ""),
+        "forecast": event.get("forecast", ""),
+    }
+    updated = _db_request(
+        "PATCH",
+        _db_query("lm_news_trade_setups", id="eq." + str(row["id"]), select=SETUP_SELECT),
+        {"confirmation_status": "NOT_CONFIRMED", "confirmation_payload": validation,
+         "updated_at": _iso(now)},
+        prefer="return=representation",
+    )
+    saved = updated[0] if isinstance(updated, list) and updated else row
+    return _setup_response(
+        saved, "POST_NEWS",
+        message="Post-news evidence is still inconclusive. Keep the original setup under manual review; no replacement direction or new price levels are generated.",
+        validation=validation,
+    )
+
+
+def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_assessment=None, shared_geo=None):
+    user_id = str(user["id"])
+    event_dt = parse_event_dt(event)
+    now = _now()
+    event_key = _event_key(event, event_dt)
+    signal_time = event_dt - timedelta(minutes=5)
+    event_confirmation_start = event_dt + timedelta(minutes=5)
+
+    stored = _load_setup(user_id, event_key, symbol)
+    if now < signal_time:
+        if stored and stored.get("setup_status") not in ("GENERATING",):
+            return _setup_response(stored, "PRE_NEWS", message="The pre-news signal has already been generated and stored.")
+        return {
+            "instrument": symbol, "event_title": event["title"], "event_currency": event["currency"],
+            "stage": "PRE_NEWS_SCHEDULED", "signal": "UPCOMING", "confidence": 0,
+            "headline": "PRE-NEWS SIGNAL IN {}".format(max(0, int((signal_time-now).total_seconds()))),
+            "setup_status": "WAITING_FOR_T_MINUS_5", "order_type": "NONE",
+            "seconds_until_signal": max(0, int((signal_time-now).total_seconds())),
+            "event_at": _iso(event_dt), "warning": "The AI will prepare the directional pending-order setup five minutes before the scheduled release.",
+            "current_price": fmt(rows[-1]["close"]), "market_data_age_seconds": market_age,
+        }
+
+    if signal_time <= now < event_dt:
+        # A short scheduling grace handles polling/cron jitter without allowing
+        # a late setup to be created minutes after the intended T-5 release.
+        if (now - signal_time).total_seconds() > 90 and not stored:
+            return {
+                "instrument": symbol, "stage": "PRE_NEWS",
+                "signal": "UPCOMING", "confidence": 0,
+                "setup_status": "PRE_NEWS_WINDOW_MISSED",
+                "headline": "PRE-NEWS SIGNAL WINDOW MISSED",
+                "event_at": _iso(event_dt),
+                "warning": "The T-5 generation window was missed. This event will not produce a late replacement setup.",
+            }
+        if stored:
+            if stored.get("setup_status") == "GENERATING":
+                return {
+                    "instrument": symbol, "stage": "PRE_NEWS", "signal": "UPCOMING",
+                    "confidence": 0, "setup_status": "GENERATING",
+                    "headline": "PRE-NEWS SETUP BEING PREPARED",
+                    "warning": "The pre-news setup is being calculated. The same event/instrument will not create duplicate setups.",
+                    "event_at": _iso(event_dt),
+                }
+            return _setup_response(stored, "PRE_NEWS", message="The original pre-news setup is locked and will not be regenerated.")
+        claim, owner = _begin_setup(user_id, event, event_dt, event_key, symbol)
+        if not owner:
+            if claim:
+                return _setup_response(claim, "PRE_NEWS", message="The original pre-news setup is already being generated or has been saved.")
+            raise RuntimeError("A unique pre-news setup could not be reserved.")
+        try:
+            return _build_pre_news_setup(user_id, event, symbol, rows, event_dt, claim, precomputed_assessment, shared_geo)
+        except Exception:
+            _db_request(
+                "PATCH",
+                _db_query("lm_news_trade_setups", id="eq." + str(claim["id"])),
+                {"setup_status": "GENERATION_FAILED", "updated_at": _iso(_now())},
+                prefer="return=minimal",
+            )
+            raise
+
+    if now < event_confirmation_start:
+        if stored:
+            return _setup_response(
+                stored, "LIVE_REACTION",
+                message="The first five minutes after release are reserved for price-reaction review. Any pending order is placed and managed by you manually in MT5.",
+                validation={"status": "WAITING_FOR_INITIAL_REACTION"},
+            )
+        return {
+            "instrument": symbol, "stage": "LIVE_REACTION", "signal": "UPCOMING",
+            "confidence": 0, "setup_status": "PRE_NEWS_SETUP_MISSED",
+            "headline": "PRE-NEWS WINDOW MISSED",
+            "warning": "The T−5 setup was not generated before release. This event will not produce a late replacement signal.",
+            "event_at": _iso(event_dt),
+        }
+
+    if not stored:
+        return {
+            "instrument": symbol, "stage": "POST_NEWS", "signal": "UPCOMING",
+            "confidence": 0, "setup_status": "PRE_NEWS_SETUP_MISSED",
+            "headline": "NO PRE-NEWS SETUP",
+            "warning": "No original pre-news setup exists for this event/instrument. Post-news is confirmation-only and will not create a new trade.",
+            "event_at": _iso(event_dt),
+        }
+    if stored.get("setup_status") == "GENERATING":
+        return _setup_response(stored, "POST_NEWS", message="The original pre-news setup is still being prepared. No post-news replacement is allowed.")
+    if stored.get("setup_status") == "GENERATION_FAILED":
+        return _setup_response(stored, "POST_NEWS", message="The pre-news model did not complete successfully. No late post-news trade will be invented.")
+    if stored.get("setup_status") == "DIRECTIONAL_BIAS_ONLY":
+        return _setup_response(stored, "POST_NEWS", message="The pre-news bias was recorded, but no executable pending-order levels passed validation. Post-news cannot create new levels.")
+    if stored.get("setup_status") in ("CONFIRMED", "INVALIDATED", "EXPIRED"):
+        return _setup_response(stored, "POST_NEWS", message="This original pre-news setup has already reached its final state.")
+    return _validate_post_news(user_id, event, symbol, rows, event_dt, stored, precomputed_assessment, shared_geo)
+
+
 class handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         json_response(self,204,{})
@@ -547,8 +1053,6 @@ class handler(BaseHTTPRequestHandler):
         if not user_id:
             json_response(self,401,{"error":"A valid signed-in session is required."})
             return
-        # Owner identity is verified server-side against OWNER_EMAIL.
-        # Every non-owner still needs an active, non-expired subscription.
         if not is_owner_user(user) and not has_active_subscription(user_id):
             json_response(self,403,{"error":"An active LM Analyzer subscription is required to access High Impact News AI outlooks and signals.","premium_feature":"high_impact_news"})
             return
@@ -563,79 +1067,11 @@ class handler(BaseHTTPRequestHandler):
             if symbol not in RELATED.get(currency,set()):
                 raise ValueError("This instrument is not related to the selected event currency.")
             rows,age=validate_candles(payload.get("candles"),payload.get("market_data_updated_at"),payload.get("market_data_stale",False))
-            event_dt=parse_event_dt(event)
-            now=datetime.now(TZ)
-            if now<event_dt:
-                stage="PRE_NEWS"
-            elif now<=event_dt+timedelta(minutes=5):
-                stage="LIVE_REACTION"
-            elif now<=event_dt+timedelta(hours=4):
-                stage="POST_NEWS"
-            else:
-                json_response(self,200,{"instrument":symbol,"stage":"EVENT_ENDED","signal":"WAIT","confidence":0,
-                  "trend_structure":"The high-impact event window has ended.","event_bias":"No fresh event-driven setup is being issued.",
-                  "reasons":["This event is outside the four-hour post-release assessment window."],
-                  "invalidation":"Select a current or upcoming high-impact event.","setup_status":"NO_SETUP","order_type":"NONE",
-                  "current_price":fmt(rows[-1]["close"]),"market_data_age_seconds":age})
-                return
-            if stage=="LIVE_REACTION":
-                json_response(self,200,{"instrument":symbol,"stage":stage,"signal":"WAIT","confidence":0,
-                  "trend_structure":"The initial release reaction is still developing.","event_bias":"Wait for spreads and the first volatility spike to settle.",
-                  "reasons":["The first five minutes after a high-impact release can contain sharp reversals and unstable spreads."],
-                  "invalidation":"Reassess after the initial release window using fresh candles.","setup_status":"WAITING","order_type":"WAIT",
-                  "current_price":fmt(rows[-1]["close"]),"market_data_age_seconds":age})
-                return
-            geopolitical_context=get_geopolitical_context(currency)
-            outlook=ai_assess(event,symbol,stage,rows,geopolitical_context)
-            out={"instrument":symbol,"event_title":event.get("title",""),"event_currency":currency,"stage":stage,**outlook,
-              "market_data_age_seconds":age,"current_price":fmt(rows[-1]["close"]),
-              "setup_status":"PRE_NEWS_OUTLOOK" if stage=="PRE_NEWS" else "NO_SETUP",
-              "order_type":"NONE","entry":"","stop_loss":"","take_profit_1":"","take_profit_2":"",
-              "warning":"News-related market analysis is uncertain. This is not a guaranteed prediction or financial advice."}
-            if stage=="PRE_NEWS":
-                if outlook["setup_qualified"]:
-                    levels=trade_levels(rows,outlook["signal"])
-                    if levels:
-                        # These are conditional planning levels, not an instruction to enter
-                        # before the event reaction confirms the setup.
-                        levels.pop("entry_reached",None)
-                        levels.pop("late_entry",None)
-                        out.update(levels)
-                        out["setup_status"]="PRE_NEWS_POTENTIAL_"+outlook["signal"]
-                        out["warning"]="Conditional pre-news outlook only. These levels are for planning; do not enter before the event reaction confirms the setup."
-                    else:
-                        out["signal"]="WAIT"; out["confidence"]=min(outlook["confidence"],50)
-                        out["setup_status"]="NO_SETUP"; out["order_type"]="NONE"
-                        out["reasons"].append("A safe conditional entry and stop-loss could not be calculated from recent candles.")
-                else:
-                    out["signal"]="WAIT"
-                    out["setup_status"]="PRE_NEWS_OUTLOOK"
-                    out["order_type"]="NONE"
-            elif outlook["setup_qualified"]:
-                levels=trade_levels(rows,outlook["signal"])
-                if levels:
-                    reached=levels.pop("entry_reached")
-                    late=levels.pop("late_entry")
-                    out.update(levels)
-                    if late:
-                        out["setup_status"]="LATE_ENTRY"
-                        out["order_type"]="NONE"
-                        out["headline"]="TRADE MISSED"
-                        out["warning"]="The entry opportunity has moved too far or its first target has already been reached. Do not chase price."
-                    else:
-                        out["setup_status"]="READY" if reached else "WAITING"
-                        out["order_type"]="MARKET" if reached else "WAIT"
-                        if reached:
-                            out["headline"]=symbol+" "+outlook["signal"]+" NOW"
-                        else:
-                            out["warning"]="Entry has not been reached. Wait for price to reach the stated entry; do not chase."
-                else:
-                    out["signal"]="WAIT"; out["confidence"]=min(outlook["confidence"],50)
-                    out["setup_status"]="NO_SETUP"; out["order_type"]="NONE"
-                    out["reasons"].append("A safe structural entry and stop-loss could not be calculated from recent candles.")
-            else:
-                out["signal"]="WAIT"; out["setup_status"]="NO_SETUP"; out["order_type"]="NONE"
-            json_response(self,200,out)
+            output=assess_news_lifecycle(user,event,symbol,rows,age)
+            output.setdefault("market_data_age_seconds", age)
+            output.setdefault("current_price", fmt(rows[-1]["close"]))
+            output.setdefault("warning", "News signals are conditional and never guarantee a market outcome.")
+            json_response(self,200,output)
         except ValueError as exc:
             json_response(self,400,{"error":str(exc)})
         except RuntimeError as exc:
