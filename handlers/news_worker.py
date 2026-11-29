@@ -22,7 +22,7 @@ from handlers.market_candles import _candles
 from service_cache import claim_provider_credits
 
 LOCAL = ZoneInfo("Africa/Kampala")
-PRE_MINUTES = 15
+PRE_MINUTES = 5
 POST_MINUTES = 5
 POST_WINDOW_HOURS = 4
 
@@ -117,6 +117,75 @@ def _active_subscriber_ids():
                               for x in (rows or []) if x.get("user_id")))
 
 
+
+def _find_pre_news_setup(event_key, instrument):
+    """Load the one original pre-release setup; never manufacture a replacement."""
+    query = urllib.parse.urlencode({
+        "select": "id,result,status,updated_at",
+        "event_key": "eq." + str(event_key),
+        "instrument": "eq." + str(instrument),
+        "stage": "eq.PRE_NEWS",
+        "status": "eq.completed",
+        "order": "updated_at.desc",
+        "limit": "1",
+    })
+    rows = _request("GET", "/rest/v1/lm_news_signal_jobs?" + query)
+    if not isinstance(rows, list) or not rows:
+        return None
+    result = rows[0].get("result")
+    if not isinstance(result, dict):
+        return None
+    if result.get("signal") not in ("BUY", "SELL"):
+        return None
+    if not all(result.get(k) for k in ("entry", "stop_loss", "take_profit_1", "take_profit_2")):
+        return None
+    return result
+
+
+def evaluate_original_setup(original, post_assessment):
+    """Post-release analysis may confirm/invalidate only the saved original setup."""
+    original_signal = str(original.get("signal", "")).upper()
+    assessed_signal = str(post_assessment.get("signal", "WAIT")).upper()
+    qualified = bool(post_assessment.get("setup_qualified"))
+    severe = bool(post_assessment.get("severe_conflict"))
+    if severe or (qualified and assessed_signal in ("BUY", "SELL") and assessed_signal != original_signal):
+        status = "INVALIDATED"
+        explanation = (
+            post_assessment.get("severe_conflict_reason")
+            or "Post-release evidence now materially supports the opposite direction."
+        )
+    elif qualified and assessed_signal == original_signal:
+        status = "CONFIRMED"
+        explanation = "Post-release price structure and independent evidence support the original pre-news direction."
+    else:
+        status = "PENDING"
+        explanation = "Post-release evidence is not strong enough to confirm or invalidate the original setup yet."
+    return {
+        "signal": original_signal,
+        "original_signal": original_signal,
+        "setup_status": status,
+        "confirmation_status": status,
+        "order_type": "NONE",
+        "entry": str(original.get("entry", "")),
+        "stop_loss": str(original.get("stop_loss", "")),
+        "take_profit_1": str(original.get("take_profit_1", "")),
+        "take_profit_2": str(original.get("take_profit_2", "")),
+        "confidence": int(original.get("confidence", 0) or 0),
+        "confirmation_explanation": str(explanation)[:320],
+        "post_news_assessment": {
+            "signal": assessed_signal,
+            "confidence": int(post_assessment.get("confidence", 0) or 0),
+            "setup_qualified": qualified,
+            "confirmed_factors": post_assessment.get("confirmed_factors", []),
+            "conflicting_factors": post_assessment.get("conflicting_factors", []),
+            "severe_conflict": severe,
+            "reasons": post_assessment.get("reasons", []),
+            "trend_structure": post_assessment.get("trend_structure", ""),
+        },
+    }
+
+
+
 def _assess(job):
     event = job.get("event_data") or {}
     symbol = str(job.get("instrument", "")).upper()
@@ -143,6 +212,22 @@ def _assess(job):
         "entry": "", "stop_loss": "", "take_profit_1": "", "take_profit_2": "",
         "warning": "News-related market analysis is uncertain. This is not a guaranteed prediction or financial advice.",
     }
+    if stage == "POST_NEWS":
+        original = _find_pre_news_setup(job.get("event_key"), symbol)
+        if original is None:
+            result.update({
+                "signal": "WAIT",
+                "setup_status": "NO_ORIGINAL_SETUP",
+                "confirmation_status": "NO_ORIGINAL_SETUP",
+                "order_type": "NONE",
+                "warning": "No completed pre-news BUY/SELL setup exists for this event and instrument. No new post-news trade signal will be created.",
+            })
+            return result
+        confirmation = evaluate_original_setup(original, assessment)
+        result.update(confirmation)
+        result["warning"] = "Post-news confirmation only. The original pre-news levels are preserved; place or manage trades manually in MT5."
+        return result
+
     if not assessment.get("setup_qualified", False):
         result["signal"] = "WAIT"
         result["setup_status"] = "NO_SETUP"
@@ -205,9 +290,8 @@ def _process_one():
         )
         post_news_confirmed = (
             stage == "POST_NEWS"
-            and result.get("setup_status") == "READY"
-            and result.get("order_type") == "MARKET"
-            and result.get("signal") in ("BUY", "SELL")
+            and result.get("confirmation_status") in ("CONFIRMED", "INVALIDATED")
+            and result.get("original_signal") in ("BUY", "SELL")
             and complete_levels
         )
         # Notify only when the model and risk checks produced a complete signal.
@@ -221,15 +305,16 @@ def _process_one():
             is_pre = stage == "PRE_NEWS"
             instrument = str(result["instrument"])
             signal = str(result["signal"])
+            confirmation_status = str(result.get("confirmation_status", ""))
             title = (
-                instrument + " PRE-NEWS POTENTIAL " + signal
+                instrument + " PRE-NEWS " + signal
                 if is_pre else
-                result.get("headline") or (instrument + " " + signal + " NOW")
+                instrument + " ORIGINAL SETUP " + confirmation_status
             )
             body = (
-                "Conditional pre-news outlook only. Do not enter before event reaction confirms the setup. "
+                "Pre-news setup published for manual MT5 execution. "
                 if is_pre else
-                "High-impact news setup confirmed. "
+                "Post-news review of the original pre-news setup: " + confirmation_status + ". No replacement signal was created. "
             )
             body += (
                 "Entry " + result["entry"]
@@ -246,7 +331,9 @@ def _process_one():
                 body=body,
                 data={"type": "high_impact_news_signal", "event_key": str(job["event_key"]),
                       "job_id": str(job["id"]), "instrument": instrument,
-                      "stage": stage, "event_title": str(event.get("title", "")),
+                      "stage": stage, "confirmation_status": str(result.get("confirmation_status", "")),
+                      "original_signal": str(result.get("original_signal", "")),
+                      "event_title": str(event.get("title", "")),
                       "event_currency": str(event.get("currency", "")),
                       "event_date": str(event.get("date", "")),
                       "event_time": str(event.get("time", "")),
