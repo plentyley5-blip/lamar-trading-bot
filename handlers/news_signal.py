@@ -698,6 +698,23 @@ def _setup_payload_from_row(row):
 
 def _setup_response(row, stage, *, message="", validation=None):
     data = _setup_payload_from_row(row)
+    headline = str(data.get("headline", ""))
+    signal = str(row.get("signal", "WAIT")).upper()
+    if stage == "POST_NEWS":
+        state = str(row.get("setup_status", ""))
+        validation_state = str(row.get("confirmation_status", ""))
+        if state == "CONFIRMED":
+            headline = "POST-NEWS CONFIRMED · ORIGINAL " + signal
+        elif state == "INVALIDATED":
+            headline = "PRE-NEWS " + signal + " SETUP INVALIDATED"
+        elif state == "EXPIRED":
+            headline = "PRE-NEWS SETUP EXPIRED"
+        elif validation_state == "NOT_CONFIRMED":
+            headline = "POST-NEWS VALIDATION · ORIGINAL " + signal
+        else:
+            headline = "POST-NEWS CHECK · ORIGINAL " + signal
+    elif stage == "LIVE_REACTION":
+        headline = "INITIAL NEWS REACTION · " + signal + " ORDER HELD"
     response = {
         "instrument": row.get("instrument", ""),
         "event_title": row.get("event_title", ""),
@@ -716,7 +733,7 @@ def _setup_response(row, stage, *, message="", validation=None):
         "take_profit_1": str(row.get("take_profit_1") or ""),
         "take_profit_2": str(row.get("take_profit_2") or ""),
         "current_price": str(data.get("current_price", "")),
-        "headline": data.get("headline", ""),
+        "headline": headline,
         "setup_id": row.get("id", ""),
         "expires_at": row.get("expires_at", ""),
         "execution_status": row.get("execution_status", "NOT_QUEUED"),
