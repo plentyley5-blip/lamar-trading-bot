@@ -1815,6 +1815,15 @@ function go(page){state.sub="";state.page=page;state.message="";if(page==="TRADE
 function openSub(s){state.sub=s;state.message="";if(s==="HIGH_IMPACT_NEWS"){if(!canNews()){state.sub="PLANS"}else loadNews()}if(s==="LIVE_CHAT")loadSupportChat();if(s==="ADMIN_MONITORING")loadAdminMonitorWeb();if(s==="FOLLOWERS"||s==="FOLLOWING"){state.communityMemberDirection=s.toLowerCase();loadCommunityMembersWeb()}if(s==="LEARNING")loadLessons();if(s==="JOURNAL")loadJournal();if(s==="MT5_AUTO_TRADER")loadAutoTrader();render()}
 function back(){if(state.sub==="NEWS_SIGNAL"){state.sub="NEWS_INSTRUMENTS"}else if(state.sub==="NEWS_INSTRUMENTS"){state.sub="HIGH_IMPACT_NEWS"}else{state.sub=""}render()}
 async function startup(){await restoreSupabaseBrowserSession();if(!state.token){render();return}try{await loadProfile();render();loadDashboardStats();if(canNews())loadNews();}catch(e){if(state.refresh){try{await refreshSession();await loadProfile();render();loadDashboardStats();return}catch(_){}}await logout();state.message=e.message;state.msgType="error";render()}}
+document.addEventListener("input",e=>{
+ if(e.target?.id==="auto-broker-name")state.autoTraderBrokerName=e.target.value;
+});
+document.addEventListener("change",e=>{
+ if(e.target?.id==="auto-account-mode"){
+  const wrap=$("auto-real-consent-wrap");
+  if(wrap)wrap.style.display=e.target.value==="real"?"flex":"none";
+ }
+});
 document.addEventListener("click",async e=>{
  const riskOverlay=e.target.closest(".analysis-risk-overlay");if(riskOverlay&&e.target===riskOverlay){state.analysisRiskOpen=false;state.analysisRiskError="";render();return}
  const choiceOverlay=e.target.closest(".lm-choice-overlay");if(choiceOverlay&&e.target===choiceOverlay){state.focusPickerOpen=false;state.timeframeSelectorOpen=false;render();return}
@@ -1867,10 +1876,11 @@ document.addEventListener("click",async e=>{
  if(a==="send-chat")sendSupportMessageWeb();
  if(a==="voice-chat")startSupportVoiceInput();
  if(a==="remove-chat-image"){state.chatAttachment="";render()}
- if(a==="new-autotrader-code")createAutoTraderLinkCode();
- if(a==="copy-autotrader-code")copyAutoTraderCode();
+ if(a==="search-autotrader-servers")lookupAutoTraderServers();
+ if(a==="connect-autotrader-vps")connectAutoTraderVps();
+ if(a==="disconnect-autotrader-vps"||a==="revoke-autotrader")disconnectAutoTraderVps();
+ if(a==="toggle-autotrader-password"){const f=$("auto-account-password");if(f){const show=f.type==="password";f.type=show?"text":"password";const b=act.querySelector("button");act.textContent=show?"HIDE":"SHOW"}}
  if(a==="save-autotrader-risk")saveAutoTraderRisk();
- if(a==="revoke-autotrader")revokeAutoTraderLinks();
  if(a==="submit-lesson-quiz")submitLessonQuiz();
  if(a==="request-human")requestHumanSupportWeb();
  if(a==="resume-support-bot")await resumeSupportBotWeb();
