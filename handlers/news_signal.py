@@ -817,9 +817,9 @@ def _queue_confirmed_setup(user_id, row, event_deadline):
     return queued
 
 
-def _build_pre_news_setup(user_id, event, symbol, rows, event_dt, claim):
-    geo = get_geopolitical_context(event["currency"])
-    outlook = ai_assess(event, symbol, "PRE_NEWS", rows, geo)
+def _build_pre_news_setup(user_id, event, symbol, rows, event_dt, claim, precomputed_outlook=None, shared_geo=None):
+    geo = shared_geo if isinstance(shared_geo, dict) else get_geopolitical_context(event["currency"])
+    outlook = precomputed_outlook if isinstance(precomputed_outlook, dict) else ai_assess(event, symbol, "PRE_NEWS", rows, geo)
     signal = outlook["signal"]
     levels = trade_levels(rows, signal) if signal in ("BUY", "SELL") and outlook["setup_qualified"] else None
     current_price = rows[-1]["close"]
@@ -869,7 +869,7 @@ def _build_pre_news_setup(user_id, event, symbol, rows, event_dt, claim):
     return _setup_response(saved, "PRE_NEWS", message=warning)
 
 
-def _validate_post_news(user_id, event, symbol, rows, event_dt, row):
+def _validate_post_news(user_id, event, symbol, rows, event_dt, row, precomputed_assessment=None, shared_geo=None):
     current_status = str(row.get("setup_status", ""))
     if current_status in ("CONFIRMED", "INVALIDATED", "EXPIRED", "DIRECTIONAL_BIAS_ONLY"):
         return _setup_response(row, "POST_NEWS", message="This pre-news setup is final; post-news does not create a replacement trade.")
@@ -891,8 +891,8 @@ def _validate_post_news(user_id, event, symbol, rows, event_dt, row):
             message="Waiting for the published actual result. The original pre-news setup remains unchanged.",
             validation={"status": "WAITING_FOR_ACTUAL_DATA"},
         )
-    geo = get_geopolitical_context(event["currency"])
-    assessment = ai_assess(event, symbol, "POST_NEWS", rows, geo)
+    geo = shared_geo if isinstance(shared_geo, dict) else get_geopolitical_context(event["currency"])
+    assessment = precomputed_assessment if isinstance(precomputed_assessment, dict) else ai_assess(event, symbol, "POST_NEWS", rows, geo)
     original_signal = str(row.get("signal", "WAIT")).upper()
     same_direction = assessment.get("signal") == original_signal
     factors = set(assessment.get("confirmed_factors", []))
@@ -1014,7 +1014,7 @@ def _validate_post_news(user_id, event, symbol, rows, event_dt, row):
     )
 
 
-def assess_news_lifecycle(user, event, symbol, rows, market_age):
+def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_assessment=None, shared_geo=None):
     user_id = str(user["id"])
     event_dt = parse_event_dt(event)
     now = _now()
@@ -1053,7 +1053,7 @@ def assess_news_lifecycle(user, event, symbol, rows, market_age):
                 return _setup_response(claim, "PRE_NEWS", message="The original pre-news setup is already being generated or has been saved.")
             raise RuntimeError("A unique pre-news setup could not be reserved.")
         try:
-            return _build_pre_news_setup(user_id, event, symbol, rows, event_dt, claim)
+            return _build_pre_news_setup(user_id, event, symbol, rows, event_dt, claim, precomputed_assessment, shared_geo)
         except Exception:
             _db_request(
                 "PATCH",
@@ -1094,7 +1094,7 @@ def assess_news_lifecycle(user, event, symbol, rows, market_age):
         return _setup_response(stored, "POST_NEWS", message="The pre-news bias was recorded, but no executable pending-order levels passed validation. Post-news cannot create new levels.")
     if stored.get("setup_status") in ("CONFIRMED", "INVALIDATED", "EXPIRED"):
         return _setup_response(stored, "POST_NEWS", message="This original pre-news setup has already reached its final state.")
-    return _validate_post_news(user_id, event, symbol, rows, event_dt, stored)
+    return _validate_post_news(user_id, event, symbol, rows, event_dt, stored, precomputed_assessment, shared_geo)
 
 
 class handler(BaseHTTPRequestHandler):
