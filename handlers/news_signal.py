@@ -828,7 +828,7 @@ def _validate_post_news(user_id, event, symbol, rows, event_dt, row, precomputed
             prefer="return=representation",
         )
         latest = updated[0] if isinstance(updated, list) and updated else row
-        return _setup_response(latest, "POST_NEWS", message="The confirmation window expired. The pending setup was not executed.")
+        return _setup_response(latest, "POST_NEWS", message="The post-news confirmation window expired. Manage or cancel any order you placed manually; LM Analyzer never sent a broker order.")
     if not str(event.get("actual", "")).strip():
         return _setup_response(
             row, "POST_NEWS",
@@ -857,10 +857,9 @@ def _validate_post_news(user_id, event, symbol, rows, event_dt, row, precomputed
         )
         if crossed:
             status = "INVALIDATED"
-            message = "The original entry was already crossed during the release reaction. Do not chase price; the pre-news setup will not be replaced."
+            message = "The original entry was already crossed during the release reaction. Cancel any manually placed pending order and do not chase price; no replacement setup will be created."
             execution_status = "NOT_QUEUED"
             confirmation_status = "ENTRY_ALREADY_PASSED"
-            queued = 0
         else:
             status = "CONFIRMED"
             message = "Post-news evidence confirms the original pre-news direction. Keep managing the original setup manually in MT5; LM Analyzer does not send broker orders."
@@ -917,7 +916,7 @@ def _validate_post_news(user_id, event, symbol, rows, event_dt, row, precomputed
         saved = updated[0] if isinstance(updated, list) and updated else row
         return _setup_response(
             saved, "POST_NEWS",
-            message="The market reaction contradicted the pre-news direction. Cancel any original pending order you placed manually. No reverse trade is issued."
+            message="The market reaction contradicted the pre-news direction. Cancel any original pending order you placed manually. No reverse trade is issued.",
             validation=validation,
         )
 
