@@ -339,7 +339,7 @@ html[data-appearance="light"] .profile-identity-avatar,html[data-appearance="lig
 }
 
 /* Real interactive control styling */
-.community-post-card .community-follow-button{height:28px;min-height:28px;padding:4px 8px!important;border-radius:8px;font-size:8px!important;line-height:1;font-weight:850;letter-spacing:.12px;box-shadow:none!important;white-space:nowrap;flex:0 0 auto}
+.community-post-card .community-follow-button{height:28px;min-height:28px;padding:4px 8px!important;border-radius:8px;font-size:8px!important;line-height:1;font-weight:850;letter-spacing:.12px;box-shadow:none!important;white-space:nowrap;flex:0 0 auto;position:relative;z-index:5;pointer-events:auto;touch-action:manipulation;cursor:pointer;-webkit-tap-highlight-color:transparent}
 .analysis-accordion{margin:0 0 12px;background:rgba(5,13,27,.94);border:1px solid rgba(255,255,255,.035);border-radius:19px;overflow:hidden}
 .analysis-accordion-head{width:100%;min-height:68px;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:16px 18px;border:0;background:transparent;color:#75B7FF;text-align:left;font:inherit;font-size:13px;font-weight:950;letter-spacing:.15px;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 .analysis-accordion-head:focus-visible,.lm-choice-option:focus-visible,.lm-timeframe-selector:focus-visible{outline:2px solid #67B3FF;outline-offset:2px}
@@ -992,6 +992,23 @@ function bindChartFileInputs(){
   input.addEventListener("change",()=>{void handleChartFileSelection(input)});
  });
 }
+function bindCommunityFollowButtons(){
+ const root=$("app");if(!root)return;
+ root.querySelectorAll("button[data-toggle-follow]").forEach(button=>{
+  if(button.dataset.lmFollowBound==="1")return;
+  button.dataset.lmFollowBound="1";
+  button.style.pointerEvents="auto";
+  button.style.position="relative";
+  button.style.zIndex="5";
+  button.style.touchAction="manipulation";
+  button.addEventListener("click",event=>{
+   event.preventDefault();
+   event.stopPropagation();
+   if(button.disabled)return;
+   void toggleCommunityFollow(button.dataset.toggleFollow,button.dataset.following==="true");
+  });
+ });
+}
 function resultView(r){return '<div class="divider"></div><div class="row-between"><h2 class="section-title">AI ANALYSIS RESULT</h2><span class="pill blue">'+safe(r.signal||"WAIT")+'</span></div><div class="metric-grid" style="margin-top:12px">'+metric("Instrument",r.instrument||state.selectedInstrument)+metric("Confidence",String(r.confidence??"—")+"%")+metric("Entry",r.entry||"—")+metric("Stop loss",r.stop_loss||"—")+metric("Take profit 1",r.take_profit_1||"—")+metric("Take profit 2",r.take_profit_2||"—")+'</div><div class="notice">'+safe(r.trade_idea||r.setup_status||"Review all levels and invalidation conditions before making a decision.")+'</div>'}
 async function compressFile(file){
  return new Promise((resolve,reject)=>{
@@ -1098,12 +1115,14 @@ async function toggleCommunityFollow(targetId,following){
   if(state.sub==="FOLLOWERS"||state.sub==="FOLLOWING")refreshTasks.push(loadCommunityMembersWeb(true));
   if(state.page==="PROFILE"&&!state.sub)refreshTasks.push(loadCommunityProfileWeb());
   if(refreshTasks.length)await Promise.all(refreshTasks);
+  state.communityError="";
   state.message=nextFollowing?"You are now following this member.":"You unfollowed this member.";
   state.msgType="success";
  }catch(e){
   state.communityPosts=previousPosts;
   state.communityMembers=previousMembers;
-  state.message=e.message||"Could not update the follow status.";
+  state.communityError=e.message||"Could not update the follow status.";
+  state.message=state.communityError;
   state.msgType="error";
  }finally{
   state.communityFollowBusyId="";
@@ -1615,6 +1634,7 @@ function render(){
  let body=state.sub?subView():({HOME:homeView,TRADE:tradeView,COMMUNITY:communityView,MARKETS:marketsView,TOOLS:toolsView,PROFILE:profileView}[state.page]||homeView)();
  root.innerHTML=state.sub==="LIVE_CHAT"?'<div class="chat-app-shell"><main class="chat-app-content">'+body+'</main></div>':'<div class="shell"><main class="content">'+body+'</main></div>'+(!state.sub?nav():"");
  bindChartFileInputs();
+ bindCommunityFollowButtons();
  if(relworxPhoneHadFocus){
   requestAnimationFrame(()=>{
    if(state.sub!=="PLANS"||state.relworxBusy)return;
