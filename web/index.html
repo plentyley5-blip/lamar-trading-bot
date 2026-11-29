@@ -1571,7 +1571,7 @@ async function resumeSupportBotWeb(){
 function autoTraderBrokerFormInUse(){
  if(state.sub!=="MT5_AUTO_TRADER"||(state.autoTraderTab||"OVERVIEW")!=="OVERVIEW")return false;
  if(state.autoTrader?.connected||state.autoTrader?.vps?.connected)return false;
- const form=$(".auto-broker-form");
+ const form=document.querySelector(".auto-broker-form");
  if(!form)return false;
  const active=document.activeElement;
  if(active&&form.contains(active))return true;
