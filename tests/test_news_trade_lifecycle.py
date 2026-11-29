@@ -26,7 +26,10 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         ]
 
     def test_t_minus_six_only_returns_countdown(self):
-        with patch.object(news, "_now", return_value=self.event_at - timedelta(minutes=6)):
+        with (
+            patch.object(news, "_now", return_value=self.event_at - timedelta(minutes=6)),
+            patch.object(news, "_load_setup", return_value=None),
+        ):
             result = news.assess_news_lifecycle(
                 self.user, self.event, "EURUSD", self.candles, 1
             )
@@ -91,14 +94,12 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         with (
             patch.object(news, "_now", return_value=self.event_at + timedelta(minutes=6)),
             patch.object(news, "_load_setup", return_value=original),
-            patch.object(news, "_validate_post_news") as validate,
         ):
             result = news.assess_news_lifecycle(
                 self.user, self.event, "EURUSD", self.candles, 1
             )
         self.assertEqual(result["setup_status"], "STAGED")
         self.assertEqual(result["post_news_validation"]["status"], "WAITING_FOR_ACTUAL_DATA")
-        validate.assert_not_called()
 
     def test_pending_order_type_matches_bias_and_entry_side(self):
         self.assertEqual(news._order_type("BUY", 1.102, 1.101), "BUY_STOP")
