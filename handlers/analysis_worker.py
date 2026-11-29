@@ -19,6 +19,12 @@ from api.user_security import (
     release_analysis_slot,
 )
 
+try:
+    from api.lm_push import notify_user_ids
+except Exception:
+    def notify_user_ids(*args, **kwargs):
+        return {"sent": 0, "failed": 0, "unavailable": True}
+
 
 SUPABASE_URL = os.environ.get(
     "SUPABASE_URL",
@@ -554,6 +560,32 @@ class handler(BaseHTTPRequestHandler):
                         None,
                 },
             )
+
+            # Notify the same user only after the completed result is safely
+            # persisted. A push failure must never turn a successful analysis
+            # into a failed job or consume a second analysis attempt.
+            try:
+                push = notify_user_ids(
+                    [user_id],
+                    "Your chart analysis is ready",
+                    "{} analysis has finished. Open LM Analyzer to view your result.".format(instrument),
+                    {
+                        "type": "chart_analysis_completed",
+                        "instrument": instrument,
+                        "job_id": job_nonce,
+                    },
+                )
+                print(
+                    "chart analysis push accepted={}".format(
+                        int((push or {}).get("sent", 0) or 0)
+                    )
+                )
+            except Exception as push_error:
+                print(
+                    "chart analysis push failed; error_type={}".format(
+                        type(push_error).__name__
+                    )
+                )
 
             json_response(
                 self,
