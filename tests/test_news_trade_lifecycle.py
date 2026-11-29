@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from unittest.mock import patch
 
 from handlers import news_signal as news
+from handlers import news as calendar
 
 
 class NewsTradeLifecycleTests(unittest.TestCase):
@@ -24,6 +25,26 @@ class NewsTradeLifecycleTests(unittest.TestCase):
              "open": 1.1, "high": 1.101, "low": 1.099, "close": 1.1}
             for i in range(30)
         ]
+
+    def test_calendar_cache_shortens_near_a_high_impact_release(self):
+        event = {
+            "date": "Tue 01 Dec 2026",
+            "time": "12:00",
+        }
+        local_tz = calendar.LOCAL_TZ
+        event_at = datetime(2026, 12, 1, 12, 0, tzinfo=local_tz)
+        self.assertEqual(
+            calendar._cache_ttl_for_events([event], event_at - timedelta(minutes=10)),
+            20,
+        )
+        self.assertEqual(
+            calendar._cache_ttl_for_events([event], event_at + timedelta(minutes=10)),
+            20,
+        )
+        self.assertEqual(
+            calendar._cache_ttl_for_events([event], event_at - timedelta(hours=2)),
+            calendar.CACHE_TTL_SECONDS,
+        )
 
     def test_t_minus_six_only_returns_countdown(self):
         with (
