@@ -3,6 +3,7 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler
 
 from api.user_security import (
@@ -119,6 +120,12 @@ class handler(BaseHTTPRequestHandler):
             if release_url and (not release_url.startswith("https://") or len(release_url) > 500):
                 raise ValueError("Release links must be valid HTTPS URLs.")
 
+            existing_query = urllib.parse.urlencode({"version": "eq." + version, "select": "id,status", "limit": "1"})
+            existing = _supabase_request("GET", "/rest/v1/lm_app_release_announcements?" + existing_query) or []
+            if existing:
+                _respond(self, 409, {"error": "An announcement for version {} has already been sent or created.".format(version), "existing_status": existing[0].get("status", "")})
+                return
+
             record = _supabase_request(
                 "POST",
                 "/rest/v1/lm_app_release_announcements",
@@ -163,7 +170,7 @@ class handler(BaseHTTPRequestHandler):
                     "PATCH",
                     "/rest/v1/lm_app_release_announcements?id=eq." + urllib.parse.quote(announcement_id, safe=""),
                     {"status": "failed", "devices_sent": sent, "devices_failed": failed,
-                     "completed_at": "now()"},
+                     "completed_at": datetime.now(timezone.utc).isoformat()},
                     prefer="return=minimal",
                 )
                 raise
