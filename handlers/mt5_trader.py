@@ -1071,6 +1071,19 @@ class handler(BaseHTTPRequestHandler):
                 elif action == "vps_disconnect":
                     result = _vps_request("disconnect", user, {})
                 elif action == "vps_session_start":
+                    current = _vps_request("dashboard", user)
+                    account = current.get("account") if isinstance(current.get("account"), dict) else {}
+                    device = current.get("device") if isinstance(current.get("device"), dict) else {}
+                    account_mode = str(
+                        device.get("account_mode")
+                        or current.get("account_mode")
+                        or account.get("account_mode")
+                        or account.get("mode")
+                        or "demo"
+                    ).strip().lower()
+                    live_enabled = os.environ.get("LM_MT5_LIVE_TRADING_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+                    if account_mode == "real" and not live_enabled:
+                        raise RequestError("Real-account trading is disabled by the LM Analyzer server. Demo trading only.")
                     result = _vps_request("session_start", user, {})
                 elif action == "vps_session_stop":
                     result = _vps_request("session_stop", user, {})
