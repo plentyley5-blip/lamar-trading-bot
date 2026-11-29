@@ -1618,9 +1618,13 @@ async function loadAutoTrader(silent=false,force=false){
 async function lookupAutoTraderServers(){
  const broker=$("auto-broker-name")?.value.trim();
  state.autoTraderBrokerName=broker||"";
- if(!broker){showMsg("Choose or enter your broker name first.","error");return}
  const button=document.querySelector('[data-act="search-autotrader-servers"]');
  const status=$("auto-server-search-status");
+ if(!broker){if(status)status.textContent="Enter your broker name first.";return}
+ if(state.autoTrader?.vps?.configured===false){
+  if(status)status.textContent="Server search is offline because the private Windows MT5 VPS connector is not configured. Enter the exact server name supplied by your broker manually.";
+  return;
+ }
  state.autoTraderBusy=true;
  if(button){button.disabled=true;button.textContent="SEARCHING…"}
  if(status)status.textContent="Searching broker servers…";
