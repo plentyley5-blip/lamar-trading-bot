@@ -1078,7 +1078,7 @@ class handler(BaseHTTPRequestHandler):
                     allowed = (
                         "risk_per_trade", "max_daily_loss_percent", "max_open_positions",
                         "max_trades_per_day", "max_lot", "min_confidence",
-                        "max_signal_age_minutes", "max_entry_deviation_points", "max_spread_points",
+                        "max_signal_age_minutes", "max_entry_deviation_points", "max_spread_points", "auto_trade_enabled",
                     )
                     payload = {key: body[key] for key in allowed if key in body}
                     result = _vps_request("configure", user, payload)
