@@ -142,7 +142,7 @@
   function setPill(id,label,state){$(id).innerHTML='<i class="dot '+(state||"")+'"></i>'+esc(label)}
   async function init(){
     if(!cfg.supabaseUrl||!cfg.supabaseAnonKey||!window.supabase){$("loginView").classList.remove("hidden");$("loginView").querySelector("p").textContent="The sign-in service could not initialize. Open the main LM Analyzer website and try again.";return}
-    sb=window.supabase.createClient(cfg.supabaseUrl,cfg.supabaseAnonKey);
+    sb=window.supabase.createClient(cfg.supabaseUrl,cfg.supabaseAnonKey,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true,storageKey:"lm_analyzer_web_auth"}});
     const {data,error}=await sb.auth.getSession();
     if(error||!data.session){showLogin();return}
     accessToken=data.session.access_token;
