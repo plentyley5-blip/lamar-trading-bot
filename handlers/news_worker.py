@@ -271,14 +271,20 @@ def _process_one():
     try:
         assessed = _assess(job)
         results = assessed.get("results", [])
-        statuses = [
-            str((x.get("result") or {}).get("setup_status", ""))
-            for x in results if isinstance(x, dict) and isinstance(x.get("result"), dict)
-        ]
-        waiting = bool(statuses) and all(
-            x in ("WAITING_FOR_T_MINUS_5", "WAITING_FOR_INITIAL_REACTION", "WAITING_FOR_ACTUAL_DATA")
-            for x in statuses
-        )
+        waiting_flags = []
+        for item in results:
+            result = item.get("result") if isinstance(item, dict) else None
+            if not isinstance(result, dict):
+                continue
+            setup_state = str(result.get("setup_status", ""))
+            validation = result.get("post_news_validation") if isinstance(result.get("post_news_validation"), dict) else {}
+            validation_state = str(validation.get("status", ""))
+            waiting_flags.append(
+                setup_state in ("WAITING_FOR_T_MINUS_5", "WAITING_FOR_INITIAL_REACTION")
+                or validation_state in ("WAITING_FOR_INITIAL_REACTION", "WAITING_FOR_ACTUAL_DATA", "NOT_CONFIRMED")
+                or result.get("stage") == "PRE_NEWS_SCHEDULED"
+            )
+        waiting = bool(waiting_flags) and all(waiting_flags)
         if waiting and now < expires:
             retry_at = min(expires, now + timedelta(seconds=15))
             _patch_job(job["id"], {
