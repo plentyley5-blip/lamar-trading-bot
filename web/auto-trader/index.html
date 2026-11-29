@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#090b10">
+<title>LM AUTO TRADER | LM Analyzer</title>
+<meta name="description" content="Manage your LM AUTO TRADER MT5 connection, account risk controls, trading sessions and verified execution history.">
+<link rel="icon" href="/favicon.png">
+<style>
+:root{color-scheme:dark;--bg:#080a0f;--panel:#10141d;--panel2:#151b26;--line:#252d3b;--muted:#8e9aab;--text:#edf1f7;--gold:#d7ad54;--gold2:#f0ce82;--green:#45c58a;--red:#f07171;--blue:#78a9ff;--shadow:0 18px 50px #0007}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 78% -15%,#5d4820 0,transparent 34%),var(--bg);color:var(--text);font:14px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif;min-height:100vh}button,input,select{font:inherit}button{cursor:pointer}.shell{display:grid;grid-template-columns:244px minmax(0,1fr);min-height:100vh}.side{background:#0c0f15;border-right:1px solid var(--line);padding:24px 16px;display:flex;flex-direction:column;gap:28px;position:sticky;top:0;height:100vh}.brand{display:flex;align-items:center;gap:11px;padding:2px 8px}.brand img{width:38px;height:38px;object-fit:contain}.brand strong{display:block;letter-spacing:.12em;font-size:13px}.brand small{color:var(--muted);font-size:10px;letter-spacing:.18em}.navlabel{color:#657184;font-size:10px;font-weight:800;letter-spacing:.16em;padding:0 12px;margin-bottom:8px}.nav{display:grid;gap:5px}.nav a{color:#aab4c3;text-decoration:none;padding:11px 12px;border-radius:10px;display:flex;gap:12px;align-items:center}.nav a.active{background:linear-gradient(90deg,#3b2e17,#1a1b1e);color:var(--gold2);border:1px solid #66502b}.nav .ico{width:19px;text-align:center;font-size:16px}.sidefoot{margin-top:auto;border:1px solid var(--line);background:#10141b;padding:13px;border-radius:12px;color:var(--muted);font-size:12px}.main{min-width:0;padding:26px clamp(16px,3vw,42px) 48px;max-width:1600px;width:100%;margin:auto}.top{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:26px}.eyebrow{font-size:10px;letter-spacing:.19em;color:var(--gold);font-weight:800}.h1{font-size:clamp(25px,3vw,35px);letter-spacing:-.04em;margin:3px 0 4px}.sub{color:var(--muted);margin:0}.topright{display:flex;align-items:center;gap:10px}.userpill,.status{border:1px solid var(--line);background:#111620;padding:8px 11px;border-radius:999px;color:#c2cad5;font-size:12px}.status{display:inline-flex;align-items:center;gap:7px}.dot{width:7px;height:7px;border-radius:50%;background:#687386;display:inline-block}.dot.ok{background:var(--green);box-shadow:0 0 10px #45c58a88}.dot.warn{background:var(--gold)}.dot.bad{background:var(--red)}.btn{border:1px solid var(--line);border-radius:10px;padding:10px 14px;background:#171d28;color:var(--text);font-weight:700;transition:.18s}.btn:hover{border-color:#887044;transform:translateY(-1px)}.btn.gold{background:linear-gradient(135deg,#e4c16e,#b98b38);border-color:#e7c77b;color:#17130b}.btn.danger{border-color:#693a40;color:#ff9c9c;background:#281519}.btn:disabled{opacity:.45;cursor:not-allowed;transform:none}.grid{display:grid;gap:15px}.metrics{grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:16px}.card{background:linear-gradient(145deg,#121722,#0e121a);border:1px solid var(--line);border-radius:16px;padding:18px;box-shadow:var(--shadow);min-width:0}.metriclabel{color:var(--muted);font-size:11px;letter-spacing:.08em;text-transform:uppercase}.metricvalue{font-size:clamp(22px,2.4vw,29px);font-weight:750;letter-spacing:-.04em;margin-top:9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.metricnote{font-size:11px;color:var(--muted);margin-top:5px}.cols{grid-template-columns:minmax(0,1.45fr) minmax(280px,.85fr);align-items:start}.sectionhead{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:15px}.sectionhead h2{font-size:15px;margin:0;letter-spacing:.01em}.sectionhead p{color:var(--muted);font-size:11px;margin:3px 0 0}.stack{display:grid;gap:15px}.row{display:flex;justify-content:space-between;align-items:center;gap:12px}.muted{color:var(--muted)}.small{font-size:11px}.divider{height:1px;background:var(--line);margin:15px 0}.empty{padding:24px 12px;text-align:center;color:var(--muted);border:1px dashed #30394a;border-radius:12px}.empty b{display:block;color:#dce2eb;margin-bottom:5px}.formgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.field{display:grid;gap:6px}.field label{color:#aab4c3;font-size:11px}.field input,.field select{width:100%;background:#090d14;border:1px solid #2a3342;color:var(--text);border-radius:9px;padding:10px 11px;outline:none}.field input:focus,.field select:focus{border-color:var(--gold)}.help{color:var(--muted);font-size:10px}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}.notice{border:1px solid #5a4928;background:#211b10;color:#e8d3a4;padding:13px 14px;border-radius:12px;font-size:12px;margin-bottom:16px}.notice strong{color:#f3d68e}.dangerNotice{border-color:#633b3d;background:#211416;color:#e7b5b5}.tablewrap{overflow:auto}table{border-collapse:collapse;width:100%;min-width:540px}th,td{text-align:left;padding:11px 10px;border-bottom:1px solid #242c38;font-size:11px;white-space:nowrap}th{color:#8390a3;font-weight:700;text-transform:uppercase;letter-spacing:.08em;font-size:9px}td{color:#d4dbe5}.positive{color:var(--green)}.negative{color:var(--red)}.tag{display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:999px;background:#1b2430;color:#aebbd0;font-size:10px}.tag.green{background:#10271f;color:#77ddb0}.tag.gold{background:#2a2112;color:#e9c778}.tag.red{background:#2b171a;color:#f19a9a}.codebox{font:700 19px/1.4 ui-monospace,monospace;letter-spacing:.12em;color:var(--gold2);background:#090c12;border:1px dashed #6c552d;border-radius:10px;padding:13px;overflow-wrap:anywhere}.hidden{display:none!important}.toast{position:fixed;bottom:22px;right:22px;z-index:20;background:#18202b;border:1px solid #3a4659;color:white;padding:12px 16px;border-radius:10px;box-shadow:var(--shadow);max-width:min(420px,calc(100vw - 32px))}.modalback{position:fixed;inset:0;background:#000b;z-index:30;display:grid;place-items:center;padding:18px}.modal{max-width:480px;width:100%;background:#111722;border:1px solid var(--line);border-radius:17px;padding:22px}.modal h2{margin:0 0 8px}.mobilebar{display:none}.loginstate{max-width:620px;margin:12vh auto;padding:30px;text-align:center}.loginstate img{width:54px;height:54px}.loginstate h2{font-size:24px}.footnote{color:#758195;font-size:10px;margin-top:18px;line-height:1.6}
+@media(max-width:1050px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.cols{grid-template-columns:1fr}}
+@media(max-width:700px){.shell{display:block}.side{display:none}.main{padding:17px 13px 90px}.top{align-items:flex-start}.topright{flex-wrap:wrap;justify-content:flex-end}.userpill{display:none}.mobilebar{display:flex;position:fixed;bottom:0;left:0;right:0;z-index:10;background:#0c1018ed;backdrop-filter:blur(16px);border-top:1px solid var(--line);justify-content:space-around;padding:10px 4px calc(10px + env(safe-area-inset-bottom))}.mobilebar a{color:#aeb8c7;text-decoration:none;font-size:10px;text-align:center}.mobilebar a span{display:block;font-size:17px}.metrics{gap:9px}.card{padding:14px}.metricvalue{font-size:22px}.formgrid{grid-template-columns:1fr 1fr}.h1{font-size:25px}.actions .btn{flex:1}.topright .btn{padding:8px 10px;font-size:11px}}
+@media(max-width:390px){.formgrid{grid-template-columns:1fr}.metrics{grid-template-columns:1fr 1fr}}
+</style>
+</head>
+<body>
+<div id="loginView" class="card loginstate hidden">
+<img src="/brand-logo.svg" alt="LM Analyzer">
+<div class="eyebrow">LAMAR TRADING SYSTEMS</div>
+<h2>Sign in to LM Analyzer</h2>
+<p class="muted">LM AUTO TRADER uses your existing LM Analyzer account. Sign in on the main website, then return here. Your session is shared securely through Supabase on this domain.</p>
+<div class="actions" style="justify-content:center"><a class="btn gold" href="/">Open LM Analyzer</a><button class="btn" id="checkLogin">I've signed in — continue</button></div>
+<p class="footnote">This dashboard never asks for your MT5 master password. The MT5 terminal is linked using a short-lived one-time code.</p>
+</div>
+<div id="app" class="shell hidden">
+<aside class="side">
+<div class="brand"><img src="/brand-logo.svg" alt=""><div><strong>LM ANALYZER</strong><small>TRADING INTELLIGENCE</small></div></div>
+<div><div class="navlabel">WORKSPACE</div><nav class="nav">
+<a href="/"><span class="ico">⌂</span>Overview</a>
+<a href="/#analyzer"><span class="ico">⌁</span>Chart Analyzer</a>
+<a href="/#markets"><span class="ico">◫</span>Live Markets</a>
+<a href="/#news"><span class="ico">◷</span>High Impact News</a>
+<a class="active" href="/auto-trader/"><span class="ico">◈</span>LM AUTO TRADER</a>
+</nav></div>
+<div><div class="navlabel">ACCOUNT</div><nav class="nav"><a href="/#profile"><span class="ico">◎</span>My Account</a><a href="/#support"><span class="ico">?</span>Support</a></nav></div>
+<div class="sidefoot"><b style="color:#d8bd7b">Execution safety</b><br>Demo-first. Live-account execution remains server-blocked until explicitly authorized and validated.</div>
+</aside>
+<main class="main">
+<header class="top"><div><div class="eyebrow">AUTONOMOUS EXECUTION WORKSPACE</div><h1 class="h1">LM AUTO TRADER</h1><p class="sub">Connect. Configure risk. Monitor execution.</p></div><div class="topright"><span id="connectionPill" class="status"><i class="dot"></i>Checking connection</span><span id="emailPill" class="userpill">Signed in</span><button class="btn" id="refreshBtn">↻ Refresh</button></div></header>
+<div id="sourceNotice" class="notice"><strong>Engine status:</strong> The current MT5 bridge can execute eligible LM Analyzer chart-analysis signals. Independent continuous market analysis is not yet connected. This dashboard will not mislabel chart signals as autonomous decisions.</div>
+<div id="messageNotice" class="notice hidden"></div>
+<section class="grid metrics">
+<div class="card"><div class="metriclabel">Account balance</div><div class="metricvalue" id="balance">—</div><div class="metricnote" id="balanceNote">Waiting for MT5 account feed</div></div>
+<div class="card"><div class="metriclabel">Equity</div><div class="metricvalue" id="equity">—</div><div class="metricnote" id="equityNote">No account snapshot yet</div></div>
+<div class="card"><div class="metriclabel">Floating P/L</div><div class="metricvalue" id="floating">—</div><div class="metricnote">Broker-reported open-position P/L</div></div>
+<div class="card"><div class="metriclabel">Open positions</div><div class="metricvalue" id="positionCount">—</div><div class="metricnote" id="positionNote">No verified terminal feed</div></div>
+</section>
+<section class="grid cols">
+<div class="stack">
+<div class="card">
+<div class="sectionhead"><div><h2>Trading account</h2><p>Verified MT5 terminal connection and live telemetry</p></div><span id="terminalTag" class="tag">NOT LINKED</span></div>
+<div id="accountEmpty" class="empty"><b>No MT5 terminal connected</b>Generate a one-time code and enter it in the LM AUTO TRADER Expert Advisor running in MT5 desktop.</div>
+<div id="accountDetails" class="hidden">
+<div class="formgrid">
+<div><div class="metriclabel">MT5 login</div><b id="accountLogin">—</b></div><div><div class="metriclabel">Broker server</div><b id="brokerServer">—</b></div>
+<div><div class="metriclabel">Account type</div><b id="accountMode">—</b></div><div><div class="metriclabel">Terminal heartbeat</div><b id="lastSeen">—</b></div>
+</div>
+<div class="divider"></div><div class="row"><span class="muted small">Expert Advisor auto-trading input</span><span id="eaState" class="tag">UNKNOWN</span></div>
+<div class="row" style="margin-top:10px"><span class="muted small">Latest account snapshot</span><span id="snapshotTime" class="small">—</span></div>
+</div>
+<div class="actions"><button id="generateCode" class="btn gold">Generate MT5 link code</button><button id="revokeBtn" class="btn danger" disabled>Revoke terminal access</button></div>
+<div id="linkCodePanel" class="hidden" style="margin-top:14px"><div class="row"><b>One-time MT5 link code</b><span id="codeExpiry" class="tag gold">Expires in 15:00</span></div><div id="linkCode" class="codebox" style="margin-top:9px"></div><div class="actions"><button id="copyCode" class="btn">Copy code</button></div><p class="help">Enter this code in the EA input InpOneTimeLinkCode. It can only be used once. Never share it with anyone.</p></div>
+</div>
+<div class="card">
+<div class="sectionhead"><div><h2>Session control</h2><p>Start and stop new trade entries from this dashboard</p></div><span id="sessionTag" class="tag">STOPPED</span></div>
+<div class="notice dangerNotice" style="margin:0 0 13px">Starting is blocked unless the linked terminal has sent a fresh account snapshot and its EA auto-trading input is enabled. Stopping blocks new entries; it does not forcibly close open positions.</div>
+<div class="row"><span class="muted small">Current session</span><b id="sessionStatus">Stopped</b></div>
+<div class="actions"><button id="startBtn" class="btn gold" disabled>▶ Start Auto Trading</button><button id="stopBtn" class="btn" disabled>■ Stop Auto Trading</button></div>
+<p class="help" id="sessionHint">Connect MT5 and verify a live heartbeat before starting.</p>
+</div>
+<div class="card">
+<div class="sectionhead"><div><h2>Open positions</h2><p>Positions reported by your linked MT5 terminal</p></div><span class="tag" id="positionFreshness">NO FEED</span></div>
+<div id="positionsEmpty" class="empty">Open positions will appear here after MT5 sends a verified account snapshot.</div>
+<div id="positionsTable" class="tablewrap hidden"><table><thead><tr><th>Symbol</th><th>Side</th><th>Volume</th><th>Entry</th><th>SL / TP</th><th>Floating P/L</th></tr></thead><tbody id="positionsBody"></tbody></table></div>
+</div>
+<div class="card">
+<div class="sectionhead"><div><h2>Decision feed</h2><p>Recent LM Analyzer chart-analysis records visible to the current bridge</p></div><span class="tag gold">NOT AUTONOMOUS ENGINE</span></div>
+<div id="decisionsEmpty" class="empty">No recent analysis records are available.</div>
+<div id="decisionsTable" class="tablewrap hidden"><table><thead><tr><th>Instrument</th><th>Decision</th><th>Confidence</th><th>Execution</th><th>Time</th></tr></thead><tbody id="decisionsBody"></tbody></table></div>
+</div>
+</div>
+<div class="stack">
+<div class="card">
+<div class="sectionhead"><div><h2>Risk management</h2><p>Per-account server-enforced limits</p></div><span class="tag green">GUARDED</span></div>
+<div class="formgrid">
+<div class="field"><label for="risk">Risk per trade (%)</label><input id="risk" type="number" min=".1" max="1" step=".05" value=".25"><span class="help">Allowed: 0.10–1.00%</span></div>
+<div class="field"><label for="dailyLoss">Daily loss cap (%)</label><input id="dailyLoss" type="number" min=".5" max="5" step=".1" value="2"><span class="help">Allowed: 0.5–5.0%</span></div>
+<div class="field"><label for="maxPositions">Maximum open positions</label><select id="maxPositions"><option value="1">1 position</option><option value="2">2 positions</option><option value="3">3 positions</option></select></div>
+<div class="field"><label for="maxTrades">Maximum entries per day</label><select id="maxTrades"><option value="1">1 entry</option><option value="2">2 entries</option><option value="3">3 entries</option><option value="4">4 entries</option><option value="5">5 entries</option><option value="6">6 entries</option><option value="7">7 entries</option><option value="8">8 entries</option><option value="9">9 entries</option><option value="10">10 entries</option></select></div>
+<div class="field"><label for="maxLot">Maximum lot size</label><input id="maxLot" type="number" min=".01" max="5" step=".01" value=".10"></div>
+<div class="field"><label for="confidence">Minimum AI confidence (%)</label><input id="confidence" type="number" min="50" max="100" step="1" value="75"></div>
+<div class="field"><label for="signalAge">Maximum signal age (minutes)</label><input id="signalAge" type="number" min="1" max="120" step="1" value="10"></div>
+<div class="field"><label for="maxSpread">Maximum spread (points)</label><input id="maxSpread" type="number" min="1" max="2000" step="1" value="50"></div>
+<div class="field"><label for="deviation">Maximum entry deviation (points)</label><input id="deviation" type="number" min="1" max="2000" step="1" value="50"></div>
+</div>
+<div class="actions"><button id="saveRisk" class="btn gold" disabled>Save risk settings</button></div>
+<p class="help">The EA calculates position size using the broker's contract specifications and rejects trades that breach the configured limits. Risk controls cannot eliminate gaps, slippage or execution losses.</p>
+</div>
+<div class="card">
+<div class="sectionhead"><div><h2>MT5 setup guide</h2><p>Complete these steps on Windows MetaTrader 5</p></div><span class="tag">DEMO FIRST</span></div>
+<ol class="small" style="padding-left:19px;color:#c3ccd8;display:grid;gap:9px;margin:0">
+<li>Download <b>LM_AUTO_TRADER.mq5</b> from the project repository and open it in MetaEditor.</li>
+<li>Compile the EA. Attach it to one chart in MT5 desktop.</li>
+<li>In MT5, open Tools → Options → Expert Advisors and allow WebRequest to <b>https://lamar-trading-bot.vercel.app</b>.</li>
+<li>Generate a link code here and paste it into <b>InpOneTimeLinkCode</b> in the EA inputs.</li>
+<li>Keep <b>InpEnableAutoTrading=false</b> for the initial link test. Confirm the dashboard receives live account telemetry.</li>
+<li>For demo execution testing only, configure risk limits and explicitly enable the EA input. Then start the session here.</li>
+</ol>
+<div class="actions"><a class="btn" href="https://github.com/plentyley5-blip/lamar-trading-bot/blob/lm-analyzer-web-parity/mt5/LM_AUTO_TRADER.mq5" target="_blank" rel="noopener">View MT5 Expert Advisor ↗</a><a class="btn" href="https://github.com/plentyley5-blip/lamar-trading-bot/blob/lm-analyzer-web-parity/MT5_AUTO_TRADER.md" target="_blank" rel="noopener">Full setup notes ↗</a></div>
+</div>
+<div class="card">
+<div class="sectionhead"><div><h2>Execution history</h2><p>Only broker-reported outcomes are displayed</p></div></div>
+<div id="executionsEmpty" class="empty">No MT5 execution records yet.</div>
+<div id="executionsTable" class="tablewrap hidden"><table><thead><tr><th>Symbol</th><th>Side</th><th>Status</th><th>Fill</th><th>Volume</th></tr></thead><tbody id="executionsBody"></tbody></table></div>
+<div class="divider"></div>
+<div class="sectionhead"><div><h2>Closed deal ledger</h2><p>Broker-reported deal history</p></div></div>
+<div id="dealsEmpty" class="empty">No verified closed deals yet.</div>
+<div id="dealsTable" class="tablewrap hidden"><table><thead><tr><th>Symbol</th><th>Type</th><th>Volume</th><th>Net result</th><th>Time</th></tr></thead><tbody id="dealsBody"></tbody></table></div>
+</div>
+</div>
+</section>
+<p class="footnote">LM AUTO TRADER dashboard · Values are read from the linked MT5 terminal and server ledger. Stale or missing telemetry is never replaced with sample balances. Automated trading involves substantial risk. Use a demo account for validation. Live-account execution remains disabled by the server unless separately authorized.</p>
+</main>
+</div>
+<nav class="mobilebar"><a href="/"><span>⌂</span>Home</a><a href="/#analyzer"><span>⌁</span>Analyzer</a><a href="/auto-trader/"><span>◈</span>Auto Trader</a><a href="/#support"><span>?</span>Support</a></nav>
+<div id="toast" class="toast hidden" role="status"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="/config.js"></script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const API = "https://lamar-trading-bot.vercel.app/api/mt5_trader";
+  let sb = null, accessToken = null, device = null, dashboard = null, expiryTimer = null;
+  const cfg = window.LM_ANALYZER_CONFIG || {};
+  function toast(message){$("toast").textContent=message;$("toast").classList.remove("hidden");clearTimeout(toast.t);toast.t=setTimeout(()=>$("toast").classList.add("hidden"),4200)}
+  function esc(value){return String(value ?? "—").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+  function fmt(value,currency){if(value===null||value===undefined||value==="")return "—";const n=Number(value);return Number.isFinite(n)?new Intl.NumberFormat(undefined,{style:"currency",currency:currency||"USD",maximumFractionDigits:2}).format(n):"—"}
+  function date(value){if(!value)return "—";const d=new Date(value);return Number.isNaN(d.getTime())?"—":d.toLocaleString()}
+  function age(value){if(!value)return "No heartbeat";const seconds=Math.max(0,Math.floor((Date.now()-new Date(value).getTime())/1000));return seconds<60?seconds+"s ago":Math.floor(seconds/60)+"m ago"}
+  function setPill(id,label,state){$(id).innerHTML='<i class="dot '+(state||"")+'"></i>'+esc(label)}
+  async function init(){
+    if(!cfg.supabaseUrl||!cfg.supabaseAnonKey||!window.supabase){$("loginView").classList.remove("hidden");$("loginView").querySelector("p").textContent="The sign-in service could not initialize. Open the main LM Analyzer website and try again.";return}
+    sb=window.supabase.createClient(cfg.supabaseUrl,cfg.supabaseAnonKey);
+    const {data,error}=await sb.auth.getSession();
+    if(error||!data.session){showLogin();return}
+    accessToken=data.session.access_token;
+    $("emailPill").textContent=data.session.user.email||"LM Analyzer user";
+    $("app").classList.remove("hidden");
+    await refresh();
+    sb.auth.onAuthStateChange((_event,session)=>{if(!session){showLogin()}else{accessToken=session.access_token;$("emailPill").textContent=session.user.email||"LM Analyzer user";}});
+  }
+  function showLogin(){$("app").classList.add("hidden");$("loginView").classList.remove("hidden")}
+  async function api(action,extra={}){
+    if(!accessToken)throw new Error("Your LM Analyzer session has expired. Sign in again.");
+    const res=await fetch(API,{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+accessToken},body:JSON.stringify({action,...extra})});
+    const data=await res.json().catch(()=>({error:"The server returned an unreadable response."}));
+    if(!res.ok)throw new Error(data.error||"Request failed ("+res.status+").");
+    return data;
+  }
+  async function refresh(silent=false){
+    try{
+      const data=await api("dashboard");dashboard=data;device=data.device||null;
+      render(data);
+      setPill("connectionPill",data.telemetry_status==="live"?"MT5 LIVE":data.connected?(data.telemetry_status==="stale"?"MT5 STALE":"MT5 LINKED"):"MT5 NOT LINKED",data.telemetry_status==="live"?"ok":data.connected?"warn":"");
+      $("messageNotice").classList.add("hidden");
+      if(!silent)toast("Dashboard refreshed from the MT5 server.");
+    }catch(e){setPill("connectionPill","Dashboard unavailable","bad");$("messageNotice").textContent=e.message;$("messageNotice").classList.remove("hidden");if(!silent)toast(e.message)}
+  }
+  function render(d){
+    const a=d.account||{}, cur=a.currency||"USD", live=d.telemetry_status==="live"&&!a.stale;
+    $("balance").textContent=fmt(a.balance,cur);$("equity").textContent=fmt(a.equity,cur);$("floating").textContent=fmt(a.floating_profit,cur);
+    $("floating").className="metricvalue "+(Number(a.floating_profit)>0?"positive":Number(a.floating_profit)<0?"negative":"");
+    $("positionCount").textContent=String((d.open_positions||[]).length);
+    $("balanceNote").textContent=a.updated_at?"Snapshot "+age(a.updated_at):"Waiting for MT5 account feed";
+    $("equityNote").textContent=a.free_margin!==undefined?"Free margin "+fmt(a.free_margin,cur):"No account snapshot yet";
+    $("positionNote").textContent=live?"Live terminal snapshot":"No verified live feed";
+    $("accountEmpty").classList.toggle("hidden",!!d.connected);$("accountDetails").classList.toggle("hidden",!d.connected);
+    $("terminalTag").textContent=d.connected?(live?"CONNECTED · LIVE":d.telemetry_status==="stale"?"CONNECTED · STALE":"LINKED"):"NOT LINKED";
+    $("terminalTag").className="tag "+(live?"green":d.connected?"gold":"");
+    if(d.device){$("accountLogin").textContent=d.device.account_login;$("brokerServer").textContent=d.device.broker_server;$("accountMode").textContent=(d.device.account_mode||"").toUpperCase();$("lastSeen").textContent=age(d.device.last_seen_at);$("snapshotTime").textContent=age(a.updated_at);$("eaState").textContent=a.ea_auto_trade_enabled?"ENABLED":"DISABLED";$("eaState").className="tag "+(a.ea_auto_trade_enabled?"green":"red")}
+    $("revokeBtn").disabled=!d.connected;$("saveRisk").disabled=!d.connected;
+    const r=d.risk_config||{};if(r.risk_per_trade!==undefined){$("risk").value=r.risk_per_trade;$("dailyLoss").value=r.max_daily_loss_percent;$("maxPositions").value=r.max_open_positions;$("maxTrades").value=r.max_trades_per_day;$("maxLot").value=r.max_lot;$("confidence").value=r.min_confidence;$("signalAge").value=r.max_signal_age_minutes;$("maxSpread").value=r.max_spread_points;$("deviation").value=r.max_entry_deviation_points}
+    const active=d.session?.status==="active";$("sessionTag").textContent=active?"RUNNING":"STOPPED";$("sessionTag").className="tag "+(active?"green":"");$("sessionStatus").textContent=active?"Active — new entries enabled":"Stopped";
+    const canStart=!!d.connected&&live&&a.ea_auto_trade_enabled&&!active;$("startBtn").disabled=!canStart;$("stopBtn").disabled=!active;
+    $("sessionHint").textContent=!d.connected?"Link an MT5 terminal first.":!live?"Waiting for a fresh MT5 heartbeat and account snapshot.":!a.ea_auto_trade_enabled?"Enable InpEnableAutoTrading in the EA inputs before starting.":active?"Session is running. Existing protective management remains with the EA.":"Terminal checks passed. You can start a demo session.";
+    renderPositions(d.open_positions||[],cur,live);renderDecisions(d.ai_decisions||[]);renderExecutions(d.executions||[]);renderDeals(d.recent_deals||[],cur);
+  }
+  function renderPositions(rows,cur,live){
+    $("positionFreshness").textContent=live?"LIVE SNAPSHOT":"STALE / NO FEED";$("positionsEmpty").classList.toggle("hidden",rows.length>0);$("positionsTable").classList.toggle("hidden",!rows.length);
+    $("positionsBody").innerHTML=rows.map(p=>'<tr><td><b>'+esc(p.symbol)+'</b></td><td>'+esc(p.side)+'</td><td>'+esc(p.volume)+'</td><td>'+esc(p.open_price)+'</td><td>'+esc(p.stop_loss)+' / '+esc(p.take_profit)+'</td><td class="'+(Number(p.profit)>=0?"positive":"negative")+'">'+fmt(Number(p.profit)+Number(p.swap||0),cur)+'</td></tr>').join("");
+  }
+  function renderDecisions(rows){
+    $("decisionsEmpty").classList.toggle("hidden",rows.length>0);$("decisionsTable").classList.toggle("hidden",!rows.length);
+    $("decisionsBody").innerHTML=rows.map(x=>'<tr><td><b>'+esc(x.instrument)+'</b></td><td><span class="tag '+(x.signal==="BUY"?"green":x.signal==="SELL"?"red":"")+'">'+esc(x.signal)+'</span></td><td>'+esc(x.confidence??"—")+(x.confidence!==null&&x.confidence!==undefined?"%":"")+'</td><td>'+esc(x.execution_status)+'</td><td>'+esc(date(x.created_at))+'</td></tr>').join("");
+  }
+  function renderExecutions(rows){
+    $("executionsEmpty").classList.toggle("hidden",rows.length>0);$("executionsTable").classList.toggle("hidden",!rows.length);
+    $("executionsBody").innerHTML=rows.map(x=>'<tr><td>'+esc(x.symbol)+'</td><td>'+esc(x.direction)+'</td><td><span class="tag '+(x.status==="executed"?"green":x.status==="rejected"?"red":"gold")+'">'+esc(x.status)+'</span></td><td>'+esc(x.fill_price??"—")+'</td><td>'+esc(x.filled_volume??"—")+'</td></tr>').join("");
+  }
+  function renderDeals(rows,cur){
+    $("dealsEmpty").classList.toggle("hidden",rows.length>0);$("dealsTable").classList.toggle("hidden",!rows.length);
+    $("dealsBody").innerHTML=rows.map(x=>{const net=Number(x.profit||0)+Number(x.commission||0)+Number(x.swap||0);return '<tr><td>'+esc(x.symbol)+'</td><td>'+esc(x.deal_entry)+' '+esc(x.deal_type)+'</td><td>'+esc(x.volume)+'</td><td class="'+(net>=0?"positive":"negative")+'">'+fmt(net,cur)+'</td><td>'+esc(date(x.deal_time))+'</td></tr>'}).join("");
+  }
+  $("checkLogin").addEventListener("click",async()=>{if(!sb){await init();return}const {data}=await sb.auth.getSession();if(data.session){accessToken=data.session.access_token;$("loginView").classList.add("hidden");$("app").classList.remove("hidden");$("emailPill").textContent=data.session.user.email||"LM Analyzer user";await refresh()}else toast("No active session found. Sign in on the main LM Analyzer website first.")});
+  $("refreshBtn").addEventListener("click",()=>refresh());
+  $("generateCode").addEventListener("click",async()=>{try{const d=await api("create_link_code");$("linkCode").textContent=d.link_code;$("linkCodePanel").classList.remove("hidden");let left=d.expires_in_seconds||900;clearInterval(expiryTimer);const tick=()=>{const m=Math.floor(left/60),s=left%60;$("codeExpiry").textContent="Expires in "+String(m).padStart(2,"0")+":"+String(s).padStart(2,"0");if(left<=0){clearInterval(expiryTimer);$("linkCode").textContent="EXPIRED — GENERATE A NEW CODE";$("codeExpiry").textContent="Expired"}left--};tick();expiryTimer=setInterval(tick,1000);toast("One-time code generated. Enter it in the MT5 EA inputs.")}catch(e){toast(e.message)}});
+  $("copyCode").addEventListener("click",async()=>{try{await navigator.clipboard.writeText($("linkCode").textContent);toast("Link code copied.")}catch(e){toast("Clipboard access unavailable. Select and copy the code manually.")}});
+  $("saveRisk").addEventListener("click",async()=>{try{const payload={device_id:device?.id,risk_per_trade:Number($("risk").value),max_daily_loss_percent:Number($("dailyLoss").value),max_open_positions:Number($("maxPositions").value),max_trades_per_day:Number($("maxTrades").value),max_lot:Number($("maxLot").value),min_confidence:Number($("confidence").value),max_signal_age_minutes:Number($("signalAge").value),max_spread_points:Number($("maxSpread").value),max_entry_deviation_points:Number($("deviation").value)};await api("configure_user_device",payload);toast("Risk settings saved on the server.");await refresh(true)}catch(e){toast(e.message)}});
+  $("startBtn").addEventListener("click",async()=>{if(!device)return;try{await api("session_start",{device_id:device.id});toast("Auto-trading session started.");await refresh(true)}catch(e){toast(e.message);await refresh(true)}});
+  $("stopBtn").addEventListener("click",async()=>{if(!device)return;try{await api("session_stop",{device_id:device.id});toast("New trade entries stopped. Existing positions remain under EA protective management.");await refresh(true)}catch(e){toast(e.message)}});
+  $("revokeBtn").addEventListener("click",async()=>{if(!confirm("Revoke all LM AUTO TRADER terminal links? This disables new auto-trading sessions for all linked terminals."))return;try{await api("revoke_all");$("linkCodePanel").classList.add("hidden");toast("All MT5 terminal links revoked.");await refresh(true)}catch(e){toast(e.message)}});
+  init();
+  setInterval(()=>{if(accessToken&&!document.hidden)refresh(true)},30000);
+})();
+</script>
+</body>
+</html>
