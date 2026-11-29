@@ -86,6 +86,10 @@
       "destination": "/api/router?route=send_notification"
     },
     {
+      "source": "/api/app_release_announcement",
+      "destination": "/api/router?route=app_release_announcement"
+    },
+    {
       "source": "/api/subscription_access",
       "destination": "/api/router?route=subscription_access"
     },
