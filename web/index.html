@@ -1853,6 +1853,7 @@ function back(){if(state.sub==="NEWS_SIGNAL"){state.sub="NEWS_INSTRUMENTS"}else 
 async function startup(){await restoreSupabaseBrowserSession();if(!state.token){render();return}try{await loadProfile();render();loadDashboardStats();if(canNews())loadNews();}catch(e){if(state.refresh){try{await refreshSession();await loadProfile();render();loadDashboardStats();return}catch(_){}}await logout();state.message=e.message;state.msgType="error";render()}}
 document.addEventListener("focusin",e=>{if(e.target?.closest?.(".auto-broker-form"))autoTraderBrokerFocusLock=true});
 document.addEventListener("pointerdown",e=>{if(!e.target?.closest?.(".auto-broker-form"))autoTraderBrokerFocusLock=false});
+document.addEventListener("focusout",e=>{if(!e.target?.closest?.(".auto-broker-form"))return;Promise.resolve().then(()=>{const form=document.querySelector(".auto-broker-form");if(!form||!form.contains(document.activeElement))autoTraderBrokerFocusLock=false})});
 document.addEventListener("input",e=>{
  if(e.target?.id==="auto-broker-name")state.autoTraderBrokerName=e.target.value;
  if(e.target?.id==="auto-broker-server")state.autoTraderBrokerServer=e.target.value;
