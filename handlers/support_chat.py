@@ -633,9 +633,14 @@ def alert_available_agents(conversation):
         for row in (active_rows if isinstance(active_rows, list) else [])
         if isinstance(row, dict) and row.get("user_id")
     ))
-    available_count = len(available_agents())
+    try:
+        available_count = len(available_agents())
+    except Exception as exc:
+        # Capacity reporting must not block notifying agents about a waiting customer.
+        print("LM_SUPPORT_QUEUE capacity_lookup_failed error_type={}".format(type(exc).__name__))
+        available_count = 0
     if not active_ids:
-        return {"available_agents": 0, "push_sent": 0}
+        return {"available_agents": available_count, "push_sent": 0}
     title = "New LM Analyzer support request"
     issue = str(conversation.get("title") or "Customer needs assistance")[:90]
     delivery = send_fcm_to_agents(
