@@ -892,8 +892,9 @@ def _pre_news_zone_snapshot(event, symbol, rows):
     cached = None
     try:
         cached = read_shared_cache(cache_key)
-    except SharedCacheError:
-        # claim_shared_cache_refresh creates the cache row atomically when absent.
+    except Exception as exc:
+        # A cache outage must not block the live chart or its scheduled news state.
+        print("Pre-news chart-zone cache read is unavailable:", str(exc)[:160])
         cached = None
 
     def cached_result(row):
@@ -915,7 +916,7 @@ def _pre_news_zone_snapshot(event, symbol, rows):
 
     try:
         claimed = claim_shared_cache_refresh(cache_key, lock_seconds=60)
-    except SharedCacheError as exc:
+    except Exception as exc:
         print("Pre-news chart-zone cache is unavailable:", str(exc)[:160])
         return {"key_zones": [], "key_zones_status": "UNAVAILABLE"}
 
@@ -925,7 +926,7 @@ def _pre_news_zone_snapshot(event, symbol, rows):
             result = cached_result(latest)
             if result is not None and result.get("key_zones"):
                 return result
-        except SharedCacheError:
+        except Exception:
             pass
         return {"key_zones": [], "key_zones_status": "ANALYSING"}
 
@@ -946,7 +947,7 @@ def _pre_news_zone_snapshot(event, symbol, rows):
         result = {"key_zones": [], "key_zones_status": "UNAVAILABLE", "key_zones_checked_at": checked_at}
         try:
             write_shared_cache(cache_key, result)
-        except SharedCacheError:
+        except Exception:
             release_shared_cache_refresh(cache_key)
         return result
 
