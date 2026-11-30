@@ -761,6 +761,86 @@ def _setup_payload_from_row(row):
     return value if isinstance(value, dict) else {}
 
 
+def _ensure_saved_ai_zones(user_id, event, symbol, rows, row):
+    """Backfill chart zones on an existing locked setup without changing its trade decision.
+
+    Older setup rows were saved before zone rendering was available. The directional
+    signal and any Entry/SL/TP values must remain immutable; only setup_payload.key_zones
+    is refreshed. Empty results are throttled for three minutes to avoid repeated AI calls.
+    """
+    payload = _setup_payload_from_row(row)
+    existing = payload.get("key_zones")
+    if isinstance(existing, list) and existing:
+        return row
+    if str(row.get("setup_status", "")).upper() == "GENERATING":
+        return row
+    checked_at = payload.get("key_zones_checked_at")
+    if checked_at and _age_seconds(checked_at) < 180:
+        return row
+
+    row_id = str(row.get("id", "")).strip()
+    original_updated_at = str(row.get("updated_at", "")).strip()
+    setup_status = str(row.get("setup_status", "")).strip()
+    if not row_id or not original_updated_at or not setup_status:
+        return row
+
+    checked_stamp = _iso(_now())
+    reserved_payload = dict(payload)
+    reserved_payload["key_zones_checked_at"] = checked_stamp
+    try:
+        claimed_rows = _db_request(
+            "PATCH",
+            _db_query(
+                "lm_news_trade_setups",
+                id="eq." + row_id,
+                updated_at="eq." + original_updated_at,
+                setup_status="eq." + setup_status,
+                select=SETUP_SELECT,
+            ),
+            {"setup_payload": reserved_payload, "updated_at": checked_stamp},
+            prefer="return=representation",
+        )
+    except Exception as exc:
+        print("Saved news chart-zone refresh could not be reserved:", str(exc)[:160])
+        return row
+    if not isinstance(claimed_rows, list) or not claimed_rows:
+        latest = _load_setup(user_id, str(row.get("event_key", "")), symbol)
+        return latest or row
+
+    claimed = claimed_rows[0]
+    # This second AI pass exists only to backfill chart zones on a legacy setup.
+    # Its signal, confidence, reasons and trade levels are deliberately discarded.
+    try:
+        assessment = ai_assess(event, symbol, "PRE_NEWS", rows, {})
+        zones = assessment.get("key_zones") if isinstance(assessment, dict) else []
+        zones = zones if isinstance(zones, list) else []
+    except Exception as exc:
+        print("Saved news chart-zone analysis is temporarily unavailable:", str(exc)[:160])
+        return claimed
+
+    completed_payload = dict(_setup_payload_from_row(claimed))
+    completed_payload["key_zones"] = zones
+    completed_payload["key_zones_checked_at"] = checked_stamp
+    claimed_updated_at = str(claimed.get("updated_at", checked_stamp))
+    try:
+        saved_rows = _db_request(
+            "PATCH",
+            _db_query(
+                "lm_news_trade_setups",
+                id="eq." + row_id,
+                updated_at="eq." + claimed_updated_at,
+                select=SETUP_SELECT,
+            ),
+            {"setup_payload": completed_payload, "updated_at": _iso(_now())},
+            prefer="return=representation",
+        )
+        if isinstance(saved_rows, list) and saved_rows:
+            return saved_rows[0]
+    except Exception as exc:
+        print("Saved news chart zones could not be stored:", str(exc)[:160])
+    return claimed
+
+
 def _setup_response(row, stage, *, message="", validation=None):
     data = _setup_payload_from_row(row)
     headline = str(data.get("headline", ""))
@@ -1021,6 +1101,8 @@ def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_ass
     event_confirmation_start = event_dt + timedelta(minutes=5)
 
     stored = _load_setup(user_id, event_key, symbol)
+    if stored and stored.get("setup_status") != "GENERATING":
+        stored = _ensure_saved_ai_zones(user_id, event, symbol, rows, stored)
     if now < signal_time:
         if stored and stored.get("setup_status") not in ("GENERATING",):
             return _setup_response(stored, "PRE_NEWS", message="The pre-news signal has already been generated and stored.")
