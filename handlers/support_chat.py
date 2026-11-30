@@ -499,9 +499,10 @@ def available_agents():
 
 
 def send_fcm_to_agents(agent_ids, title, body, conversation_id):
-    """Send data-only FCM alerts through the Firebase Admin SDK already used by LM Analyzer."""
+    """Send support alerts to all active agent devices, using both registration paths."""
     if not agent_ids:
-        return {"sent": 0, "failed": 0, "configured": False}
+        return {"sent": 0, "failed": 0, "configured": False, "devices": 0}
+
     try:
         import firebase_admin
         from firebase_admin import credentials, messaging
@@ -514,23 +515,49 @@ def send_fcm_to_agents(agent_ids, title, body, conversation_id):
                 or os.environ.get("FIREBASE_SERVICE_ACCOUNT", "").strip()
             )
             if not raw_service_account:
-                return {"sent": 0, "failed": 0, "configured": False}
+                print("LM_SUPPORT_PUSH configured=false reason=missing_firebase_credentials")
+                return {"sent": 0, "failed": 0, "configured": False, "devices": 0}
             firebase_app = firebase_admin.initialize_app(
                 credentials.Certificate(json.loads(raw_service_account))
             )
 
         in_clause = "(" + ",".join(agent_ids) + ")"
-        devices = supabase_request(
-            "GET", "support_agent_devices",
-            {"agent_id": "in." + in_clause, "select": "agent_id,device_token", "limit": "1000"},
-        )
-        tokens = list(dict.fromkeys(
-            str(row.get("device_token", "")).strip()
-            for row in (devices if isinstance(devices, list) else [])
-            if row.get("device_token")
-        ))
-        sent = failed = 0
-        invalid_tokens = []
+        tokens = []
+        source_counts = {"support_agent_devices": 0, "device_tokens": 0}
+
+        # Agent-specific registration is preferred, but it only occurs after an
+        # agent opens the support inbox. The normal app registration runs at login,
+        # so include those active tokens too; this prevents silent misses for agents
+        # who are signed in but have not opened the inbox yet.
+        for table, query, source in (
+            ("support_agent_devices",
+             {"agent_id": "in." + in_clause, "select": "device_token", "limit": "2000"},
+             "support_agent_devices"),
+            ("device_tokens",
+             {"user_id": "in." + in_clause, "active": "eq.true",
+              "select": "device_token", "limit": "2000"},
+             "device_tokens"),
+        ):
+            try:
+                rows = supabase_request("GET", table, query)
+                found = [
+                    str(row.get("device_token", "")).strip()
+                    for row in (rows if isinstance(rows, list) else [])
+                    if isinstance(row, dict) and row.get("device_token")
+                ]
+                source_counts[source] = len(found)
+                tokens.extend(found)
+            except Exception as exc:
+                print("LM_SUPPORT_PUSH device_lookup_failed table={} error_type={}".format(
+                    table, type(exc).__name__
+                ))
+
+        tokens = list(dict.fromkeys(token for token in tokens if token))
+        if not tokens:
+            print("LM_SUPPORT_PUSH no_registered_agent_devices active_agents={}".format(len(agent_ids)))
+            return {"sent": 0, "failed": 0, "configured": True, "devices": 0,
+                    "sources": source_counts}
+
         data = {
             "type": "support_agent_request",
             "conversation_id": str(conversation_id),
@@ -538,8 +565,9 @@ def send_fcm_to_agents(agent_ids, title, body, conversation_id):
             "body": str(body)[:240],
         }
         android_config = messaging.AndroidConfig(priority="high")
-        # FCM multicast supports up to 500 device tokens per batch. This avoids
-        # sequential network sends as the support team grows beyond 10 agents.
+        sent = failed = 0
+        invalid_tokens = []
+
         if hasattr(messaging, "send_each_for_multicast"):
             for offset in range(0, len(tokens), 500):
                 batch = tokens[offset:offset + 500]
@@ -556,13 +584,12 @@ def send_fcm_to_agents(agent_ids, title, body, conversation_id):
                         if "unregistered" in error_name or "registration-token-not-registered" in error_text:
                             invalid_tokens.append(token)
         else:
-            # Compatibility fallback for older Firebase Admin SDK versions.
             for token in tokens:
                 try:
-                    message = messaging.Message(
-                        token=token, data=data, android=android_config
+                    messaging.send(
+                        messaging.Message(token=token, data=data, android=android_config),
+                        app=firebase_app,
                     )
-                    messaging.send(message, app=firebase_app)
                     sent += 1
                 except Exception as exc:
                     failed += 1
@@ -570,20 +597,28 @@ def send_fcm_to_agents(agent_ids, title, body, conversation_id):
                     error_text = str(exc).lower()
                     if "unregistered" in error_name or "registration-token-not-registered" in error_text:
                         invalid_tokens.append(token)
-        if invalid_tokens:
-            try:
-                supabase_request(
-                    "DELETE", "support_agent_devices",
-                    {"device_token": "in.({})".format(",".join(invalid_tokens))},
-                )
-            except Exception:
-                pass
-        return {"sent": sent, "failed": failed, "configured": True}
-    except Exception:
-        # Push failure never deletes the waiting request or breaks customer chat.
-        # Do not leak Firebase credentials, device tokens or provider payloads.
-        return {"sent": 0, "failed": 0, "configured": True}
 
+        if invalid_tokens:
+            for table, token_column in (("support_agent_devices", "device_token"),
+                                        ("device_tokens", "device_token")):
+                try:
+                    supabase_request("DELETE", table, {token_column: "in.({})".format(
+                        ",".join(invalid_tokens)
+                    )})
+                except Exception:
+                    pass
+
+        print("LM_SUPPORT_PUSH active_agents={} devices={} sent={} failed={} support_devices={} app_devices={}".format(
+            len(agent_ids), len(tokens), sent, failed,
+            source_counts["support_agent_devices"], source_counts["device_tokens"]
+        ))
+        return {"sent": sent, "failed": failed, "configured": True,
+                "devices": len(tokens), "sources": source_counts}
+    except Exception as exc:
+        # Keep the request in the queue, but make delivery failures visible in logs.
+        print("LM_SUPPORT_PUSH failed error_type={}".format(type(exc).__name__))
+        return {"sent": 0, "failed": 0, "configured": True,
+                "devices": 0, "error_type": type(exc).__name__}
 
 def alert_available_agents(conversation):
     # Notify every active, registered support agent, including agents currently
@@ -615,8 +650,13 @@ def alert_available_agents(conversation):
 def set_waiting_for_human(conversation, reason=""):
     conversation_id = str(conversation["id"])
     current = str(conversation.get("support_status") or "bot")
-    if current in {"waiting", "assigned"}:
+    if current == "assigned":
         return conversation, {"available_agents": 0, "push_sent": 0}, False
+    if current == "waiting":
+        # Repeated handoff requests are idempotent for the queue row, but retry
+        # delivery so a transient Firebase/device lookup failure cannot strand it.
+        delivery = alert_available_agents(conversation)
+        return conversation, delivery, False
     rows = supabase_request(
         "PATCH", "support_conversations",
         {"id": "eq." + conversation_id, "support_status": "in.(bot,resolved)"},
@@ -986,8 +1026,8 @@ class handler(BaseHTTPRequestHandler):
                     prefer="resolution=merge-duplicates,return=representation",
                 )
                 pending_alert_sent = False
-                # A newly registered agent phone should be notified if requests
-                # were already waiting while the agent was offline/unregistered.
+                # Notify a newly registered device about the oldest waiting request.
+                # Capacity limits claiming, not whether an agent can see the queue.
                 if is_new_agent_device:
                     waiting_rows = supabase_request(
                         "GET", "support_conversations",
@@ -995,11 +1035,7 @@ class handler(BaseHTTPRequestHandler):
                          "select": "id,user_id,title,created_at,handoff_requested_at",
                          "order": "handoff_requested_at.asc", "limit": "1"},
                     )
-                    has_capacity = any(
-                        str(candidate.get("user_id", "")) == str(agent["user_id"])
-                        for candidate in available_agents()
-                    )
-                    if has_capacity and isinstance(waiting_rows, list) and waiting_rows:
+                    if isinstance(waiting_rows, list) and waiting_rows:
                         item = waiting_rows[0]
                         delivery = send_fcm_to_agents(
                             [str(agent["user_id"])],
