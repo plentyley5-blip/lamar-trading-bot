@@ -1,6 +1,7 @@
 import unittest
+from unittest.mock import patch
 
-from handlers.news_signal import normalize_key_zones
+from handlers.news_signal import normalize_key_zones, _ensure_saved_ai_zones
 from handlers.market_candles import INTERVALS
 
 
@@ -65,6 +66,63 @@ class NewsChartZoneTests(unittest.TestCase):
         zones = normalize_key_zones(raw, self.rows)
         self.assertEqual(len(zones), 12)
         self.assertEqual(zones[-1]["label"], "SUPPLY11")
+
+    def test_backfill_adds_zones_without_changing_locked_trade_decision(self):
+        original = {
+            "id": "setup-1",
+            "event_key": "event-1",
+            "instrument": "EURUSD",
+            "updated_at": "2026-11-29T12:00:00Z",
+            "setup_status": "DIRECTIONAL_BIAS_ONLY",
+            "signal": "BUY",
+            "entry": None,
+            "stop_loss": None,
+            "setup_payload": {
+                "signal": "BUY",
+                "current_price": "1.1000",
+                "key_zones": [],
+                "headline": "PRE-NEWS BUY BIAS",
+            },
+        }
+        checked_stamp = "2026-11-30T09:00:00Z"
+
+        def fake_db_request(method, path, payload=None, prefer=None):
+            if "key_zones_checked_at" in payload["setup_payload"] and "key_zones" not in payload["setup_payload"]:
+                return [dict(original, updated_at=checked_stamp, setup_payload=payload["setup_payload"])]
+            return [dict(original, updated_at="2026-11-30T09:00:01Z", setup_payload=payload["setup_payload"])]
+
+        zone = {"kind": "DEMAND", "lower": 1.0990, "upper": 1.1000, "label": "Demand"}
+        with patch("handlers.news_signal._db_request", side_effect=fake_db_request), patch(
+            "handlers.news_signal.ai_assess",
+            return_value={"signal": "SELL", "entry": 1.0980, "key_zones": [zone]},
+        ) as mocked_ai:
+            result = _ensure_saved_ai_zones(
+                "user-1", {"currency": "USD"}, "EURUSD", self.rows, original
+            )
+
+        self.assertEqual(result["setup_payload"]["key_zones"], [zone])
+        self.assertEqual(result["setup_payload"]["signal"], "BUY")
+        self.assertEqual(result["setup_status"], "DIRECTIONAL_BIAS_ONLY")
+        self.assertEqual(result["signal"], "BUY")
+        self.assertIsNone(result["entry"])
+        mocked_ai.assert_called_once()
+
+    def test_saved_empty_zones_are_throttled_for_three_minutes(self):
+        original = {
+            "id": "setup-2",
+            "event_key": "event-2",
+            "instrument": "EURUSD",
+            "updated_at": "2026-11-30T09:00:00Z",
+            "setup_status": "DIRECTIONAL_BIAS_ONLY",
+            "setup_payload": {"key_zones": [], "key_zones_checked_at": "2099-01-01T00:00:00Z"},
+        }
+        with patch("handlers.news_signal.ai_assess") as mocked_ai:
+            result = _ensure_saved_ai_zones(
+                "user-1", {"currency": "USD"}, "EURUSD", self.rows, original
+            )
+        self.assertIs(result, original)
+        mocked_ai.assert_not_called()
+
 
     def test_terminal_timeframes_include_m30_and_daily(self):
         self.assertEqual(INTERVALS.get("30min"), "30min")
