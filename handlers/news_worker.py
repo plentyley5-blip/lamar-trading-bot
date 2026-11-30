@@ -1,4 +1,4 @@
-"""Scheduled high-impact news assessment worker. One queued instrument per invocation."""
+"""Scheduled high-impact news assessment worker."""
 import hashlib
 import hmac
 import json
@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 from analysis_common import json_response
 from api.lm_push import notify_user_ids
-from api.user_security import get_supabase_service_key, get_supabase_url
+from api.user_security import get_supabase_service_key, get_supabase_url, get_owner_email
 from handlers.news import fetch as fetch_calendar
 from handlers.news_signal import (
     RELATED, TZ, parse_event_dt, verify_event, validate_candles,
@@ -26,9 +26,8 @@ LOCAL = ZoneInfo("Africa/Kampala")
 PRE_MINUTES = 5
 POST_MINUTES = 5
 POST_WINDOW_HOURS = 1
-# Supabase Cron invokes this worker every 30 seconds. Process one instrument per
-# invocation so a slow AI/provider call cannot consume the entire 60-second
-# Vercel function window and strand the remaining jobs.
+# Supabase Cron invokes this worker every 10 seconds. Keep one instrument per
+# invocation to protect the Vercel execution window and provider-credit budget.
 MAX_JOBS_PER_RUN = 1
 
 
@@ -95,8 +94,30 @@ def _enqueue_upcoming_events():
         conflict_query = urllib.parse.urlencode({
             "on_conflict": "event_key,instrument,stage",
         })
+        # New jobs only. Merging the calendar payload every poll overwrote
+        # retry due_at/status and repeatedly pulled the same waiting job to
+        # the front of the queue, starving later instruments.
         _request("POST", "/rest/v1/lm_news_signal_jobs?" + conflict_query,
-                 jobs, prefer="resolution=merge-duplicates,return=minimal")
+                 jobs, prefer="resolution=ignore-duplicates,return=minimal")
+
+        # Refresh only POST event data when the calendar publisher has supplied
+        # a real actual value. Preserve queue state, retry due_at and attempts.
+        actual_events = {}
+        for candidate in jobs:
+            event = candidate.get("event_data") or {}
+            actual = str(event.get("actual", "")).strip()
+            if candidate.get("stage") == "POST_NEWS" and actual:
+                actual_events[candidate["event_key"]] = event
+        for event_key, event in actual_events.items():
+            lookup = urllib.parse.urlencode({
+                "select": "id,status",
+                "event_key": "eq." + event_key,
+                "stage": "eq.POST_NEWS",
+                "status": "in.(pending,processing)",
+            })
+            existing = _request("GET", "/rest/v1/lm_news_signal_jobs?" + lookup)
+            for row in existing or []:
+                _patch_job(row["id"], {"event_data": event, "updated_at": now.astimezone(timezone.utc).isoformat()})
     return len(jobs)
 
 
@@ -120,8 +141,22 @@ def _active_subscriber_ids():
         "limit": "1000",
     })
     rows = _request("GET", "/rest/v1/subscriptions?" + query)
-    return list(dict.fromkeys(str(x.get("user_id", "")).strip()
-                              for x in (rows or []) if x.get("user_id")))
+    user_ids = [str(x.get("user_id", "")).strip()
+                for x in (rows or []) if x.get("user_id")]
+
+    # Owner access bypasses subscriptions in the interactive endpoint, so it
+    # must also be included in the worker's push-recipient set.
+    owner_email = get_owner_email()
+    if owner_email:
+        admin_query = urllib.parse.urlencode({"page": "1", "per_page": "1000"})
+        users = _request("GET", "/auth/v1/admin/users?" + admin_query)
+        for user in (users or {}).get("users", []) if isinstance(users, dict) else []:
+            if str(user.get("email", "")).strip().lower() == owner_email:
+                owner_id = str(user.get("id", "")).strip()
+                if owner_id:
+                    user_ids.append(owner_id)
+                break
+    return list(dict.fromkeys(user_ids))
 
 
 def _assess(job):
