@@ -159,6 +159,59 @@ def atr(rows):
 def fmt(value):
     return f"{value:.8f}".rstrip("0").rstrip(".")
 
+def normalize_key_zones(raw_zones, rows):
+    """Keep only distinct price zones directly supported by the supplied OHLC sample."""
+    if not isinstance(raw_zones, list) or not rows:
+        return []
+    sample = rows[-60:]
+    floor = min(float(row["low"]) for row in sample)
+    ceiling = max(float(row["high"]) for row in sample)
+    volatility = atr(sample)
+    if not math.isfinite(volatility) or volatility <= 0:
+        return []
+    max_width = volatility * 2.5
+    zones = []
+    for item in raw_zones[:12]:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("kind", "")).strip().upper()
+        if kind not in ("SUPPORT", "RESISTANCE", "DEMAND", "SUPPLY"):
+            continue
+        try:
+            lower = float(item.get("lower"))
+            upper = float(item.get("upper"))
+        except (TypeError, ValueError):
+            continue
+        if not all(math.isfinite(value) for value in (lower, upper)):
+            continue
+        width = upper - lower
+        # Zones must sit inside observed OHLC prices and remain narrow enough
+        # to be useful on a chart instead of obscuring its entire price range.
+        if lower <= 0 or width <= 0 or width > max_width:
+            continue
+        if lower < floor or upper > ceiling:
+            continue
+        candidate = {
+            "kind": kind,
+            "lower": round(lower, 8),
+            "upper": round(upper, 8),
+            "label": str(item.get("label", kind.replace("_", " ").title())).strip()[:50],
+            "reason": str(item.get("reason", "Observed OHLC reaction area")).strip()[:180],
+        }
+        duplicate = False
+        for existing in zones:
+            overlap = max(0.0, min(candidate["upper"], existing["upper"]) - max(candidate["lower"], existing["lower"]))
+            smaller_width = min(candidate["upper"] - candidate["lower"], existing["upper"] - existing["lower"])
+            if smaller_width > 0 and overlap / smaller_width >= 0.70:
+                duplicate = True
+                break
+        if not duplicate:
+            zones.append(candidate)
+        if len(zones) >= 4:
+            break
+    return zones
+
+
 def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
     key=os.environ.get("GEMINI_API_KEY","").strip()
     if not key:
@@ -187,7 +240,7 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
       "You are LM Analyzer's high-impact Forex news analyst. Analyse the verified calendar event, real 1-minute OHLC candles and supplied recent geopolitical headlines. "
       "Do not assume textbook currency reaction determines direction. Assess actual price response, momentum, volatility and swing structure. "
       "Return JSON only: signal (BUY, SELL, WAIT), confidence (integer 0-100 evidence-strength score, NOT win probability), "
-      "trend_structure, event_bias, confirmed_factors, conflicting_factors, severe_conflict, severe_conflict_reason, "
+      "trend_structure, event_bias, key_zones, confirmed_factors, conflicting_factors, severe_conflict, severe_conflict_reason, "
       "geopolitical_relevance (DIRECT, MATERIAL, WEAK, NONE, UNKNOWN), geopolitical_direction (SUPPORTS_BUY, SUPPORTS_SELL, NEUTRAL, CONFLICTING), "
       "geopolitical_confidence (integer 0-100), geopolitical_summary, geopolitical_channel, geopolitical_priced_in "
       "(NEW_INFORMATION, ONGOING_OR_ALREADY_REPORTED, UNCERTAIN, NOT_APPLICABLE), "
@@ -219,6 +272,11 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
       "Confidence reflects evidence strength, never win probability. "
       "DISPLAY RULES: event_bias must explain the directional bias plainly; WAIT means there is no reliable directional edge. "
       "trend_structure must describe observed structure, not predict the event result. "
+      "KEY ZONES: analyse the supplied OHLC sample for all plausible swing/reaction areas, then return only the FOUR strongest distinct non-overlapping zones in key_zones. "
+      "Each zone must contain kind (SUPPORT, RESISTANCE, DEMAND, SUPPLY), lower, upper, label and reason. "
+      "Prices must be exact numeric values bounded by supplied candle highs/lows; each zone must be supported by repeated reactions, a clear swing pivot or consolidation. "
+      "Do not infer unseen historical levels, round numbers, future targets or levels from news text. Return an empty key_zones array when no defensible zone exists. "
+      "Do not duplicate the same area under multiple labels. These are observed analysis zones, not editable objects. "
       "invalidation must state an observable price/structure condition and, when candles support it, the exact price boundary and direction. "
       "For a ranging market, identify both range boundaries if they are clear. Do not use the vague word 'Invalid' as the whole condition. "
       "For PRE_NEWS, separate directional bias from a conditional setup; a BUY/SELL bias is not permission to enter before release confirmation. "
@@ -243,8 +301,13 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
       "geopolitical_confidence":{"type":"integer"},
       "geopolitical_summary":{"type":"string"},"geopolitical_channel":{"type":"string"},
       "geopolitical_priced_in":{"type":"string"},
+      "key_zones":{"type":"array","items":{"type":"object","properties":{
+        "kind":{"type":"string","enum":["SUPPORT","RESISTANCE","DEMAND","SUPPLY"]},
+        "lower":{"type":"number"},"upper":{"type":"number"},
+        "label":{"type":"string"},"reason":{"type":"string"}},
+        "required":["kind","lower","upper","label","reason"],"additionalProperties":False}},
       "reasons":{"type":"array","items":{"type":"string"}},"invalidation":{"type":"string"}},
-      "required":["signal","confidence","trend_structure","event_bias","confirmed_factors","conflicting_factors","severe_conflict","severe_conflict_reason",
+      "required":["signal","confidence","trend_structure","event_bias","key_zones","confirmed_factors","conflicting_factors","severe_conflict","severe_conflict_reason",
         "geopolitical_relevance","geopolitical_direction","geopolitical_confidence","geopolitical_summary","geopolitical_channel","geopolitical_priced_in","reasons","invalidation"]}
     request_payload={"contents":[{"role":"user","parts":[{"text":prompt+"\n\nINPUT:\n"+json.dumps(data,separators=(",",":"))}]}],
       "generationConfig":{"responseMimeType":"application/json","responseJsonSchema":schema,"maxOutputTokens":1300,"thinkingConfig":{"thinkingLevel":"low"}}}
@@ -483,9 +546,11 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
             if not geo_is_current else
             "Recent geopolitical headlines were checked but did not establish a sufficiently relevant directional effect."
         )
+    key_zones = normalize_key_zones(result.get("key_zones"), rows)
     assessment={
       "analysis_provider":analysis_provider,
       "signal":signal,"confidence":confidence,
+      "key_zones":key_zones,
       "trend_structure":str(result.get("trend_structure","Insufficient structure evidence."))[:240],
       "event_bias":bias_text,
       "confirmed_factors":confirmed,
@@ -726,6 +791,7 @@ def _setup_response(row, stage, *, message="", validation=None):
         "event_bias": data.get("event_bias", "Directional pre-news bias recorded."),
         "reasons": data.get("reasons", []),
         "invalidation": data.get("invalidation", ""),
+        "key_zones": data.get("key_zones", []),
         "setup_status": row.get("setup_status", "GENERATING"),
         "order_type": row.get("order_type") or "NONE",
         "entry": str(row.get("entry") or ""),
@@ -790,6 +856,7 @@ def _build_pre_news_setup(user_id, event, symbol, rows, event_dt, claim, precomp
         "event_bias": outlook.get("event_bias", ""),
         "reasons": outlook.get("reasons", []),
         "invalidation": outlook.get("invalidation", ""),
+        "key_zones": outlook.get("key_zones", []),
         "current_price": fmt(current_price),
         "warning": warning,
         "geopolitical_intelligence": outlook.get("geopolitical_intelligence", {}),
