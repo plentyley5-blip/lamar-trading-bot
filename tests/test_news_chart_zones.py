@@ -22,7 +22,7 @@ class NewsChartZoneTests(unittest.TestCase):
              "label": "Intraday support", "reason": "Repeated lows"},
             {"kind": "DEMAND", "lower": 99.35, "upper": 99.65,
              "label": "Duplicate demand", "reason": "Same reaction area"},
-            {"kind": "RESISTANCE", "lower": 100.5, "upper": 100.9,
+            {"kind": "RESISTANCE", "lower": 100.2, "upper": 100.6,
              "label": "Intraday resistance", "reason": "Repeated highs"},
             {"kind": "SUPPLY", "lower": 80.0, "upper": 80.2,
              "label": "Unobserved", "reason": "Outside supplied candles"},
