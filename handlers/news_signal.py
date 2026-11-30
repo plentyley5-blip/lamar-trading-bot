@@ -787,6 +787,7 @@ def _ensure_saved_ai_zones(user_id, event, symbol, rows, row):
     checked_stamp = _iso(_now())
     reserved_payload = dict(payload)
     reserved_payload["key_zones_checked_at"] = checked_stamp
+    reserved_payload["key_zones_status"] = "ANALYSING"
     try:
         claimed_rows = _db_request(
             "PATCH",
@@ -816,10 +817,30 @@ def _ensure_saved_ai_zones(user_id, event, symbol, rows, row):
         zones = zones if isinstance(zones, list) else []
     except Exception as exc:
         print("Saved news chart-zone analysis is temporarily unavailable:", str(exc)[:160])
+        failed_payload = dict(_setup_payload_from_row(claimed))
+        failed_payload["key_zones_status"] = "UNAVAILABLE"
+        failed_payload["key_zones_checked_at"] = checked_stamp
+        try:
+            failed_rows = _db_request(
+                "PATCH",
+                _db_query(
+                    "lm_news_trade_setups",
+                    id="eq." + row_id,
+                    updated_at="eq." + str(claimed.get("updated_at", checked_stamp)),
+                    select=SETUP_SELECT,
+                ),
+                {"setup_payload": failed_payload, "updated_at": _iso(_now())},
+                prefer="return=representation",
+            )
+            if isinstance(failed_rows, list) and failed_rows:
+                return failed_rows[0]
+        except Exception as save_exc:
+            print("Saved news chart-zone failure status could not be stored:", str(save_exc)[:160])
         return claimed
 
     completed_payload = dict(_setup_payload_from_row(claimed))
     completed_payload["key_zones"] = zones
+    completed_payload["key_zones_status"] = "AVAILABLE" if zones else "NONE"
     completed_payload["key_zones_checked_at"] = checked_stamp
     claimed_updated_at = str(claimed.get("updated_at", checked_stamp))
     try:
@@ -872,6 +893,7 @@ def _setup_response(row, stage, *, message="", validation=None):
         "reasons": data.get("reasons", []),
         "invalidation": data.get("invalidation", ""),
         "key_zones": data.get("key_zones", []),
+        "key_zones_status": data.get("key_zones_status", "AVAILABLE" if data.get("key_zones") else "NOT_ANALYSED"),
         "setup_status": row.get("setup_status", "GENERATING"),
         "order_type": row.get("order_type") or "NONE",
         "entry": str(row.get("entry") or ""),
@@ -937,6 +959,7 @@ def _build_pre_news_setup(user_id, event, symbol, rows, event_dt, claim, precomp
         "reasons": outlook.get("reasons", []),
         "invalidation": outlook.get("invalidation", ""),
         "key_zones": outlook.get("key_zones", []),
+        "key_zones_status": "AVAILABLE" if outlook.get("key_zones") else "NONE",
         "current_price": fmt(current_price),
         "warning": warning,
         "geopolitical_intelligence": outlook.get("geopolitical_intelligence", {}),

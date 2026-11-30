@@ -101,12 +101,36 @@ class NewsChartZoneTests(unittest.TestCase):
             )
 
         self.assertEqual(result["setup_payload"]["key_zones"], [zone])
+        self.assertEqual(result["setup_payload"]["key_zones_status"], "AVAILABLE")
         self.assertEqual(result["setup_payload"]["signal"], "BUY")
         self.assertEqual(result["setup_status"], "DIRECTIONAL_BIAS_ONLY")
         self.assertEqual(result["signal"], "BUY")
         self.assertIsNone(result["entry"])
         mocked_ai.assert_called_once()
 
+    def test_zone_backfill_failure_is_reported_as_unavailable_not_no_zones(self):
+        original = {
+            "id": "setup-3",
+            "event_key": "event-3",
+            "instrument": "EURUSD",
+            "updated_at": "2026-11-29T12:00:00Z",
+            "setup_status": "DIRECTIONAL_BIAS_ONLY",
+            "signal": "BUY",
+            "setup_payload": {"signal": "BUY", "key_zones": []},
+        }
+        def fake_db_request(method, path, payload=None, prefer=None):
+            return [dict(original, updated_at=payload["updated_at"], setup_payload=payload["setup_payload"])]
+
+        with patch("handlers.news_signal._db_request", side_effect=fake_db_request), patch(
+            "handlers.news_signal.ai_assess", side_effect=RuntimeError("model unavailable")
+        ):
+            result = _ensure_saved_ai_zones(
+                "user-1", {"currency": "USD"}, "EURUSD", self.rows, original
+            )
+
+        self.assertEqual(result["setup_payload"]["key_zones"], [])
+        self.assertEqual(result["setup_payload"]["key_zones_status"], "UNAVAILABLE")
+        self.assertEqual(result["signal"], "BUY")
     def test_saved_empty_zones_are_throttled_for_three_minutes(self):
         original = {
             "id": "setup-2",
