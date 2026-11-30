@@ -530,6 +530,7 @@ class handler(BaseHTTPRequestHandler):
                 parse_completed_response(
                     raw_response,
                     instrument=instrument,
+                    trade_focus=trade_focus,
                     additional_timeframes=additional_images.keys(),
                 )
             )
