@@ -1,0 +1,27 @@
+name: LM AI News Chart tests
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "handlers/news_signal.py"
+      - "tests/test_news_chart_zones.py"
+      - "requirements.txt"
+      - ".github/workflows/test-lm-ai-news-chart.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  chart-zone-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run AI news chart zone tests
+        run: python -m unittest discover -s tests -p "test_news_chart_zones.py" -v
