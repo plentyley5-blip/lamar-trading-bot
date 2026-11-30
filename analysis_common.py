@@ -1867,7 +1867,7 @@ def parse_completed_response(
             ),
 
         "data_analysis":
-            "\\n".join(
+            "\n".join(
                 item for item in [
                     ("Chart patterns: " + "; ".join(chart_patterns)) if chart_patterns else "Chart patterns: no reliable classical pattern confirmed",
                     ("Candle Range Theory (CRT): " + crt_analysis) if crt_analysis else "",
