@@ -207,7 +207,7 @@ def normalize_key_zones(raw_zones, rows):
                 break
         if not duplicate:
             zones.append(candidate)
-        if len(zones) >= 4:
+        if len(zones) >= 12:
             break
     return zones
 
@@ -272,7 +272,7 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
       "Confidence reflects evidence strength, never win probability. "
       "DISPLAY RULES: event_bias must explain the directional bias plainly; WAIT means there is no reliable directional edge. "
       "trend_structure must describe observed structure, not predict the event result. "
-      "KEY ZONES: analyse the supplied OHLC sample for all plausible swing/reaction areas, then return only the FOUR strongest distinct non-overlapping zones in key_zones. "
+      "KEY ZONES: analyse the supplied OHLC sample for all plausible swing/reaction areas, then return every defensible distinct non-overlapping zone up to a maximum of TWELVE in key_zones. "
       "Each zone must contain kind (SUPPORT, RESISTANCE, DEMAND, SUPPLY), lower, upper, label and reason. "
       "Prices must be exact numeric values bounded by supplied candle highs/lows; each zone must be supported by repeated reactions, a clear swing pivot or consolidation. "
       "Do not infer unseen historical levels, round numbers, future targets or levels from news text. Return an empty key_zones array when no defensible zone exists. "
