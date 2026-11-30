@@ -8,6 +8,20 @@ create table if not exists public.lm_service_cache (
     refresh_lock_until timestamptz
 );
 
+-- Permit event/instrument-specific pre-news zone-analysis cache entries.
+-- Existing deployments may have an older allow-list constraint that rejects these keys.
+alter table public.lm_service_cache
+    drop constraint if exists lm_service_cache_cache_key_check;
+
+alter table public.lm_service_cache
+    add constraint lm_service_cache_cache_key_check
+    check (
+        cache_key = any (array['market_quotes'::text, 'trader_stats'::text])
+        or left(cache_key, length('market_quotes_'::text)) = 'market_quotes_'::text
+        or left(cache_key, length('market_candles_'::text)) = 'market_candles_'::text
+        or left(cache_key, length('news_zones_'::text)) = 'news_zones_'::text
+    );
+
 -- Normalize an older cache-table version that may already exist.
 -- Refresh-lock inserts must work even when a cache row has no payload yet.
 alter table public.lm_service_cache
