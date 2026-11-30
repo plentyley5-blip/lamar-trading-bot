@@ -26,7 +26,10 @@ LOCAL = ZoneInfo("Africa/Kampala")
 PRE_MINUTES = 5
 POST_MINUTES = 5
 POST_WINDOW_HOURS = 1
-MAX_JOBS_PER_RUN = 4
+# Supabase Cron invokes this worker every 30 seconds. Process one instrument per
+# invocation so a slow AI/provider call cannot consume the entire 60-second
+# Vercel function window and strand the remaining jobs.
+MAX_JOBS_PER_RUN = 1
 
 
 def _base():
@@ -314,13 +317,31 @@ def _process_one():
         }
     except Exception as exc:
         attempts = int(job.get("attempt_count") or 1)
-        status = "pending" if attempts < 3 else "failed"
-        _patch_job(job["id"], {
-            "status": status, "error": str(exc)[:240],
+        error_text = str(exc)[:240]
+        lowered = error_text.lower()
+        retryable = any(marker in lowered for marker in (
+            "credit allowance", "temporarily unavailable", "http 429",
+            "http 503", "overloaded", "timed out", "timeout",
+            "connection reset", "try again",
+        ))
+        retry_at = now + timedelta(seconds=30)
+        can_retry = retryable and attempts < 8 and retry_at < expires
+        status = "pending" if can_retry else "failed"
+        patch = {
+            "status": status,
+            "error": error_text,
             "updated_at": datetime.now(timezone.utc).isoformat(),
             "locked_at": None,
-        })
-        return {"processed": True, "status": status, "error": str(exc)[:160]}
+        }
+        if can_retry:
+            patch["due_at"] = retry_at.isoformat()
+        _patch_job(job["id"], patch)
+        return {
+            "processed": True,
+            "status": status,
+            "retry_at": retry_at.isoformat() if can_retry else None,
+            "error": error_text[:160],
+        }
 
 
 class handler(BaseHTTPRequestHandler):
