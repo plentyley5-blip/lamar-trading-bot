@@ -42,19 +42,29 @@ class NewsChartZoneTests(unittest.TestCase):
         ], self.rows)
         self.assertEqual(zones, [])
 
-    def test_limits_chart_to_four_strongest_valid_zones(self):
+    def test_keeps_all_distinct_valid_zones_up_to_twelve(self):
         raw = [
             {"kind": kind, "lower": lower, "upper": upper,
-             "label": kind, "reason": "Observed reaction"}
-            for kind, lower, upper in [
-                ("SUPPORT", 99.0, 99.08),
-                ("RESISTANCE", 99.25, 99.33),
-                ("DEMAND", 99.5, 99.58),
-                ("SUPPLY", 99.75, 99.83),
-                ("SUPPORT", 100.0, 100.08),
-            ]
+             "label": kind + str(index), "reason": "Observed reaction"}
+            for index, (kind, lower, upper) in enumerate([
+                ("SUPPORT", 99.27, 99.30),
+                ("RESISTANCE", 99.37, 99.40),
+                ("DEMAND", 99.47, 99.50),
+                ("SUPPLY", 99.57, 99.60),
+                ("SUPPORT", 99.67, 99.70),
+                ("RESISTANCE", 99.77, 99.80),
+                ("DEMAND", 99.87, 99.90),
+                ("SUPPLY", 99.97, 100.00),
+                ("SUPPORT", 100.07, 100.10),
+                ("RESISTANCE", 100.17, 100.20),
+                ("DEMAND", 100.27, 100.30),
+                ("SUPPLY", 100.37, 100.40),
+                ("SUPPORT", 100.47, 100.50),
+            ])
         ]
-        self.assertEqual(len(normalize_key_zones(raw, self.rows)), 4)
+        zones = normalize_key_zones(raw, self.rows)
+        self.assertEqual(len(zones), 12)
+        self.assertEqual(zones[-1]["label"], "SUPPLY11")
 
     def test_terminal_timeframes_include_m30_and_daily(self):
         self.assertEqual(INTERVALS.get("30min"), "30min")
