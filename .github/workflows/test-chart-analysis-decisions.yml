@@ -1,0 +1,25 @@
+name: LM chart analysis decision tests
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "analysis_common.py"
+      - "handlers/analysis_worker.py"
+      - "tests/test_chart_analysis_decisions.py"
+      - ".github/workflows/test-chart-analysis-decisions.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  chart-analysis-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run chart analysis decision tests
+        run: python -m unittest discover -s tests -p "test_chart_analysis_decisions.py" -v

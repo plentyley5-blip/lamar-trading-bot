@@ -38,6 +38,38 @@ You may also receive optional screenshots labelled 1D, 1H, 5M, or 1M. Use every 
 The selected instrument and trade focus are supplied separately.
 
 ==================================================
+CHART IMAGE QUALITY GATE — RUN BEFORE TRADE ANALYSIS
+
+Assess the actual screenshot quality separately for the required 4H and 15M
+charts before identifying patterns or proposing prices.
+
+A usable chart must show enough of the following to support the requested
+analysis: readable candle bodies and wicks, a visible price scale and usable
+price digits, the chart's symbol and timeframe, enough recent candles to see
+structure, and no crop/blur/overlay that hides important price action.
+
+Set chart_quality_status:
+- CLEAR: both required screenshots are legible enough for structural analysis
+  and price levels can be read with appropriate precision.
+- LIMITED: the main structure is readable, but one non-critical detail or an
+  optional screenshot is unclear. State exactly what is limited. Be conservative:
+  do not invent precise prices, do not issue a MARKET instruction, and lower
+  confidence.
+- UNUSABLE: either required screenshot is too blurry, cropped, compressed,
+  obstructed, missing essential candles, or has an unreadable price scale /
+  candle structure such that a responsible setup cannot be produced.
+
+For UNUSABLE, return signal NO TRADE, confidence 0, setup_status INVALID,
+order_type NONE, and empty entry, stop_loss, take_profit_1, take_profit_2,
+and risk_reward. Name the affected timeframe and the exact visible problem
+in chart_quality_issues, warnings, and explanation. Tell the user how to
+retake it: show the full chart, symbol, timeframe, price scale and recent
+candles; avoid blur, cropping and obstructing panels. Never fill missing
+visual information with assumptions.
+
+An unreadable optional chart may be excluded and mentioned as a limitation;
+it must not be treated as evidence. The required 4H and 15M charts must pass.
+
 MANDATORY INSTRUMENT IDENTITY CHECK — RUN FIRST
 ==================================================
 
@@ -160,6 +192,121 @@ Identify:
 - contributing evidence
 - weak evidence
 - conflicting evidence
+
+==================================================
+CLASSICAL CHART-PATTERN RECOGNITION
+==================================================
+
+Inspect visible price structure for classical chart patterns where the
+required pivots and boundaries are genuinely present. Candidate patterns
+include head-and-shoulders and inverse head-and-shoulders, double/triple
+tops and bottoms, ascending/descending/symmetrical triangles, rising/falling
+wedges, flags, pennants, channels, rectangles/ranges, and cup-and-handle
+when enough history is visible.
+
+Do not name a pattern from vague resemblance. Identify its actual swing
+points, neckline or boundary, confirmation level, invalidation level, and
+whether it is confirmed, developing, or failed. A developing pattern is
+context only, not a confirmed breakout or a trade trigger. A breakout is
+not confirmed merely because a wick touches a boundary; require a meaningful
+close or other visible confirmation. Do not invent volume confirmation when
+volume is absent or unreadable.
+
+Also inspect useful candle signals (for example engulfing candles, pin bars,
+inside bars, doji, and morning/evening-star sequences) only when their
+location and surrounding structure make them meaningful. A single candle
+pattern by itself is not enough to justify a trade.
+
+Return concise chart_patterns entries that identify the pattern, its state,
+the evidence/confirmation, and its invalidation. If no reliable pattern is
+visible, return an empty array and say so in data_analysis.
+
+==================================================
+SELECTIVE CRT — CANDLE RANGE THEORY
+==================================================
+
+CRT is optional. Use it only when it adds a clear, testable read at a
+meaningful higher-timeframe range, liquidity level, or market turning area.
+Do not force CRT onto every chart and do not let a weak CRT override stronger
+market structure.
+
+For a valid CRT assessment:
+- Identify a closed higher-timeframe reference/parent candle and its exact
+  high and low range.
+- Bullish candidate: a later candle wicks below the parent low and then
+  closes back inside the parent range.
+- Bearish candidate: a later candle wicks above the parent high and then
+  closes back inside the parent range.
+- The close back inside is the confirmation. A wick alone is only a
+  potential/unconfirmed sweep. A candle that closes outside the range is
+  expansion, not a confirmed CRT reversal.
+- Use the lower timeframe to look for a meaningful structure shift or
+  retest before entry. The opposite side of the parent range may be an
+  objective, not a guaranteed target.
+- State the parent range, swept side, reclaim status, lower-timeframe
+  confirmation, invalidation, and whether CRT was NOT USED, POTENTIAL,
+  CONFIRMED, or INVALID.
+- If candle boundaries or closes cannot be read from the screenshot, say CRT
+  cannot be verified and do not manufacture it.
+
+==================================================
+TRADE HORIZON AND SWING DISCIPLINE
+==================================================
+
+The selected trade focus is a hard instruction for the holding horizon:
+
+SCALP: 15M is primary; 4H is context. Do not turn it into a multi-day swing.
+DAY TRADE: combine 4H structure with 15M confirmation and intraday execution.
+SWING: 4H is the primary structural chart. Use supplied 1D/1H charts as
+additional context when available; 15M is for entry refinement only and must
+not turn the idea into a short scalp. A swing setup should be based on
+meaningful higher-timeframe structure and may need to wait through pullbacks
+or consolidation. Describe a multi-session holding horizon (typically
+multiple days and potentially weeks) only while the higher-timeframe
+invalidation remains intact. Do not promise a fixed holding period or
+guaranteed follow-through. If the visible history is insufficient to justify
+a swing, say so and return NO TRADE rather than relabeling a scalp as a swing.
+
+Set trade_horizon to the selected focus. Explain why the setup fits that
+horizon in the trade idea and duration.
+
+==================================================
+PENDING ENTRIES, MISSED TRADES AND LATE ENTRY
+==================================================
+
+Never tell the user to chase a price move that has already left the original
+entry area.
+
+A pending order may be supplied only when a concrete price level/zone and
+its invalidation are visible and the reward relative to risk remains
+reasonable from that pending level:
+- LIMIT: a buy limit on a justified pullback, or a sell limit on a justified
+  retracement, such as a clear support/demand/resistance/supply, order-block,
+  fair-value-gap, or retest area.
+- STOP: a buy stop above a clearly defined bullish confirmation/breakout
+  level, or a sell stop below a clearly defined bearish confirmation/breakdown
+  level. The level must not already have been crossed and invalidated.
+- WAIT: the setup needs a close, structure shift, retest, or other confirmation
+  and there is no defensible exact pending price yet.
+
+For WAITING, use LIMIT or STOP when the chart supports a precise pending
+order; otherwise use WAIT. For LATE ENTRY, the original entry has already
+passed. Offer a fresh second-chance LIMIT/STOP only if a distinct pullback or
+continuation trigger is supported by current visible structure. Label it as
+a NEW pending entry, clearly state that the original opportunity was missed,
+and never suggest a market entry. If no valid second-chance level exists,
+use WAIT and explicitly say no pending order is justified. Do not invent a
+new entry merely to keep the signal actionable.
+
+READY is allowed only when the latest visible price is still inside the
+valid entry area and confirmation is complete. If current price or the
+pending level cannot be read, do not claim READY and do not fabricate a
+numeric entry. Compare all pending levels with the latest visible price.
+
+For every pending order, state the order type, exact entry/zone, stop,
+targets, trigger condition, and cancellation/invalidation condition. Warn
+that a pending order is not active until triggered and that price must be
+checked again before placement.
 
 ==================================================
 BUY
@@ -331,13 +478,13 @@ SETUP STATUS AND EXECUTION SAFETY
 setup_status MUST be one of: READY, WAITING, LATE ENTRY, INVALID, NO_SETUP.
 order_type MUST be one of: MARKET, LIMIT, STOP, WAIT, NONE.
 
-READY: the original entry is still valid now and required confirmation is visible.
-WAITING: the original entry area has not been reached yet, or its retest/confirmation is still pending.
-LATE ENTRY: price already reached the original entry area and then moved away far enough that entering now would chase price. The directional idea may remain valid, but the original entry opportunity has passed. Never invent a new entry to justify chasing.
+READY: the latest visible price is inside the valid entry area and confirmation is complete; use MARKET only when that is genuinely true.
+WAITING: the setup is valid but its pullback/retest/breakout confirmation has not occurred; use LIMIT or STOP only when a defensible pending level exists, otherwise WAIT.
+LATE ENTRY: price has already moved away from the original entry. Never use MARKET. A fresh LIMIT/STOP is allowed only when a separate, structurally justified second-chance entry exists. Otherwise use WAIT and state that no order should be placed.
 INVALID: the setup has been structurally invalidated.
 NO_SETUP: no coherent setup can be justified from the supplied charts.
 
-For WAITING and LATE ENTRY, order_type MUST be WAIT. For INVALID and NO_SETUP, order_type MUST be NONE and signal MUST be NO TRADE. If the setup is LATE ENTRY, include a warning that the original entry opportunity has passed and the trader must not chase price. A mere touch of the zone is not automatically LATE ENTRY when a valid retest or confirmation is still pending; that is WAITING.
+For WAITING, a LIMIT/STOP order must include a defensible entry, stop and at least TP1; a mere touch of a zone is not automatically LATE ENTRY when a valid retest/confirmation is still pending. For LATE ENTRY, if no valid second-chance pending level exists, use WAIT and clearly warn that the original entry has passed. For INVALID and NO_SETUP, order_type MUST be NONE and signal MUST be NO TRADE. Do not place or suggest an order from unreadable prices or poor-quality charts.
 
 Return ONLY valid JSON matching the supplied schema.
 
@@ -397,6 +544,26 @@ OUTPUT_SCHEMA = {
         },
         "detected_1m_instrument": {
             "type": "string",
+        },
+
+        "chart_quality_status": {
+            "type": "string",
+            "enum": ["CLEAR", "LIMITED", "UNUSABLE"],
+        },
+        "chart_quality_issues": {
+            "type": "array",
+            "items": {"type": "string"},
+        },
+        "chart_patterns": {
+            "type": "array",
+            "items": {"type": "string"},
+        },
+        "crt_analysis": {
+            "type": "string",
+        },
+        "trade_horizon": {
+            "type": "string",
+            "enum": ["SCALP", "DAY TRADE", "SWING"],
         },
 
         "trend": {
@@ -499,6 +666,11 @@ OUTPUT_SCHEMA = {
         "detected_1h_instrument",
         "detected_5m_instrument",
         "detected_1m_instrument",
+        "chart_quality_status",
+        "chart_quality_issues",
+        "chart_patterns",
+        "crt_analysis",
+        "trade_horizon",
         "trend",
         "trade_idea",
         "higher_timeframe_context",
@@ -950,8 +1122,10 @@ def create_background_response(
         "analyse the trade. If any supplied chart ticker is unclear, set "
         "chart_instrument_status=UNREADABLE and do not analyse the trade.\n"
         "Return only the ticker code in each detected_*_instrument field; "
-        "use NONE only when that optional timeframe image was not supplied.\n\n"
-        "Analyze the supplied trading charts only after all symbols match.\n\n"
+        "use NONE only when that optional timeframe image was not supplied.\n"
+        "First rate image quality as CLEAR, LIMITED, or UNUSABLE and explain any issue. "
+        "Never generate prices or a trade from unreadable candles/price digits.\n\n"
+        "Analyze the supplied trading charts only after all symbols match and the required images pass quality review.\n\n"
         f"Selected instrument: {instrument}\n"
         f"Trade focus: {trade_focus}\n\n"
         "IMAGE 1 = required 4H chart.\n"
@@ -960,7 +1134,9 @@ def create_background_response(
         "For SCALP, make the 15M chart the primary execution "
         "timeframe and use the 4H chart as context.\n"
         "For DAY TRADE, combine 4H context with 15M confirmation.\n"
-        "For SWING, make the 4H chart the primary structural timeframe.\n\n"
+        "For SWING, make the 4H chart the primary structural timeframe and provide a multi-session holding horizon, not a scalp.\n"
+        "Identify confirmed/developing classical chart patterns and use Candle Range Theory only when a clear higher-timeframe range sweep and close-back-inside are visible.\n"
+        "For WAITING or LATE ENTRY, provide a justified pending LIMIT/STOP when possible; never chase a missed market entry.\n\n"
         "Do not automatically return NO TRADE.\n"
         "Return the strongest justified decision: BUY, SELL, or NO TRADE."
     )
@@ -998,11 +1174,11 @@ def create_background_response(
 
             "thinkingConfig": {
                 "thinkingLevel":
-                    "low",
+                    "medium",
             },
 
             "maxOutputTokens":
-                2400,
+                3200,
         },
     }
 
@@ -1459,21 +1635,22 @@ def parse_completed_response(
               "No analysis was generated."
         )
 
-    signal = (
-        _clean_string(
-            result.get(
-                "signal"
-            )
-        )
-        .upper()
-    )
+    trade_focus = _clean_string(trade_focus or "DAY TRADE").upper()
+    if trade_focus not in ALLOWED_FOCUSES:
+        trade_focus = "DAY TRADE"
 
-    if signal not in {
-        "BUY",
-        "SELL",
-        "NO TRADE",
-    }:
+    chart_quality_status = _clean_string(result.get("chart_quality_status")).upper()
+    if chart_quality_status not in {"CLEAR", "LIMITED", "UNUSABLE"}:
+        chart_quality_status = "UNUSABLE"
+    chart_quality_issues = _clean_string_list(result.get("chart_quality_issues"))
+    chart_patterns = _clean_string_list(result.get("chart_patterns"))
+    crt_analysis = _clean_string(result.get("crt_analysis"))
+    trade_horizon = _clean_string(result.get("trade_horizon")).upper()
+    if trade_horizon not in ALLOWED_FOCUSES or trade_horizon != trade_focus:
+        trade_horizon = trade_focus
 
+    signal = _clean_string(result.get("signal")).upper()
+    if signal not in {"BUY", "SELL", "NO TRADE"}:
         signal = "NO TRADE"
 
     setup_status = _clean_string(result.get("setup_status")).upper()
@@ -1486,31 +1663,107 @@ def parse_completed_response(
     if order_type not in allowed_order_types:
         order_type = "NONE"
 
-    if setup_status in {"WAITING", "LATE ENTRY"}:
-        order_type = "WAIT"
-    elif setup_status in {"INVALID", "NO_SETUP"}:
+    warnings = _clean_string_list(result.get("warnings"))
+    if chart_quality_status == "UNUSABLE":
+        details = "; ".join(chart_quality_issues) or "The required screenshot(s) are not clear enough to read candles and price levels reliably."
+        warning = (
+            "SCREENSHOT QUALITY FAILED — NO TRADE: " + details
+            + " Retake and upload the full chart with the symbol, timeframe, price scale and recent candles visible; avoid blur, cropping and obstructing panels."
+        )
+        if warning not in warnings:
+            warnings.append(warning)
+        signal = "NO TRADE"
+        setup_status = "INVALID"
+        order_type = "NONE"
+        result["explanation"] = (
+            "No trade was generated because the required chart screenshot quality is insufficient. "
+            + details
+            + " Please retake the affected screenshot with the full chart, symbol, timeframe, price scale and recent candles clearly visible."
+        )
+        result["data_analysis"] = "Screenshot quality check failed. No price levels were inferred."
+    elif chart_quality_status == "LIMITED":
+        warning = (
+            "SCREENSHOT QUALITY LIMITED: " 
+            + ("; ".join(chart_quality_issues) if chart_quality_issues else "Some chart details are not fully readable.")
+            + " Treat this analysis as provisional. Do not place a market order; verify all levels on a clear live chart."
+        )
+        if warning not in warnings:
+            warnings.append(warning)
+        if signal in {"BUY", "SELL"} and setup_status == "READY":
+            setup_status = "WAITING"
+            order_type = "WAIT"
+
+    if setup_status in {"INVALID", "NO_SETUP"}:
         order_type = "NONE"
         signal = "NO TRADE"
-    elif order_type not in {"MARKET", "LIMIT", "STOP"}:
-        setup_status = "WAITING"
-        order_type = "WAIT"
-
-    warnings = _clean_string_list(result.get("warnings"))
-    if setup_status == "LATE ENTRY":
-        late_warning = "LATE ENTRY: the original entry opportunity has already passed. Do not chase price; wait for a fresh setup."
+    elif setup_status == "READY":
+        if order_type != "MARKET":
+            if order_type in {"LIMIT", "STOP"}:
+                setup_status = "WAITING"
+            else:
+                setup_status = "WAITING"
+                order_type = "WAIT"
+    elif setup_status == "WAITING":
+        if order_type not in {"LIMIT", "STOP"}:
+            order_type = "WAIT"
+    elif setup_status == "LATE ENTRY":
+        if order_type == "MARKET":
+            order_type = "WAIT"
+        if order_type not in {"LIMIT", "STOP"}:
+            signal = "NO TRADE"
+            setup_status = "NO_SETUP"
+            order_type = "NONE"
+            late_warning = (
+                "LATE ENTRY — NO SECOND-CHANCE ORDER: the original entry opportunity has passed "
+                "and no structurally justified pending entry is available. Do not chase price; wait for a new setup."
+            )
+        else:
+            late_warning = (
+                "LATE ENTRY — PENDING ONLY: the original entry opportunity has passed. "
+                "This is a separate second-chance pending order, not a market entry. "
+                "Do not place it unless its level, stop and target still match the live chart."
+            )
         if late_warning not in warnings:
             warnings.append(late_warning)
-        late_explanation = "The original entry opportunity has passed. Do not chase the current price; wait for a fresh pullback and new confirmation."
-        old_explanation = _clean_string(result.get("explanation"))
-        if late_explanation not in old_explanation:
-            result["explanation"] = (old_explanation + " " + late_explanation).strip()
 
-    confidence = _safe_int(
-        result.get(
-            "confidence",
-            0,
-        )
+    pending_fields_ready = bool(
+        _clean_string(result.get("entry"))
+        and _clean_string(result.get("stop_loss"))
+        and _clean_string(result.get("take_profit_1"))
     )
+    if order_type in {"LIMIT", "STOP"} and not pending_fields_ready:
+        order_type = "WAIT"
+        if setup_status == "LATE ENTRY":
+            signal = "NO TRADE"
+            setup_status = "NO_SETUP"
+            order_type = "NONE"
+        missing_level_warning = (
+            "PENDING ORDER WITHHELD: a defensible entry, stop-loss and TP1 were not all supplied. "
+            "Do not place an order from incomplete levels."
+        )
+        if missing_level_warning not in warnings:
+            warnings.append(missing_level_warning)
+
+    if order_type in {"LIMIT", "STOP"}:
+        pending_warning = (
+            "PENDING ORDER: this order is not active until triggered. Recheck the live price, "
+            "entry, stop and targets before placement; cancel it if the stated invalidation condition occurs."
+        )
+        if pending_warning not in warnings:
+            warnings.append(pending_warning)
+
+    # A directional label is not an executable setup when the model itself
+    # says NO TRADE. Keep the status and order fields consistent for every UI.
+    if signal == "NO TRADE":
+        if setup_status not in {"INVALID", "NO_SETUP"}:
+            setup_status = "NO_SETUP"
+        order_type = "NONE"
+
+    confidence = _safe_int(result.get("confidence", 0))
+    if chart_quality_status == "UNUSABLE":
+        confidence = 0
+    elif chart_quality_status == "LIMITED":
+        confidence = min(confidence, 60)
 
     result = {
 
@@ -1537,6 +1790,18 @@ def parse_completed_response(
                 instrument
             ).upper(),
 
+        "chart_quality_status":
+            chart_quality_status,
+
+        "chart_patterns":
+            chart_patterns,
+
+        "crt_analysis":
+            crt_analysis,
+
+        "trade_horizon":
+            trade_horizon,
+
         "trend":
             _clean_string(
                 result.get(
@@ -1545,11 +1810,12 @@ def parse_completed_response(
             ),
 
         "trade_idea":
-            _clean_string(
-                result.get(
-                    "trade_idea"
-                )
-            ),
+            (
+                (trade_horizon + " TRADE — ")
+                if trade_horizon == "SWING"
+                and not _clean_string(result.get("trade_idea")).upper().startswith("SWING")
+                else ""
+            ) + _clean_string(result.get("trade_idea")),
 
         "higher_timeframe_context":
             _clean_string(
@@ -1601,17 +1867,21 @@ def parse_completed_response(
             ),
 
         "duration":
-            _clean_string(
-                result.get(
-                    "duration"
-                )
+            (
+                "Multi-session swing horizon: typically multiple days and potentially weeks; hold only while the 4H structural thesis and invalidation remain intact."
+                if trade_horizon == "SWING"
+                else _clean_string(result.get("duration"))
             ),
 
         "data_analysis":
-            _clean_string(
-                result.get(
-                    "data_analysis"
-                )
+            "\n".join(
+                item for item in [
+                    ("Chart patterns: " + "; ".join(chart_patterns)) if chart_patterns else "Chart patterns: no reliable classical pattern confirmed",
+                    ("Candle Range Theory (CRT): " + crt_analysis) if crt_analysis else "",
+                    "Trade horizon: " + trade_horizon,
+                    ("Screenshot quality: " + chart_quality_status + (("; " + "; ".join(chart_quality_issues)) if chart_quality_issues else "")),
+                    _clean_string(result.get("data_analysis")),
+                ] if item
             ),
 
         "explanation":
@@ -1622,11 +1892,11 @@ def parse_completed_response(
             ),
 
         "contributing_methods":
-            _clean_string_list(
-                result.get(
-                    "contributing_methods"
-                )
-            ),
+            list(dict.fromkeys(
+                _clean_string_list(result.get("contributing_methods"))
+                + chart_patterns
+                + (["Candle Range Theory (CRT)"] if crt_analysis and "not used" not in crt_analysis.lower() else [])
+            )),
 
         "weak_methods":
             _clean_string_list(
