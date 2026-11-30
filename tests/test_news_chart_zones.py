@@ -47,19 +47,19 @@ class NewsChartZoneTests(unittest.TestCase):
             {"kind": kind, "lower": lower, "upper": upper,
              "label": kind + str(index), "reason": "Observed reaction"}
             for index, (kind, lower, upper) in enumerate([
-                ("SUPPORT", 99.0, 99.04),
-                ("RESISTANCE", 99.08, 99.12),
-                ("DEMAND", 99.16, 99.20),
-                ("SUPPLY", 99.24, 99.28),
-                ("SUPPORT", 99.32, 99.36),
-                ("RESISTANCE", 99.40, 99.44),
-                ("DEMAND", 99.48, 99.52),
-                ("SUPPLY", 99.56, 99.60),
-                ("SUPPORT", 99.64, 99.68),
-                ("RESISTANCE", 99.72, 99.76),
-                ("DEMAND", 99.80, 99.84),
-                ("SUPPLY", 99.88, 99.92),
-                ("SUPPORT", 99.96, 100.00),
+                ("SUPPORT", 99.27, 99.30),
+                ("RESISTANCE", 99.37, 99.40),
+                ("DEMAND", 99.47, 99.50),
+                ("SUPPLY", 99.57, 99.60),
+                ("SUPPORT", 99.67, 99.70),
+                ("RESISTANCE", 99.77, 99.80),
+                ("DEMAND", 99.87, 99.90),
+                ("SUPPLY", 99.97, 100.00),
+                ("SUPPORT", 100.07, 100.10),
+                ("RESISTANCE", 100.17, 100.20),
+                ("DEMAND", 100.27, 100.30),
+                ("SUPPLY", 100.37, 100.40),
+                ("SUPPORT", 100.47, 100.50),
             ])
         ]
         zones = normalize_key_zones(raw, self.rows)
