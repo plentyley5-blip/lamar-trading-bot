@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - "handlers/news_signal.py"
+      - "handlers/market_candles.py"
       - "tests/test_news_chart_zones.py"
       - "requirements.txt"
       - ".github/workflows/test-lm-ai-news-chart.yml"

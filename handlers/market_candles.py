@@ -22,7 +22,7 @@ SYMBOLS = {
  "GER40":os.environ.get("TWELVE_DATA_GER40_SYMBOL","").strip(),
  "UK100":os.environ.get("TWELVE_DATA_UK100_SYMBOL","").strip(),
 }
-INTERVALS={"1min":"1min","5min":"5min","15min":"15min","1h":"1h","4h":"4h","1day":"1day"}
+INTERVALS={"1min":"1min","5min":"5min","15min":"15min","30min":"30min","1h":"1h","4h":"4h","1day":"1day"}
 
 def _candles(symbol, interval, api_key):
     provider_symbol=SYMBOLS.get(symbol)

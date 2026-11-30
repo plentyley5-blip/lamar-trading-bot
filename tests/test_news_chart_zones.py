@@ -1,6 +1,7 @@
 import unittest
 
 from handlers.news_signal import normalize_key_zones
+from handlers.market_candles import INTERVALS
 
 
 class NewsChartZoneTests(unittest.TestCase):
@@ -54,6 +55,10 @@ class NewsChartZoneTests(unittest.TestCase):
             ]
         ]
         self.assertEqual(len(normalize_key_zones(raw, self.rows)), 4)
+
+    def test_terminal_timeframes_include_m30_and_daily(self):
+        self.assertEqual(INTERVALS.get("30min"), "30min")
+        self.assertEqual(INTERVALS.get("1day"), "1day")
 
 
 if __name__ == "__main__":
