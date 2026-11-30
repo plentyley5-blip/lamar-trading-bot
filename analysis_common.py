@@ -1752,6 +1752,13 @@ def parse_completed_response(
         if pending_warning not in warnings:
             warnings.append(pending_warning)
 
+    # A directional label is not an executable setup when the model itself
+    # says NO TRADE. Keep the status and order fields consistent for every UI.
+    if signal == "NO TRADE":
+        if setup_status not in {"INVALID", "NO_SETUP"}:
+            setup_status = "NO_SETUP"
+        order_type = "NONE"
+
     confidence = _safe_int(result.get("confidence", 0))
     if chart_quality_status == "UNUSABLE":
         confidence = 0
