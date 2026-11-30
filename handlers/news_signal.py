@@ -20,6 +20,10 @@ from api.user_security import (
 )
 from handlers.subscription_access import has_active_subscription
 from handlers.geopolitical_context import get_geopolitical_context
+from service_cache import (
+    SharedCacheError, read_shared_cache, claim_shared_cache_refresh,
+    write_shared_cache, release_shared_cache_refresh,
+)
 
 TZ = ZoneInfo("Africa/Kampala")
 MODEL = "gemini-3.5-flash-lite"
@@ -52,6 +56,7 @@ CONFLUENCE_WEIGHTS = {
 MIN_SIGNAL_CONFIDENCE = 55
 MIN_CONFLUENCE_SCORE = 4
 MIN_CONFIRMED_FACTORS = 2
+ZONE_ANALYSIS_CACHE_SECONDS = 120
 
 def qualify_signal(assessment):
     confirmed = sorted({
@@ -282,6 +287,13 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
       "For PRE_NEWS, separate directional bias from a conditional setup; a BUY/SELL bias is not permission to enter before release confirmation. "
       "LIVE_REACTION must be conservative. POST_NEWS judges observed reaction rather than forecast."
     )
+    if stage == "ZONE_ONLY":
+      prompt += (
+        "ZONE-ONLY REVIEW: This request is ONLY to identify defensible price zones for the live chart before the news signal window. "
+        "Set signal to WAIT. Do not recommend a trade, choose a direction, or create Entry, Stop Loss, or Take Profit levels. "
+        "Return every distinct support, resistance, demand, and supply zone genuinely supported by the supplied OHLC candles. "
+        "If there is no defensible zone, return an empty key_zones array. The only output used by the application from this pass is key_zones."
+      )
     data={"event":{k:event.get(k,"") for k in ("currency","title","date","time","actual","forecast","previous","impact")},
           "geopolitical_context":geo_input,
           "instrument":symbol,"stage":stage,"latest_price":rows[-1]["close"],"atr_14_1m":atr(rows),
@@ -812,7 +824,7 @@ def _ensure_saved_ai_zones(user_id, event, symbol, rows, row):
     # This second AI pass exists only to backfill chart zones on a legacy setup.
     # Its signal, confidence, reasons and trade levels are deliberately discarded.
     try:
-        assessment = ai_assess(event, symbol, "PRE_NEWS", rows, {})
+        assessment = ai_assess(event, symbol, "ZONE_ONLY", rows, {})
         zones = assessment.get("key_zones") if isinstance(assessment, dict) else []
         zones = zones if isinstance(zones, list) else []
     except Exception as exc:
@@ -860,6 +872,83 @@ def _ensure_saved_ai_zones(user_id, event, symbol, rows, row):
     except Exception as exc:
         print("Saved news chart zones could not be stored:", str(exc)[:160])
     return claimed
+
+
+def _pre_news_zone_snapshot(event, symbol, rows):
+    """Analyse chart zones before T-5 without creating a news trade signal.
+
+    Results are shared by event/instrument and cached for two minutes so the
+    15-second Android refresh loop does not trigger a new AI request each time.
+    """
+    canonical = "|".join((
+        str(event.get("currency", "")).strip().upper(),
+        str(event.get("title", "")).strip().casefold(),
+        str(event.get("date", "")).strip(),
+        str(event.get("time", "")).strip(),
+        str(symbol).strip().upper(),
+    ))
+    cache_key = "news_zones_" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:40]
+
+    cached = None
+    try:
+        cached = read_shared_cache(cache_key)
+    except SharedCacheError:
+        # claim_shared_cache_refresh creates the cache row atomically when absent.
+        cached = None
+
+    def cached_result(row):
+        payload = row.get("payload") if isinstance(row, dict) else None
+        if not isinstance(payload, dict) or not payload:
+            return None
+        zones = payload.get("key_zones") if isinstance(payload.get("key_zones"), list) else []
+        status = str(payload.get("key_zones_status", "AVAILABLE" if zones else "NOT_ANALYSED")).upper()
+        return {
+            "key_zones": zones[:12],
+            "key_zones_status": status,
+            "key_zones_checked_at": str(payload.get("key_zones_checked_at", row.get("updated_at", ""))),
+        }
+
+    if isinstance(cached, dict):
+        result = cached_result(cached)
+        if result is not None and _age_seconds(cached.get("updated_at")) < ZONE_ANALYSIS_CACHE_SECONDS:
+            return result
+
+    try:
+        claimed = claim_shared_cache_refresh(cache_key, lock_seconds=60)
+    except SharedCacheError as exc:
+        print("Pre-news chart-zone cache is unavailable:", str(exc)[:160])
+        return {"key_zones": [], "key_zones_status": "UNAVAILABLE"}
+
+    if not claimed:
+        try:
+            latest = read_shared_cache(cache_key)
+            result = cached_result(latest)
+            if result is not None and result.get("key_zones"):
+                return result
+        except SharedCacheError:
+            pass
+        return {"key_zones": [], "key_zones_status": "ANALYSING"}
+
+    checked_at = _iso(_now())
+    try:
+        assessment = ai_assess(event, symbol, "ZONE_ONLY", rows, {})
+        zones = assessment.get("key_zones") if isinstance(assessment, dict) else []
+        zones = zones if isinstance(zones, list) else []
+        result = {
+            "key_zones": zones[:12],
+            "key_zones_status": "AVAILABLE" if zones else "NONE",
+            "key_zones_checked_at": checked_at,
+        }
+        write_shared_cache(cache_key, result)
+        return result
+    except Exception as exc:
+        print("Pre-news chart-zone analysis is temporarily unavailable:", str(exc)[:180])
+        result = {"key_zones": [], "key_zones_status": "UNAVAILABLE", "key_zones_checked_at": checked_at}
+        try:
+            write_shared_cache(cache_key, result)
+        except SharedCacheError:
+            release_shared_cache_refresh(cache_key)
+        return result
 
 
 def _setup_response(row, stage, *, message="", validation=None):
@@ -1129,14 +1218,19 @@ def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_ass
     if now < signal_time:
         if stored and stored.get("setup_status") not in ("GENERATING",):
             return _setup_response(stored, "PRE_NEWS", message="The pre-news signal has already been generated and stored.")
+        zone_snapshot = _pre_news_zone_snapshot(event, symbol, rows)
         return {
             "instrument": symbol, "event_title": event["title"], "event_currency": event["currency"],
             "stage": "PRE_NEWS_SCHEDULED", "signal": "UPCOMING", "confidence": 0,
             "headline": "PRE-NEWS SIGNAL IN {}".format(max(0, int((signal_time-now).total_seconds()))),
             "setup_status": "WAITING_FOR_T_MINUS_5", "order_type": "NONE",
             "seconds_until_signal": max(0, int((signal_time-now).total_seconds())),
-            "event_at": _iso(event_dt), "warning": "The AI will prepare the directional pending-order setup five minutes before the scheduled release.",
+            "event_at": _iso(event_dt),
+            "warning": "Live AI chart-zone review is available before T-5. The directional news signal and any trade levels remain scheduled for T-5.",
             "current_price": fmt(rows[-1]["close"]), "market_data_age_seconds": market_age,
+            "key_zones": zone_snapshot.get("key_zones", []),
+            "key_zones_status": zone_snapshot.get("key_zones_status", "NOT_ANALYSED"),
+            "key_zones_checked_at": zone_snapshot.get("key_zones_checked_at", ""),
         }
 
     if signal_time <= now < event_dt:
