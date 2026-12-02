@@ -358,9 +358,11 @@ def validate_chart_analysis(result, market_context, trade_focus):
         max_pending_distance = 1.5 * atr_15m
         max_stop_distance = 3.0 * atr_15m
         min_stop_distance = 0.20 * atr_15m
-        if trend_15m != signal + "ISH":
+        expected_trend = "BULLISH" if signal == "BUY" else "BEARISH"
+        opposite_trend = "BEARISH" if signal == "BUY" else "BULLISH"
+        if trend_15m != expected_trend:
             return _reject(result, "Independent 15M candle structure does not confirm the proposed direction.", "TREND_CONFLICT")
-        if trend_4h == ("BEARISH" if signal == "BUY" else "BULLISH"):
+        if trend_4h == opposite_trend:
             return _reject(result, "The 4H structure materially opposes the proposed direction.", "HIGHER_TIMEFRAME_CONFLICT")
     else:
         execution_atr = atr_4h
@@ -368,7 +370,8 @@ def validate_chart_analysis(result, market_context, trade_focus):
         max_pending_distance = 1.5 * atr_4h
         max_stop_distance = 3.0 * atr_4h
         min_stop_distance = 0.20 * atr_4h
-        if trend_4h != signal + "ISH":
+        expected_trend = "BULLISH" if signal == "BUY" else "BEARISH"
+        if trend_4h != expected_trend:
             return _reject(result, "Independent 4H structure does not confirm the proposed swing direction.", "TREND_CONFLICT")
 
     entry = _price(result.get("entry_price"))
