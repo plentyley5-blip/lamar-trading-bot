@@ -791,31 +791,40 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
     assessment["reasons"]=(assessment["reasons"][:3]+[note[:220]])
     return assessment
 
-def trade_levels(rows,signal):
-    volatility=atr(rows)
-    if volatility<=0:
+def trade_levels(rows, signal):
+    # Stops/targets are derived from completed M5 structure, not ten noisy M1 bars.
+    bars = aggregate_candles(rows, 5)
+    volatility = atr(bars)
+    if len(bars) < 24 or volatility <= 0 or signal not in ("BUY", "SELL"):
         return None
-    prior=rows[-6:-1]
-    swing=rows[-11:-1]
-    price=rows[-1]["close"]
-    if signal=="BUY":
-        entry=max(x["high"] for x in prior)+volatility*.10
-        stop=min(x["low"] for x in swing)-volatility*.20
-        risk=entry-stop
-        reached=price>=entry
-        tp1,tp2=entry+risk*1.5,entry+risk*2.5
-        late = price>=tp1 or price-entry>volatility*.75
+    prior = bars[-6:-1]
+    swing = bars[-11:-1]
+    price = rows[-1]["close"]
+    if signal == "BUY":
+        entry = max(x["high"] for x in prior) + volatility * 0.08
+        stop = min(x["low"] for x in swing) - volatility * 0.20
+        risk = entry - stop
+        reached = price >= entry
+        tp1, tp2 = entry + risk * 1.5, entry + risk * 2.2
+        late = reached or (entry - price) > volatility * 1.25
     else:
-        entry=min(x["low"] for x in prior)-volatility*.10
-        stop=max(x["high"] for x in swing)+volatility*.20
-        risk=stop-entry
-        reached=price<=entry
-        tp1,tp2=entry-risk*1.5,entry-risk*2.5
-        late = price<=tp1 or entry-price>volatility*.75
-    if risk<=0 or risk>volatility*8:
+        entry = min(x["low"] for x in prior) - volatility * 0.08
+        stop = max(x["high"] for x in swing) + volatility * 0.20
+        risk = stop - entry
+        reached = price <= entry
+        tp1, tp2 = entry - risk * 1.5, entry - risk * 2.2
+        late = reached or (price - entry) > volatility * 1.25
+    # Reject stops that are structurally meaningless or so wide that the
+    # pending entry is no longer a sensible rapid-news setup.
+    if risk < volatility * 0.65 or risk > volatility * 3.5:
         return None
-    return {"entry":fmt(entry),"stop_loss":fmt(stop),"take_profit_1":fmt(tp1),"take_profit_2":fmt(tp2),
-            "entry_reached":reached,"late_entry":late,"current_price":fmt(price)}
+    return {
+        "entry": fmt(entry), "stop_loss": fmt(stop),
+        "take_profit_1": fmt(tp1), "take_profit_2": fmt(tp2),
+        "entry_reached": reached, "late_entry": late,
+        "current_price": fmt(price), "risk_distance": fmt(risk),
+        "reference_timeframe": "M5",
+    }
 
 
 SETUP_SELECT = (
@@ -1159,9 +1168,9 @@ def _setup_response(row, stage, *, message="", validation=None):
         state = str(row.get("setup_status", ""))
         validation_state = str(row.get("confirmation_status", ""))
         if state == "CONFIRMED":
-            headline = "POST-NEWS CONFIRMED · ORIGINAL " + signal
+            headline = "POST-NEWS SETUP CONFIRMED · " + signal
         elif state == "INVALIDATED":
-            headline = "PRE-NEWS " + signal + " SETUP INVALIDATED"
+            headline = "POST-NEWS PLAN INVALIDATED · " + signal
         elif state == "EXPIRED":
             headline = "PRE-NEWS SETUP EXPIRED"
         elif validation_state == "NOT_CONFIRMED":
@@ -1221,25 +1230,13 @@ def _entry_already_crossed(order_type, entry, tp1, current_price):
 def _build_pre_news_setup(user_id, event, symbol, rows, event_dt, claim, precomputed_outlook=None, shared_geo=None):
     geo = shared_geo if isinstance(shared_geo, dict) else get_geopolitical_context(event["currency"])
     outlook = precomputed_outlook if isinstance(precomputed_outlook, dict) else ai_assess(event, symbol, "PRE_NEWS", rows, geo)
-    signal = outlook["signal"]
-    levels = trade_levels(rows, signal) if signal in ("BUY", "SELL") and outlook["setup_qualified"] else None
+    signal = str(outlook.get("signal", "WAIT")).upper()
     current_price = rows[-1]["close"]
-    order_type = "NONE"
-    status = "DIRECTIONAL_BIAS_ONLY"
     warning = (
-        "The AI selected a directional pre-news bias. Entry and protective levels did not pass all "
-        "server-side qualification checks, so no broker order will be staged."
+        "PRE-NEWS OUTLOOK ONLY — this is not an entry or pending order. "
+        "Wait for the actual release, the first five-minute reaction and a fresh M1/M5/M15 confirmation. "
+        "No Entry, Stop Loss or Take Profit is issued before that check."
     )
-    if levels:
-        order_type = _order_type(signal, levels["entry"], current_price)
-        if order_type in ("BUY_STOP", "BUY_LIMIT", "SELL_STOP", "SELL_LIMIT"):
-            status = "STAGED"
-            warning = (
-                "Pre-news pending-order plan is ready for manual placement in MT5. "
-                "LM Analyzer does not submit, modify, or cancel broker orders."
-            )
-        else:
-            levels = None
     payload = {
         "signal": signal,
         "confidence": int(outlook.get("confidence", 0)),
@@ -1252,157 +1249,218 @@ def _build_pre_news_setup(user_id, event, symbol, rows, event_dt, claim, precomp
         "current_price": fmt(current_price),
         "warning": warning,
         "geopolitical_intelligence": outlook.get("geopolitical_intelligence", {}),
-        "headline": ("PRE-NEWS " + signal + " PENDING ORDER") if levels else ("PRE-NEWS " + signal + " BIAS"),
+        "headline": "PRE-NEWS " + signal + " OUTLOOK ONLY",
+        "execution_notice": "NOT A TRADE",
     }
     values = {
-        "signal": signal,
+        "signal": signal if signal in ("BUY", "SELL") else "WAIT",
         "confidence": int(outlook.get("confidence", 0)),
-        "setup_status": status,
-        "order_type": order_type,
-        "entry": levels.get("entry") if levels else None,
-        "stop_loss": levels.get("stop_loss") if levels else None,
-        "take_profit_1": levels.get("take_profit_1") if levels else None,
-        "take_profit_2": levels.get("take_profit_2") if levels else None,
+        "setup_status": "DIRECTIONAL_BIAS_ONLY",
+        "order_type": "NONE",
+        "entry": None,
+        "stop_loss": None,
+        "take_profit_1": None,
+        "take_profit_2": None,
         "setup_payload": payload,
         "pre_news_generated_at": _iso(_now()),
         "expires_at": _iso(event_dt + timedelta(minutes=20)),
-        "execution_status": "MANUAL_ONLY" if levels else "NOT_QUEUED",
+        "execution_status": "NOT_QUEUED",
     }
     saved = _complete_setup(claim, values)
     return _setup_response(saved, "PRE_NEWS", message=warning)
 
+def _patch_setup(row, values):
+    payload = dict(values)
+    payload["updated_at"] = _iso(_now())
+    updated = _db_request(
+        "PATCH",
+        _db_query("lm_news_trade_setups", id="eq." + str(row["id"]), select=SETUP_SELECT),
+        payload,
+        prefer="return=representation",
+    )
+    return updated[0] if isinstance(updated, list) and updated else dict(row, **payload)
+
 
 def _validate_post_news(user_id, event, symbol, rows, event_dt, row, precomputed_assessment=None, shared_geo=None):
     current_status = str(row.get("setup_status", ""))
-    if current_status in ("CONFIRMED", "INVALIDATED", "EXPIRED", "DIRECTIONAL_BIAS_ONLY"):
-        return _setup_response(row, "POST_NEWS", message="This pre-news setup is final; post-news does not create a replacement trade.")
-    confirmation_deadline = event_dt + timedelta(minutes=20)
     now = _now()
-    if now > confirmation_deadline:
-        updated = _db_request(
-            "PATCH",
-            _db_query("lm_news_trade_setups", id="eq." + str(row["id"]), select=SETUP_SELECT),
-            {"setup_status": "EXPIRED", "confirmation_status": "EXPIRED",
-             "execution_status": "NOT_QUEUED", "updated_at": _iso(now)},
-            prefer="return=representation",
-        )
-        latest = updated[0] if isinstance(updated, list) and updated else row
-        return _setup_response(latest, "POST_NEWS", message="The post-news confirmation window expired. Manage or cancel any order you placed manually; LM Analyzer never sent a broker order.")
-    if not str(event.get("actual", "")).strip():
-        return _setup_response(
-            row, "POST_NEWS",
-            message="Waiting for the published actual result. The original pre-news setup remains unchanged.",
-            validation={"status": "WAITING_FOR_ACTUAL_DATA"},
-        )
-    geo = shared_geo if isinstance(shared_geo, dict) else get_geopolitical_context(event["currency"])
-    assessment = precomputed_assessment if isinstance(precomputed_assessment, dict) else ai_assess(event, symbol, "POST_NEWS", rows, geo)
-    original_signal = str(row.get("signal", "WAIT")).upper()
-    same_direction = assessment.get("signal") == original_signal
-    factors = set(assessment.get("confirmed_factors", []))
-    event_reaction_confirmed = "EVENT_REACTION" in factors
-    technical_anchor = bool({"PRICE_STRUCTURE", "MOMENTUM"}.intersection(factors))
-    has_confluence = (
-        assessment.get("setup_qualified") is True
-        and event_reaction_confirmed
-        and technical_anchor
-        and not assessment.get("severe_conflict")
-    )
-    current_price = rows[-1]["close"]
-    entry_values_exist = all(row.get(key) is not None for key in ("entry", "stop_loss", "take_profit_1", "take_profit_2"))
-    if same_direction and has_confluence and entry_values_exist:
-        crossed = _entry_already_crossed(
-            str(row.get("order_type", "")),
-            row["entry"], row["take_profit_1"], current_price
-        )
-        if crossed:
-            status = "INVALIDATED"
-            message = "The original entry was already crossed during the release reaction. Cancel any manually placed pending order and do not chase price; no replacement setup will be created."
-            execution_status = "NOT_QUEUED"
-            confirmation_status = "ENTRY_ALREADY_PASSED"
-        else:
-            status = "CONFIRMED"
-            message = "Post-news evidence confirms the original pre-news direction. Keep managing the original setup manually in MT5; LM Analyzer does not send broker orders."
-            confirmation_status = "CONFIRMED"
-            execution_status = "MANUAL_ONLY"
-        validation = {
-            "status": confirmation_status,
-            "post_news_signal": assessment.get("signal"),
-            "confidence": assessment.get("confidence", 0),
-            "confirmed_factors": assessment.get("confirmed_factors", []),
-            "conflicting_factors": assessment.get("conflicting_factors", []),
-            "reasons": assessment.get("reasons", []),
-            "actual": event.get("actual", ""),
-            "forecast": event.get("forecast", ""),
-        }
-        updated = _db_request(
-            "PATCH",
-            _db_query("lm_news_trade_setups", id="eq." + str(row["id"]), select=SETUP_SELECT),
-            {"setup_status": status, "confirmation_status": confirmation_status,
-             "confirmation_payload": validation, "confirmed_at": _iso(now) if status == "CONFIRMED" else None,
-             "execution_status": execution_status, "updated_at": _iso(now)},
-            prefer="return=representation",
-        )
-        saved = updated[0] if isinstance(updated, list) and updated else row
-        return _setup_response(
-            saved, "POST_NEWS", message=message,
-            validation={**validation, "manual_execution_only": True, "execution_status": saved.get("execution_status")}
-        )
 
-    opposite_confirmed = (
-        assessment.get("signal") in ("BUY", "SELL")
-        and assessment.get("signal") != original_signal
-        and (assessment.get("setup_qualified") is True or assessment.get("severe_conflict") is True)
-    )
-    if opposite_confirmed:
+    if current_status in ("INVALIDATED", "EXPIRED", "GENERATION_FAILED"):
+        return _setup_response(row, "POST_NEWS", message="This event's setup is no longer active.")
+    if current_status == "CONFIRMED":
+        return _setup_response(row, "POST_NEWS", message="The post-release plan is already published. Its stop level is monitored against fresh candles.")
+    # Existing releases may have a legacy T-5 staged order from the old engine.
+    # It must never be carried forward as though it were post-release validated.
+    if current_status == "STAGED":
         validation = {
-            "status": "INVALIDATED",
-            "post_news_signal": assessment.get("signal"),
-            "confidence": assessment.get("confidence", 0),
-            "confirmed_factors": assessment.get("confirmed_factors", []),
-            "conflicting_factors": assessment.get("conflicting_factors", []),
-            "reasons": assessment.get("reasons", []),
-            "actual": event.get("actual", ""),
-            "forecast": event.get("forecast", ""),
+            "status": "LEGACY_PRE_NEWS_PLAN_INVALIDATED",
+            "message": "Legacy pre-release levels are withdrawn by the stricter post-news validation.",
+            "invalidated_at": _iso(now),
         }
-        updated = _db_request(
-            "PATCH",
-            _db_query("lm_news_trade_setups", id="eq." + str(row["id"]), select=SETUP_SELECT),
-            {"setup_status": "INVALIDATED", "confirmation_status": "INVALIDATED",
-             "confirmation_payload": validation, "execution_status": "NOT_QUEUED",
-             "updated_at": _iso(now)},
-            prefer="return=representation",
-        )
-        saved = updated[0] if isinstance(updated, list) and updated else row
+        saved = _patch_setup(row, {
+            "setup_status": "INVALIDATED",
+            "confirmation_status": "LEGACY_PRE_NEWS_PLAN_INVALIDATED",
+            "confirmation_payload": validation,
+            "execution_status": "NOT_QUEUED",
+        })
         return _setup_response(
             saved, "POST_NEWS",
-            message="The market reaction contradicted the pre-news direction. Cancel any original pending order you placed manually. No reverse trade is issued.",
+            message="The old pre-release Entry/SL/TP plan is withdrawn. Cancel any pending order you placed manually; wait for a fresh post-release plan.",
             validation=validation,
         )
 
-    validation = {
-        "status": "NOT_CONFIRMED",
-        "post_news_signal": assessment.get("signal"),
+    confirmation_deadline = event_dt + timedelta(minutes=20)
+    if now > confirmation_deadline:
+        saved = _patch_setup(row, {
+            "setup_status": "EXPIRED",
+            "confirmation_status": "EXPIRED",
+            "execution_status": "NOT_QUEUED",
+        })
+        return _setup_response(
+            saved, "POST_NEWS",
+            message="The post-news validation window expired. Do not use old levels or chase the release move.",
+        )
+    if not str(event.get("actual", "")).strip():
+        return _setup_response(
+            row, "POST_NEWS",
+            message="Waiting for the calendar's published actual result. No trade levels are available yet.",
+            validation={"status": "WAITING_FOR_ACTUAL_DATA"},
+        )
+
+    geo = shared_geo if isinstance(shared_geo, dict) else get_geopolitical_context(event["currency"])
+    assessment_event = dict(event)
+    assessment_event["pre_news_bias"] = str(row.get("signal", "WAIT"))
+    assessment = (
+        precomputed_assessment if isinstance(precomputed_assessment, dict)
+        else ai_assess(assessment_event, symbol, "POST_NEWS", rows, geo)
+    )
+    signal = str(assessment.get("signal", "WAIT")).upper()
+    factors = list(assessment.get("confirmed_factors", []))
+    validation_base = {
+        "post_news_signal": signal,
         "confidence": assessment.get("confidence", 0),
-        "confirmed_factors": assessment.get("confirmed_factors", []),
+        "confirmed_factors": factors,
+        "verified_factors": assessment.get("verified_factors", factors),
         "conflicting_factors": assessment.get("conflicting_factors", []),
         "reasons": assessment.get("reasons", []),
         "actual": event.get("actual", ""),
         "forecast": event.get("forecast", ""),
+        "pre_news_bias": str(row.get("signal", "WAIT")),
+        "generated_at": _iso(now),
+        "manual_execution_only": True,
     }
-    updated = _db_request(
-        "PATCH",
-        _db_query("lm_news_trade_setups", id="eq." + str(row["id"]), select=SETUP_SELECT),
-        {"confirmation_status": "NOT_CONFIRMED", "confirmation_payload": validation,
-         "updated_at": _iso(now)},
-        prefer="return=representation",
-    )
-    saved = updated[0] if isinstance(updated, list) and updated else row
-    return _setup_response(
-        saved, "POST_NEWS",
-        message="Post-news evidence is still inconclusive. Keep the original setup under manual review; no replacement direction or new price levels are generated.",
-        validation=validation,
-    )
 
+    if (signal in ("BUY", "SELL")
+            and assessment.get("setup_qualified") is True
+            and not assessment.get("severe_conflict")):
+        levels = trade_levels(rows, signal)
+        if levels and not levels.get("entry_reached") and not levels.get("late_entry"):
+            order_type = _order_type(signal, levels["entry"], levels["current_price"])
+            if order_type in ("BUY_STOP", "BUY_LIMIT", "SELL_STOP", "SELL_LIMIT"):
+                validation = dict(validation_base)
+                validation["status"] = "CONFIRMED"
+                validation["reference_timeframe"] = "M5"
+                validation["risk_distance"] = levels.get("risk_distance", "")
+                message = (
+                    "A fresh post-release setup passed independent M1/M5/M15 checks. "
+                    "Use the new levels only; verify your broker's live spread and price before placing a manual order. "
+                    "LM Analyzer does not place broker orders."
+                )
+                setup_payload = {
+                    "signal": signal,
+                    "confidence": int(assessment.get("confidence", 0)),
+                    "trend_structure": assessment.get("trend_structure", ""),
+                    "event_bias": assessment.get("event_bias", ""),
+                    "reasons": assessment.get("reasons", []),
+                    "invalidation": assessment.get("invalidation", ""),
+                    "key_zones": assessment.get("key_zones", []),
+                    "key_zones_status": "AVAILABLE" if assessment.get("key_zones") else "NONE",
+                    "current_price": levels["current_price"],
+                    "headline": "POST-NEWS " + signal + " · M5 STRUCTURE CONFIRMED",
+                    "warning": message,
+                    "geopolitical_intelligence": assessment.get("geopolitical_intelligence", {}),
+                    "reference_timeframe": "M5",
+                    "pre_news_bias": str(row.get("signal", "WAIT")),
+                    "generated_at": _iso(now),
+                }
+                saved = _patch_setup(row, {
+                    "signal": signal,
+                    "confidence": int(assessment.get("confidence", 0)),
+                    "setup_status": "CONFIRMED",
+                    "order_type": order_type,
+                    "entry": levels["entry"],
+                    "stop_loss": levels["stop_loss"],
+                    "take_profit_1": levels["take_profit_1"],
+                    "take_profit_2": levels["take_profit_2"],
+                    "setup_payload": setup_payload,
+                    "confirmation_status": "CONFIRMED",
+                    "confirmation_payload": validation,
+                    "confirmed_at": _iso(now),
+                    "execution_status": "MANUAL_ONLY",
+                })
+                return _setup_response(
+                    saved, "POST_NEWS", message=message,
+                    validation={**validation, "execution_status": "MANUAL_ONLY"},
+                )
+
+    validation = dict(validation_base)
+    validation["status"] = "NOT_CONFIRMED"
+    validation["reason"] = (
+        "No fresh M5 structural trigger was available."
+        if signal in ("BUY", "SELL") and assessment.get("setup_qualified") is True
+        else "Independent multi-timeframe confluence did not qualify a trade."
+    )
+    saved = _patch_setup(row, {
+        "confirmation_status": "NOT_CONFIRMED",
+        "confirmation_payload": validation,
+        "execution_status": "NOT_QUEUED",
+    })
+    message = (
+        "No trade. The post-release move has not passed the independent multi-timeframe and price-level checks. "
+        "LM Analyzer will keep reviewing fresh candles inside the confirmation window; do not trade the pre-news bias."
+    )
+    return _setup_response(saved, "POST_NEWS", message=message, validation=validation)
+
+
+def _monitor_published_setup(row, rows):
+    """Withdraw a published manual plan if a fresh completed M1 candle trades its SL."""
+    if str(row.get("setup_status", "")) != "CONFIRMED":
+        return row, ""
+    try:
+        stop = float(row.get("stop_loss"))
+        signal = str(row.get("signal", "")).upper()
+        confirm = row.get("confirmation_payload") if isinstance(row.get("confirmation_payload"), dict) else {}
+        stamp = confirm.get("generated_at") or row.get("confirmed_at") or row.get("updated_at")
+        generated_at = parse_candle_time(stamp)
+        if generated_at is None or signal not in ("BUY", "SELL"):
+            return row, ""
+    except (TypeError, ValueError):
+        return row, ""
+    post_bars = [bar for bar in rows if bar["time"] > generated_at]
+    if not post_bars:
+        return row, ""
+    stop_touched = (
+        any(bar["low"] <= stop for bar in post_bars) if signal == "BUY"
+        else any(bar["high"] >= stop for bar in post_bars)
+    )
+    if not stop_touched:
+        return row, ""
+    validation = dict(confirm)
+    validation.update({
+        "status": "STOP_LEVEL_TRADED",
+        "stop_level_traded_at": post_bars[-1]["time"].isoformat(),
+        "message": "A completed M1 candle traded through the plan's stop level. The old plan is invalidated.",
+    })
+    saved = _patch_setup(row, {
+        "setup_status": "INVALIDATED",
+        "confirmation_status": "STOP_LEVEL_TRADED",
+        "confirmation_payload": validation,
+        "execution_status": "NOT_QUEUED",
+    })
+    return saved, (
+        "STOP LEVEL TRADED — this plan is invalidated. Do not place the old order or reuse its Entry/SL/TP. "
+        "The market has already traded through the protective level."
+    )
 
 def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_assessment=None, shared_geo=None):
     user_id = str(user["id"])
