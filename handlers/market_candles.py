@@ -24,12 +24,12 @@ SYMBOLS = {
 }
 INTERVALS={"1min":"1min","5min":"5min","15min":"15min","30min":"30min","1h":"1h","4h":"4h","1day":"1day"}
 
-def _candles(symbol, interval, api_key):
+def _candles(symbol, interval, api_key, outputsize=100):
     provider_symbol=SYMBOLS.get(symbol)
     if not provider_symbol:
         raise ValueError("No verified provider symbol is configured for this market.")
     if not api_key: raise RuntimeError("Live market data is not configured.")
-    query=urllib.parse.urlencode({"symbol":provider_symbol,"interval":interval,"outputsize":"100","timezone":"UTC","apikey":api_key},safe="/")
+    query=urllib.parse.urlencode({"symbol":provider_symbol,"interval":interval,"outputsize":str(max(30, min(500, int(outputsize)))),"timezone":"UTC","apikey":api_key},safe="/")
     req=urllib.request.Request("https://api.twelvedata.com/time_series?"+query,headers={"Accept":"application/json","User-Agent":"LMAnalyzer/1.0"})
     try:
         with urllib.request.urlopen(req,timeout=12) as response: data=json.loads(response.read().decode("utf-8",errors="replace"))
@@ -58,9 +58,13 @@ class handler(BaseHTTPRequestHandler):
         params=parse_qs(urlsplit(self.path).query)
         symbol=(params.get("symbol") or [""])[0].upper()
         interval=(params.get("interval") or ["15min"])[0].lower()
-        if symbol not in SYMBOLS or interval not in INTERVALS:
-            json_response(self,400,{"error":"Unsupported instrument or timeframe."}); return
-        cache_key="market_candles_"+symbol+"_"+interval
+        try:
+            outputsize=int((params.get("outputsize") or ["100"])[0])
+        except (TypeError, ValueError):
+            outputsize=0
+        if symbol not in SYMBOLS or interval not in INTERVALS or outputsize not in (100, 500):
+            json_response(self,400,{"error":"Unsupported instrument, timeframe or candle history size."}); return
+        cache_key="market_candles_"+symbol+"_"+interval+"_"+str(outputsize)
         try:
             cached=read_shared_cache(cache_key)
             payload=cached.get("payload") if isinstance(cached,dict) else None
@@ -89,7 +93,7 @@ class handler(BaseHTTPRequestHandler):
                             "retry_after_seconds": 60,
                         })
                     return
-                result=_candles(symbol,INTERVALS[interval],os.environ.get("TWELVE_DATA_API_KEY","").strip())
+                result=_candles(symbol,INTERVALS[interval],os.environ.get("TWELVE_DATA_API_KEY","").strip(),outputsize=outputsize)
                 write_shared_cache(cache_key,result)
                 json_response(self,200,result)
             except Exception:
