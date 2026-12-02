@@ -487,7 +487,8 @@ def apply_setup_lifecycle(previous, result, user_id, instrument, job_nonce):
         if status != "PENDING" and (action == "CANCEL_EXISTING" or conflict):
             message = (
                 "EXISTING ENTRY WAS ALREADY REACHED. Do not reverse or create another trade from this upload. "
-                "Manage/close the original position in MT5 first; screenshot analysis cannot verify broker fill or closure."
+                "Confirm in MT5 whether the original position is open, then manage or close it there. "
+                "Screenshot analysis cannot verify broker fill or closure."
             )
             return _existing_fields(result, new_state, status, message), new_state
 
