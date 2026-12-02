@@ -61,6 +61,28 @@ class ChartTradeLifecycleTests(unittest.TestCase):
         self.assertLess(minutes, 245)
         self.assertEqual(state["trade_focus"], "DAY TRADE")
 
+    def test_scalp_pending_setup_expires_after_45_minutes(self):
+        scalp = analysis(trade_horizon="SCALP")
+        state = pending_setup(scalp)
+        expiry = datetime.fromisoformat(state["expires_at"])
+        minutes = (expiry - datetime.now(expiry.tzinfo)).total_seconds() / 60
+        self.assertGreater(minutes, 40)
+        self.assertLess(minutes, 50)
+
+    def test_swing_pending_setup_expires_after_24_hours(self):
+        swing = analysis(trade_horizon="SWING")
+        state = pending_setup(swing)
+        expiry = datetime.fromisoformat(state["expires_at"])
+        hours = (expiry - datetime.now(expiry.tzinfo)).total_seconds() / 3600
+        self.assertGreater(hours, 23.5)
+        self.assertLess(hours, 24.5)
+
+    def test_pending_expiry_is_included_in_persisted_state(self):
+        from chart_trade_lifecycle import state_payload_for_storage
+        state = pending_setup()
+        payload = state_payload_for_storage(state)
+        self.assertEqual(payload["expires_at"], state["expires_at"])
+
     def test_expired_pending_setup_requires_broker_cancellation(self):
         previous = pending_setup()
         previous["expires_at"] = (datetime.now().astimezone() - timedelta(minutes=5)).isoformat()
