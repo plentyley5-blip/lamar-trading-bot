@@ -203,6 +203,11 @@ def reconcile_chart_plan(
     result = response.get("analysis")
     if not isinstance(result, dict):
         raise RuntimeError("Chart setup memory did not return a reconciled analysis.")
+    lifecycle_status = str(
+        result.get("plan_lifecycle_status") or response.get("status") or ""
+    ).upper()
+    result["trade_lifecycle_status"] = lifecycle_status
+    result["trade_lifecycle_setup_id"] = str(response.get("setup_id") or "")
     return result
 
 
