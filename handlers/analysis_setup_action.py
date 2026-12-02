@@ -93,7 +93,7 @@ class handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length).decode("utf-8"))
             instrument = validate_instrument(body.get("instrument"))
             action = str(body.get("action", "")).strip().upper()
-            if action not in {"CANCEL_PENDING", "CONFIRM_CLOSED", "DISMISS_RECOMMENDATION"}:
+            if action not in {"CANCEL_PENDING", "CONFIRM_CLOSED", "DISMISS_RECOMMENDATION", "CONFIRM_TAKEN", "CONFIRM_NO_ACTIVE"}:
                 json_response(self, 400, {"error": "Unsupported chart setup action."})
                 return
 
@@ -112,22 +112,34 @@ class handler(BaseHTTPRequestHandler):
 
             if action == "CANCEL_PENDING":
                 if state not in {"PENDING", "CANCEL_REQUIRED"}:
-                    json_response(self, 409, {"error": "This setup is not a pending order. Use the close confirmation only after closing an active position in MT5."})
+                    json_response(self, 409, {"error": "This setup is not a pending order. Cancel or confirm that it was never placed in MT5."})
                     return
                 next_state = "CANCELLED"
-                confirmation = "User confirmed that the pending order was cancelled in MT5."
+                confirmation = "User confirmed that the pending order was cancelled or was never placed in MT5."
             elif action == "DISMISS_RECOMMENDATION":
                 if state != "RECOMMENDED":
                     json_response(self, 409, {"error": "Only an untaken market recommendation can be dismissed."})
                     return
                 next_state = "CANCELLED"
                 confirmation = "User confirmed that this market recommendation was not taken."
+            elif action == "CONFIRM_TAKEN":
+                if state != "RECOMMENDED":
+                    json_response(self, 409, {"error": "Only a market recommendation can be confirmed as taken."})
+                    return
+                next_state = "TRIGGERED"
+                confirmation = "User confirmed that they placed the recommended market trade in MT5."
+            elif action == "CONFIRM_NO_ACTIVE":
+                if state not in {"TRIGGERED", "TARGET1_REACHED", "TARGET2_REACHED", "STOP_CONFIRM_REQUIRED"}:
+                    json_response(self, 409, {"error": "This setup is not awaiting confirmation that all broker orders/positions are closed."})
+                    return
+                next_state = "CLOSED"
+                confirmation = "User confirmed that no active order or position remains in MT5."
             else:
                 if state not in {"RECOMMENDED", "TRIGGERED", "TARGET1_REACHED", "TARGET2_REACHED", "STOP_CONFIRM_REQUIRED"}:
                     json_response(self, 409, {"error": "This setup is not recorded as an active/reached position."})
                     return
                 next_state = "CLOSED"
-                confirmation = ("User confirmed that no active position remains in MT5." if state == "STOP_CONFIRM_REQUIRED" else "User confirmed that the position was closed in MT5.")
+                confirmation = "User confirmed that the position was closed in MT5."
 
             metadata = current.get("metadata") if isinstance(current.get("metadata"), dict) else {}
             metadata = dict(metadata)
