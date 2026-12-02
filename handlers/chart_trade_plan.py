@@ -70,6 +70,69 @@ def load_chart_plan_context(user_id, instrument, trade_focus):
     return {key: row.get(key) for key in allowed if key in row}
 
 
+def load_chart_setup_for_ui(user_id, instrument):
+    """Load the tracked setup used by the existing Android Analyzer screen."""
+    path = "/rest/v1/lm_chart_trade_setups?" + _query(
+        select=(
+            "instrument,trade_focus,legacy_reconciled,status,signal,order_type,"
+            "entry,stop_loss,take_profit_1,take_profit_2,entry_price,stop_price,"
+            "take_profit_1_price,take_profit_2_price,observed_current_price,"
+            "expires_at,cooldown_until,updated_at"
+        ),
+        user_id="eq." + str(user_id),
+        instrument="eq." + str(instrument).upper(),
+        limit="1",
+    )
+    rows = _request("GET", path)
+    if not isinstance(rows, list) or not rows or not bool(rows[0].get("legacy_reconciled")):
+        return None
+    row = rows[0] if isinstance(rows[0], dict) else {}
+    status = str(row.get("status", "NONE")).upper()
+    status_map = {
+        "ENTRY_ZONE_REACHED_UNVERIFIED": "TRIGGERED",
+        "STOP_ZONE_TRADED_UNVERIFIED": "STOP_CONFIRM_REQUIRED",
+        "TARGET_ZONE_REACHED_UNVERIFIED": "TARGET1_REACHED",
+        "EXPIRED": "CANCEL_REQUIRED",
+    }
+    visible_status = status_map.get(status, status)
+    if visible_status not in {
+        "CLEAR", "RECOMMENDED", "PENDING", "TRIGGERED", "TARGET1_REACHED",
+        "TARGET2_REACHED", "STOP_CONFIRM_REQUIRED", "CANCEL_REQUIRED",
+    }:
+        return None
+    return {
+        "instrument": str(row.get("instrument") or instrument).upper(),
+        "direction": str(row.get("signal") or "").upper(),
+        "status": visible_status,
+        "entry": str(row.get("entry") or ""),
+        "stop_loss": str(row.get("stop_loss") or ""),
+        "take_profit_1": str(row.get("take_profit_1") or ""),
+        "take_profit_2": str(row.get("take_profit_2") or ""),
+        "expires_at": row.get("expires_at"),
+        "trade_focus": row.get("trade_focus"),
+    }
+
+
+def apply_chart_setup_action(user_id, instrument, action):
+    """Perform the user's explicit MT5 reconciliation confirmation atomically."""
+    response = _request(
+        "POST",
+        "/rest/v1/rpc/lm_chart_trade_setup_action",
+        {
+            "p_user_id": str(user_id),
+            "p_instrument": str(instrument).upper(),
+            "p_action": str(action).upper(),
+        },
+        timeout=18,
+    )
+    if isinstance(response, list) and response and isinstance(response[0], dict):
+        response = response[0]
+    if not isinstance(response, dict) or not response.get("confirmed"):
+        message = response.get("message") if isinstance(response, dict) else ""
+        raise ValueError(str(message or "The trade setup action was not accepted."))
+    return response
+
+
 def reconcile_chart_plan(
     user_id, instrument, trade_focus, analysis, job_nonce, job_created_at
 ):
