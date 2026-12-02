@@ -103,6 +103,16 @@ class ChartSetupActionTests(unittest.TestCase):
         self.assertEqual(row["status"], "CANCELLED")
         self.assertEqual(row["revision"], 3)
 
+    def test_market_recommendation_can_be_confirmed_as_taken(self):
+        handler, response, row = invoke(
+            {"instrument": "EURUSD", "action": "CONFIRM_TAKEN"},
+            "RECOMMENDED",
+        )
+        self.assertEqual(handler.status, 200)
+        self.assertEqual(response["setup_status"], "TRIGGERED")
+        self.assertEqual(row["status"], "TRIGGERED")
+        self.assertEqual(row["metadata"]["user_confirmation"]["action"], "CONFIRM_TAKEN")
+
     def test_dismiss_untaken_market_recommendation(self):
         handler, response, row = invoke(
             {"instrument": "EURUSD", "action": "DISMISS_RECOMMENDATION"},
@@ -130,6 +140,16 @@ class ChartSetupActionTests(unittest.TestCase):
         self.assertEqual(response["setup_status"], "CLOSED")
         self.assertEqual(row["status"], "CLOSED")
         self.assertIn("no active position remains", response["message"])
+
+    def test_triggered_setup_requires_explicit_broker_flat_confirmation(self):
+        handler, response, row = invoke(
+            {"instrument": "EURUSD", "action": "CONFIRM_NO_ACTIVE"},
+            "TRIGGERED",
+        )
+        self.assertEqual(handler.status, 200)
+        self.assertEqual(response["setup_status"], "CLOSED")
+        self.assertEqual(row["status"], "CLOSED")
+        self.assertIn("no active order or position remains", response["message"])
 
     def test_close_confirmation_does_not_close_a_pending_order(self):
         handler, response, row = invoke(
