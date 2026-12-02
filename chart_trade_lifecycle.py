@@ -7,7 +7,7 @@ orders or silently reverse an active recommendation.
 import math
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 
 ACTIVE_STATES = {
@@ -140,12 +140,17 @@ def _new_state(result, user_id, instrument, job_nonce):
     direction = str(result["signal"]).upper()
     order_type = str(result["order_type"]).upper()
     status = "PENDING" if order_type in {"LIMIT", "STOP"} else "RECOMMENDED"
-    now = datetime.now(timezone.utc).isoformat()
+    trade_focus = str(result.get("trade_horizon") or "DAY TRADE").upper()
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.isoformat()
+    # Pending limits/stops expire by trade focus so missed retraces are not left live forever.
+    pending_lifetime_minutes = {"SCALP": 45, "DAY TRADE": 240, "SWING": 1440}.get(trade_focus, 240)
+    expires_at = (now_dt + timedelta(minutes=pending_lifetime_minutes)).isoformat() if status == "PENDING" else None
     return {
         "setup_id": str(uuid.uuid4()),
         "user_id": str(user_id),
         "instrument": str(instrument).upper(),
-        "trade_focus": str(result.get("trade_horizon") or "DAY TRADE").upper(),
+        "trade_focus": trade_focus,
         "status": status,
         "direction": direction,
         "order_type": order_type,
@@ -153,6 +158,7 @@ def _new_state(result, user_id, instrument, job_nonce):
         "stop_loss": _number(result.get("stop_loss")),
         "take_profit_1": _number(result.get("take_profit_1")),
         "take_profit_2": _number(result.get("take_profit_2")),
+        "expires_at": expires_at,
         "last_chart_bar_time": str(result.get("observed_latest_15m_time") or "").strip(),
         "last_observed_current_price": _number(result.get("observed_current_price")),
         "last_observed_15m_high": _number(result.get("observed_latest_15m_high")),
@@ -459,7 +465,7 @@ def state_payload_for_storage(state):
     allowed = (
         "setup_id", "user_id", "instrument", "trade_focus", "status", "direction",
         "order_type", "entry", "stop_loss", "take_profit_1", "take_profit_2",
-        "last_chart_bar_time", "last_observed_current_price",
+        "expires_at", "last_chart_bar_time", "last_observed_current_price",
         "last_observed_15m_high", "last_observed_15m_low", "last_job_nonce",
         "revision", "metadata",
     )
