@@ -281,13 +281,17 @@ class NewsTradeLifecycleTests(unittest.TestCase):
             "confirmation_payload": {"generated_at": generated.isoformat()},
             "setup_payload": {"current_price": "1.100"},
         }
-        later = dict(self.candles[-1])
+        past_rows = [
+            {**bar, "time": datetime.fromtimestamp(bar["time"], news.TZ)}
+            for bar in self.candles
+        ]
+        later = dict(past_rows[-1])
         later["time"] = generated + timedelta(minutes=1)
         later.update({"open": 1.100, "high": 1.101, "low": 1.098, "close": 1.099})
         with patch.object(news, "_patch_setup", return_value=dict(
             original, setup_status="INVALIDATED", confirmation_status="STOP_LEVEL_TRADED"
         )) as save:
-            result, message = news._monitor_published_setup(original, self.candles + [later])
+            result, message = news._monitor_published_setup(original, past_rows + [later])
         self.assertEqual(result["setup_status"], "INVALIDATED")
         self.assertIn("STOP LEVEL TRADED", message)
         save.assert_called_once()
