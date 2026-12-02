@@ -29,7 +29,7 @@ create table if not exists public.lm_chart_trade_setups (
     entry_zone_reached_at timestamptz,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now(),
-    constraint lm_chart_trade_setups_scope_unique unique (user_id, instrument, trade_focus)
+    constraint lm_chart_trade_setups_scope_unique unique (user_id, instrument)
 );
 
 create index if not exists lm_chart_trade_setups_user_updated_idx
@@ -84,13 +84,12 @@ begin
         user_id, instrument, trade_focus, status, result_payload
     ) values (
         p_user_id, upper(trim(p_instrument)), p_trade_focus, 'NONE', '{}'::jsonb
-    ) on conflict (user_id, instrument, trade_focus) do nothing;
+    ) on conflict (user_id, instrument) do nothing;
 
     select * into v_row
       from public.lm_chart_trade_setups
      where user_id = p_user_id
        and instrument = upper(trim(p_instrument))
-       and trade_focus = p_trade_focus
      for update;
 
     if p_job_created_at is not null
