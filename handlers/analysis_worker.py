@@ -287,6 +287,7 @@ def _ai_prior_setup_context(row):
         "stop_loss": row.get("stop_loss"),
         "take_profit_1": row.get("take_profit_1"),
         "take_profit_2": row.get("take_profit_2"),
+        "expires_at": row.get("expires_at"),
         "last_chart_bar_time": str(row.get("last_chart_bar_time") or ""),
         "last_observed_current_price": row.get("last_observed_current_price"),
         "revision": int(row.get("revision") or 1),
