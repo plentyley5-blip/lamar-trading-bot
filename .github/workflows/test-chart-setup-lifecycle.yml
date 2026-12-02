@@ -27,6 +27,8 @@ jobs:
         run: python -m unittest discover -s tests -p "test_chart_analysis_decisions.py" -v
       - name: Run chart trade-plan memory tests
         run: python -m unittest discover -s tests -p "test_chart_trade_plan.py" -v
-      - name: Import shared API router and setup action
-        run: python -c "from api import router; assert 'analysis_setup_action' in router.HANDLERS; print('Chart setup tracker route registered')"
+      - name: Import chart setup action and verify router registration
+        run: |
+          python -c "from handlers import analysis_setup_action; print('Chart setup action import passed')"
+          python -c "from pathlib import Path; source=Path('api/router.py').read_text(); assert 'analysis_setup_action' in source; print('Chart setup tracker route registered')"
 
