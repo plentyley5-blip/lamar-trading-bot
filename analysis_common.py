@@ -1833,6 +1833,17 @@ def parse_completed_response(
             setup_status = "NO_SETUP"
         order_type = "NONE"
 
+    setup_review_action = _clean_string(result.get("setup_review_action")).upper()
+    if setup_review_action not in {"NEW_SETUP", "MAINTAIN_EXISTING", "CANCEL_EXISTING", "UNCERTAIN"}:
+        setup_review_action = "UNCERTAIN"
+    observed_previous_setup_event = _clean_string(result.get("observed_previous_setup_event")).upper()
+    if observed_previous_setup_event not in {"NONE", "ENTRY_TOUCHED", "STOP_TOUCHED", "TP1_TOUCHED", "TP2_TOUCHED", "INVALIDATED", "UNCERTAIN"}:
+        observed_previous_setup_event = "UNCERTAIN"
+    observed_current_price = _clean_string(result.get("observed_current_price"))
+    observed_latest_15m_high = _clean_string(result.get("observed_latest_15m_high"))
+    observed_latest_15m_low = _clean_string(result.get("observed_latest_15m_low"))
+    observed_latest_15m_time = _clean_string(result.get("observed_latest_15m_time"))
+
     confidence = _safe_int(result.get("confidence", 0))
     if chart_quality_status == "UNUSABLE":
         confidence = 0
@@ -1849,6 +1860,24 @@ def parse_completed_response(
 
         "order_type":
             order_type,
+
+        "setup_review_action":
+            setup_review_action,
+
+        "observed_previous_setup_event":
+            observed_previous_setup_event,
+
+        "observed_current_price":
+            observed_current_price,
+
+        "observed_latest_15m_high":
+            observed_latest_15m_high,
+
+        "observed_latest_15m_low":
+            observed_latest_15m_low,
+
+        "observed_latest_15m_time":
+            observed_latest_15m_time,
 
         "confidence":
             max(
