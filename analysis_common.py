@@ -1098,6 +1098,7 @@ def create_background_response(
     lower_image,
     additional_images=None,
     active_plan_context=None,
+    market_context=None,
 ):
     """
     Compatibility function name.
@@ -1201,6 +1202,16 @@ def create_background_response(
         "PERSISTED PLAN CONTEXT (read-only; do not invent broker fills):\n"
         + json.dumps(active_plan_context or {"status": "NONE"}, ensure_ascii=False, separators=(",", ":"))
         + "\n\n"
+        "INDEPENDENT MARKET DATA — use this as a numerical cross-check, not as a broker fill/quote claim:\n"
+        + json.dumps(market_context or {"status": "UNAVAILABLE"}, ensure_ascii=False, separators=(",", ":"))
+        + "\n"
+        "The market data contains completed 4H and 15M OHLC candles from Twelve Data when status=READY. "
+        "Use only the supplied closed candles; do not invent candle values, volume, live bid/ask, spread, or a broker fill. "
+        "Treat reference_price as the latest completed 15M candle close, not a guaranteed executable quote. "
+        "Compare the screenshot's latest price to this reference. If the screenshot appears materially stale or inconsistent, return NO TRADE and explain why. "
+        "Use the independently calculated ATR and recent swing points to challenge stop distance and structural invalidation. "
+        "Do not create a pending limit/stop solely because price might return; require a nearby, structurally defensible level and a realistic distance relative to ATR. "
+        "If market data status is not READY, do not propose an executable market or pending order; return NO TRADE and state the data limitation.\n\n"
         "IMAGE 1 = required 4H chart.\n"
         "IMAGE 2 = required 15M chart.\n"
         "Optional chart screenshots, when supplied, are separately labelled by timeframe.\n\n"
