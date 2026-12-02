@@ -57,13 +57,13 @@ class NewsTradeLifecycleTests(unittest.TestCase):
             patch.object(news, "_load_setup", return_value=None),
             patch.object(news, "_begin_setup", return_value=(claim, True)) as begin,
             patch.object(news, "_build_pre_news_setup", return_value={
-                "stage": "PRE_NEWS", "setup_status": "STAGED", "signal": "BUY"
+                "stage": "PRE_NEWS", "setup_status": "DIRECTIONAL_BIAS_ONLY", "signal": "BUY"
             }) as build,
         ):
             result = news.assess_news_lifecycle(
                 self.user, self.event, "EURUSD", self.candles, 1
             )
-        self.assertEqual(result["setup_status"], "STAGED")
+        self.assertEqual(result["setup_status"], "DIRECTIONAL_BIAS_ONLY")
         begin.assert_called_once()
         build.assert_called_once()
 
@@ -87,15 +87,15 @@ class NewsTradeLifecycleTests(unittest.TestCase):
             "instrument": "EURUSD",
             "signal": "BUY",
             "confidence": 78,
-            "setup_status": "STAGED",
-            "order_type": "BUY_STOP",
-            "entry": 1.101,
-            "stop_loss": 1.099,
-            "take_profit_1": 1.103,
-            "take_profit_2": 1.105,
-            "setup_payload": {"headline": "PRE-NEWS BUY PENDING ORDER"},
+            "setup_status": "DIRECTIONAL_BIAS_ONLY",
+            "order_type": "NONE",
+            "entry": None,
+            "stop_loss": None,
+            "take_profit_1": None,
+            "take_profit_2": None,
+            "setup_payload": {"headline": "PRE-NEWS BUY OUTLOOK ONLY"},
             "confirmation_status": None,
-            "execution_status": "MANUAL_ONLY",
+            "execution_status": "NOT_QUEUED",
             "expires_at": (self.event_at + timedelta(minutes=20)).isoformat(),
             "updated_at": self.event_at.isoformat(),
         }
@@ -106,10 +106,10 @@ class NewsTradeLifecycleTests(unittest.TestCase):
             result = news.assess_news_lifecycle(
                 self.user, self.event, "EURUSD", self.candles, 1
             )
-        self.assertEqual(result["setup_status"], "STAGED")
+        self.assertEqual(result["setup_status"], "DIRECTIONAL_BIAS_ONLY")
         self.assertEqual(result["post_news_validation"]["status"], "WAITING_FOR_ACTUAL_DATA")
 
-    def test_post_news_confirmation_confirms_original_setup_without_broker_execution_or_repricing(self):
+    def test_post_news_confirmation_creates_fresh_levels_from_current_m5_structure(self):
         event = dict(self.event, actual="0.4%")
         original = {
             "id": "44444444-4444-4444-4444-444444444444",
@@ -120,15 +120,15 @@ class NewsTradeLifecycleTests(unittest.TestCase):
             "event_title": event["title"],
             "signal": "BUY",
             "confidence": 81,
-            "setup_status": "STAGED",
+            "setup_status": "DIRECTIONAL_BIAS_ONLY",
             "confirmation_status": None,
-            "order_type": "BUY_STOP",
-            "entry": 1.1010,
-            "stop_loss": 1.0990,
-            "take_profit_1": 1.1030,
-            "take_profit_2": 1.1050,
-            "setup_payload": {"headline": "PRE-NEWS BUY PENDING ORDER"},
-            "execution_status": "HELD_FOR_POST_NEWS_CONFIRMATION",
+            "order_type": "NONE",
+            "entry": None,
+            "stop_loss": None,
+            "take_profit_1": None,
+            "take_profit_2": None,
+            "setup_payload": {"headline": "PRE-NEWS BUY OUTLOOK ONLY"},
+            "execution_status": "NOT_QUEUED",
             "expires_at": (self.event_at + timedelta(minutes=20)).isoformat(),
             "updated_at": self.event_at.isoformat(),
             "generation_token": "original-token",
@@ -137,23 +137,30 @@ class NewsTradeLifecycleTests(unittest.TestCase):
             "signal": "BUY",
             "confidence": 86,
             "setup_qualified": True,
-            "confirmed_factors": ["EVENT_REACTION", "PRICE_STRUCTURE"],
+            "confirmed_factors": ["EVENT_REACTION", "PRICE_STRUCTURE", "TREND_ALIGNMENT"],
+            "verified_factors": ["EVENT_REACTION", "PRICE_STRUCTURE", "TREND_ALIGNMENT"],
             "conflicting_factors": [],
             "severe_conflict": False,
-            "reasons": ["Actual data beat forecast.", "Price held above the release breakout."],
+            "reasons": ["Actual data beat forecast.", "M5 structure and M15 trend aligned."],
+        }
+        levels = {
+            "entry": "1.101", "stop_loss": "1.099",
+            "take_profit_1": "1.104", "take_profit_2": "1.106",
+            "entry_reached": False, "late_entry": False, "current_price": "1.100",
+            "risk_distance": "0.002", "reference_timeframe": "M5",
         }
         saved_state = dict(original)
 
         def fake_db_request(method, path, payload=None, **kwargs):
             if payload:
                 saved_state.update(payload)
-            return [dict(saved_state, setup_status="CONFIRMED", confirmation_status="CONFIRMED")]
+            return [dict(saved_state)]
 
         with (
             patch.object(news, "_now", return_value=self.event_at + timedelta(minutes=6)),
             patch.object(news, "get_geopolitical_context", return_value={}),
             patch.object(news, "ai_assess", return_value=assessment) as ai,
-            patch.object(news, "trade_levels") as reprice,
+            patch.object(news, "trade_levels", return_value=levels) as price_levels,
             patch.object(news, "_db_request", side_effect=fake_db_request),
         ):
             result = news._validate_post_news(
@@ -164,31 +171,34 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         self.assertEqual(result["signal"], "BUY")
         self.assertEqual(result["entry"], "1.101")
         self.assertEqual(result["stop_loss"], "1.099")
-        self.assertEqual(result["take_profit_1"], "1.103")
-        self.assertEqual(result["take_profit_2"], "1.105")
+        self.assertEqual(result["take_profit_1"], "1.104")
+        self.assertEqual(result["take_profit_2"], "1.106")
         self.assertEqual(result["post_news_validation"]["execution_status"], "MANUAL_ONLY")
         self.assertTrue(result["post_news_validation"]["manual_execution_only"])
+        self.assertEqual(result["setup_status"], "CONFIRMED")
         ai.assert_called_once()
-        reprice.assert_not_called()
+        price_levels.assert_called_once()
 
-    def test_opposite_post_news_direction_invalidates_without_reverse_order(self):
+    def test_post_news_can_override_pre_news_bias_only_after_fresh_confirmation(self):
         event = dict(self.event, actual="0.1%")
         original = {
             "id": "55555555-5555-5555-5555-555555555555",
             "user_id": self.user["id"],
             "event_key": news._event_key(event, self.event_at),
             "instrument": "EURUSD",
+            "event_currency": "USD",
+            "event_title": event["title"],
             "signal": "BUY",
             "confidence": 78,
-            "setup_status": "STAGED",
+            "setup_status": "DIRECTIONAL_BIAS_ONLY",
             "confirmation_status": None,
-            "order_type": "BUY_STOP",
-            "entry": 1.1010,
-            "stop_loss": 1.0990,
-            "take_profit_1": 1.1030,
-            "take_profit_2": 1.1050,
-            "setup_payload": {"headline": "PRE-NEWS BUY PENDING ORDER"},
-            "execution_status": "HELD_FOR_POST_NEWS_CONFIRMATION",
+            "order_type": "NONE",
+            "entry": None,
+            "stop_loss": None,
+            "take_profit_1": None,
+            "take_profit_2": None,
+            "setup_payload": {"headline": "PRE-NEWS BUY OUTLOOK ONLY"},
+            "execution_status": "NOT_QUEUED",
             "expires_at": (self.event_at + timedelta(minutes=20)).isoformat(),
             "updated_at": self.event_at.isoformat(),
         }
@@ -196,24 +206,92 @@ class NewsTradeLifecycleTests(unittest.TestCase):
             "signal": "SELL",
             "confidence": 90,
             "setup_qualified": True,
-            "confirmed_factors": ["EVENT_REACTION", "PRICE_STRUCTURE"],
-            "conflicting_factors": ["PRE_NEWS_BIAS"],
-            "severe_conflict": True,
-            "reasons": ["Actual data and the price reaction contradicted the pre-news BUY."],
+            "confirmed_factors": ["EVENT_REACTION", "PRICE_STRUCTURE", "TREND_ALIGNMENT"],
+            "verified_factors": ["EVENT_REACTION", "PRICE_STRUCTURE", "TREND_ALIGNMENT"],
+            "conflicting_factors": [],
+            "severe_conflict": False,
+            "reasons": ["Actual data and completed candles confirmed a post-release SELL."],
         }
+        levels = {
+            "entry": "1.099", "stop_loss": "1.102",
+            "take_profit_1": "1.0945", "take_profit_2": "1.0924",
+            "entry_reached": False, "late_entry": False, "current_price": "1.100",
+            "risk_distance": "0.003", "reference_timeframe": "M5",
+        }
+        saved_state = dict(original)
+
+        def fake_db_request(method, path, payload=None, **kwargs):
+            if payload:
+                saved_state.update(payload)
+            return [dict(saved_state)]
+
         with (
             patch.object(news, "_now", return_value=self.event_at + timedelta(minutes=6)),
             patch.object(news, "get_geopolitical_context", return_value={}),
             patch.object(news, "ai_assess", return_value=assessment),
-            patch.object(news, "_db_request", return_value=[dict(original, setup_status="INVALIDATED", confirmation_status="INVALIDATED")]),
+            patch.object(news, "trade_levels", return_value=levels),
+            patch.object(news, "_db_request", side_effect=fake_db_request),
         ):
             result = news._validate_post_news(
                 self.user["id"], event, "EURUSD", self.candles,
                 self.event_at, original
             )
+        self.assertEqual(result["setup_status"], "CONFIRMED")
+        self.assertEqual(result["signal"], "SELL")
+        self.assertEqual(result["entry"], "1.099")
+        self.assertEqual(result["stop_loss"], "1.102")
+
+    def test_legacy_pre_news_staged_levels_are_withdrawn(self):
+        original = {
+            "id": "66666666-6666-6666-6666-666666666666",
+            "user_id": self.user["id"],
+            "event_key": news._event_key(self.event, self.event_at),
+            "instrument": "EURUSD",
+            "signal": "BUY",
+            "setup_status": "STAGED",
+            "entry": 1.101, "stop_loss": 1.099,
+            "take_profit_1": 1.103, "take_profit_2": 1.105,
+            "order_type": "BUY_STOP",
+            "confirmation_payload": {},
+            "setup_payload": {"headline": "Old pre-news plan"},
+            "updated_at": self.event_at.isoformat(),
+        }
+        with (
+            patch.object(news, "_now", return_value=self.event_at + timedelta(minutes=6)),
+            patch.object(news, "_patch_setup", return_value=dict(original, setup_status="INVALIDATED",
+                  confirmation_status="LEGACY_PRE_NEWS_PLAN_INVALIDATED")),
+        ):
+            result = news._validate_post_news(
+                self.user["id"], self.event, "EURUSD", self.candles,
+                self.event_at, original
+            )
         self.assertEqual(result["setup_status"], "INVALIDATED")
-        self.assertEqual(result["signal"], "BUY")
-        self.assertEqual(result["entry"], "1.101")
+        self.assertEqual(result["entry"], "")
+        self.assertIn("withdrawn", result["warning"].lower())
+
+    def test_stop_level_touch_withdraws_published_levels(self):
+        generated = self.event_at + timedelta(minutes=5)
+        original = {
+            "id": "77777777-7777-7777-7777-777777777777",
+            "setup_status": "CONFIRMED", "signal": "BUY",
+            "entry": 1.101, "stop_loss": 1.099,
+            "take_profit_1": 1.104, "take_profit_2": 1.106,
+            "confirmed_at": generated.isoformat(),
+            "expires_at": (self.event_at + timedelta(minutes=20)).isoformat(),
+            "confirmation_payload": {"generated_at": generated.isoformat()},
+            "setup_payload": {"current_price": "1.100"},
+        }
+        later = dict(self.candles[-1])
+        later["time"] = generated + timedelta(minutes=1)
+        later.update({"open": 1.100, "high": 1.101, "low": 1.098, "close": 1.099})
+        with patch.object(news, "_patch_setup", return_value=dict(
+            original, setup_status="INVALIDATED", confirmation_status="STOP_LEVEL_TRADED"
+        )) as save:
+            result, message = news._monitor_published_setup(original, self.candles + [later])
+        self.assertEqual(result["setup_status"], "INVALIDATED")
+        self.assertIn("STOP LEVEL TRADED", message)
+        save.assert_called_once()
+
 
     def test_pending_order_type_matches_bias_and_entry_side(self):
         self.assertEqual(news._order_type("BUY", 1.102, 1.101), "BUY_STOP")
