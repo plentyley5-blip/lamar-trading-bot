@@ -1,6 +1,7 @@
 import io
 import json
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from handlers import analysis_setup_action as endpoint
@@ -69,7 +70,10 @@ def invoke_get(existing_rows):
     def fake_db(method, path, payload=None):
         if method == "GET":
             return rows
-        raise AssertionError("GET endpoint must not write to storage")
+        if method == "PATCH":
+            rows[0].update(payload or {})
+            return [dict(rows[0])]
+        raise AssertionError("Unexpected database method")
 
     with (
         patch.object(endpoint, "extract_bearer_token", return_value="valid-token"),
@@ -92,6 +96,25 @@ class ChartSetupActionTests(unittest.TestCase):
         handler, response = invoke_get([])
         self.assertEqual(handler.status, 200)
         self.assertIsNone(response["setup"])
+
+    def test_get_marks_expired_pending_order_as_cancel_required(self):
+        expiry = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+        row = {
+            "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "setup_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+            "user_id": USER,
+            "instrument": "EURUSD",
+            "status": "PENDING",
+            "expires_at": expiry,
+            "revision": 2,
+            "updated_at": "2026-12-02T09:00:00+00:00",
+            "metadata": {},
+        }
+        handler, response = invoke_get([row])
+        self.assertEqual(handler.status, 200)
+        self.assertEqual(response["setup"]["status"], "CANCEL_REQUIRED")
+        self.assertEqual(row["status"], "CANCEL_REQUIRED")
+        self.assertEqual(row["revision"], 3)
 
     def test_cancel_pending_requires_pending_state_and_marks_cancelled(self):
         handler, response, row = invoke(
