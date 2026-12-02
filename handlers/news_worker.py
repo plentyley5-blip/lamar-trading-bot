@@ -214,8 +214,10 @@ def _notify_lifecycle(job, assessed):
             continue
         status = str(result.get("setup_status", ""))
         signal = str(result.get("signal", ""))
-        if stage == "PRE_NEWS" and status == "STAGED" and signal in ("BUY", "SELL"):
-            kind = "PRE_NEWS_STAGED"
+        outlook = str(result.get("directional_outlook", "")).upper()
+        if stage == "PRE_NEWS" and status == "DIRECTIONAL_BIAS_ONLY" and outlook in ("BUY", "SELL"):
+            kind = "PRE_NEWS_OUTLOOK"
+            signal = outlook
         elif stage == "POST_NEWS" and status == "CONFIRMED":
             kind = "POST_NEWS_CONFIRMED"
         elif stage == "POST_NEWS" and status == "INVALIDATED":
@@ -236,12 +238,12 @@ def _notify_lifecycle(job, assessed):
         kind, signal, order_type, entry, stop, tp1, tp2, setup_id = key
         result = group["result"]
         instrument = str(result.get("instrument", job.get("instrument", "")))
-        if kind == "PRE_NEWS_STAGED":
-            title = "{} PRE-NEWS {} · {}".format(instrument, signal, order_type.replace("_", " "))
+        if kind == "PRE_NEWS_OUTLOOK":
+            title = "{} PRE-NEWS OUTLOOK · NO TRADE".format(instrument)
             body = (
-                "Pre-news setup ready five minutes before release. Place/manage the suggested pending order manually in MT5. "
-                "LM Analyzer does not send broker orders. Entry {} | SL {} | TP1 {} | TP2 {}"
-            ).format(entry, stop, tp1, tp2)
+                "Informational directional outlook: {}. This is NOT an entry or pending order. "
+                "No Entry/SL/TP is issued before the release. Wait for the actual result and a verified post-news reaction."
+            ).format(signal)
         elif kind == "POST_NEWS_CONFIRMED":
             title = "{} {} · NEWS CONFIRMED".format(instrument, signal)
             body = (
@@ -271,7 +273,9 @@ def _notify_lifecycle(job, assessed):
                 "job_id": str(job.get("id", "")),
                 "setup_id": setup_id,
                 "instrument": instrument,
-                "stage": "PRE_NEWS" if kind == "PRE_NEWS_STAGED" else "POST_NEWS",
+                "stage": "PRE_NEWS" if kind == "PRE_NEWS_OUTLOOK" else "POST_NEWS",
+                "signal": "WAIT" if kind == "PRE_NEWS_OUTLOOK" else signal,
+                "directional_outlook": signal if kind == "PRE_NEWS_OUTLOOK" else "",
                 "event_title": str(result.get("event_title", job.get("event_data", {}).get("title", ""))),
                 "event_currency": str(result.get("event_currency", job.get("event_data", {}).get("currency", ""))),
                 "event_date": str(job.get("event_data", {}).get("date", "")),
