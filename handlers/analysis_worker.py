@@ -18,6 +18,10 @@ from analysis_common import (
 from api.user_security import (
     release_analysis_slot,
 )
+from handlers.chart_market_validation import (
+    build_chart_market_context,
+    validate_chart_analysis,
+)
 from handlers.chart_trade_plan import (
     load_chart_plan_context,
     plan_context_summary,
@@ -525,6 +529,14 @@ class handler(BaseHTTPRequestHandler):
             )
 
             # -----------------------------------------
+            # LOAD INDEPENDENT MARKET DATA
+            # -----------------------------------------
+            # The market context is built from completed provider candles,
+            # not from model-estimated screenshot values. The validator below
+            # fails closed for stale, missing or unsupported reference data.
+            market_context = build_chart_market_context(instrument, trade_focus)
+
+            # -----------------------------------------
             # AI
             # -----------------------------------------
             raw_response = (
@@ -535,6 +547,7 @@ class handler(BaseHTTPRequestHandler):
                     lower_image=m15_image,
                     additional_images=additional_images,
                     active_plan_context=plan_context_summary(plan_context),
+                    market_context=market_context,
                 )
             )
 
@@ -557,6 +570,13 @@ class handler(BaseHTTPRequestHandler):
                 raise RuntimeError(
                     "The analysis returned an invalid result."
                 )
+
+            # -----------------------------------------
+            # INDEPENDENT NUMERICAL MARKET VALIDATION
+            # -----------------------------------------
+            # Gemini proposes; deterministic candle/ATR/structure checks
+            # decide whether an executable setup survives.
+            result = validate_chart_analysis(result, market_context, trade_focus)
 
             # -----------------------------------------
             # ATOMIC SETUP RECONCILIATION
