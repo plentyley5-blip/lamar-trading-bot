@@ -102,6 +102,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         with (
             patch.object(news, "_now", return_value=self.event_at + timedelta(minutes=6)),
             patch.object(news, "_load_setup", return_value=original),
+            patch.object(news, "_ensure_saved_ai_zones", side_effect=lambda user, event, symbol, rows, row: row),
         ):
             result = news.assess_news_lifecycle(
                 self.user, self.event, "EURUSD", self.candles, 1
