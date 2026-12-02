@@ -102,11 +102,54 @@ class ChartTradeLifecycleTests(unittest.TestCase):
         result, state = apply_setup_lifecycle(
             previous, newer, USER_ID, INSTRUMENT, "job-2"
         )
-        self.assertEqual(state["status"], "STOPPED")
+        self.assertEqual(state["status"], "CANCEL_REQUIRED")
         self.assertEqual(result["signal"], "NO TRADE")
         self.assertEqual(result["order_type"], "NONE")
         self.assertEqual(result["entry"], "")
-        self.assertTrue(any("Previous entry 1.08 / stop 1.077" in x for x in result["warnings"]))
+        self.assertTrue(any("Cancel the old pending order" in x for x in result["warnings"]))
+
+    def test_stop_touch_after_entry_requires_close_confirmation_before_new_setup(self):
+        previous = pending_setup()
+        previous["status"] = "TRIGGERED"
+        previous["last_chart_bar_time"] = "2026-12-02T12:15:00Z"
+        newer = analysis(
+            signal="SELL",
+            entry="1.0750",
+            stop_loss="1.0780",
+            take_profit_1="1.0690",
+            observed_current_price="1.0765",
+            observed_latest_15m_high="1.0785",
+            observed_latest_15m_low="1.0760",
+            observed_latest_15m_time="2026-12-02T12:30:00Z",
+        )
+        result, state = apply_setup_lifecycle(
+            previous, newer, USER_ID, INSTRUMENT, "job-2"
+        )
+        self.assertEqual(state["status"], "STOP_CONFIRM_REQUIRED")
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["trade_lifecycle_status"], "STOP_CONFIRM_REQUIRED")
+        self.assertTrue(any("Confirm in MT5" in x for x in result["warnings"]))
+
+    def test_stop_confirm_required_state_blocks_a_second_direction(self):
+        previous = pending_setup()
+        previous["status"] = "STOP_CONFIRM_REQUIRED"
+        previous["last_chart_bar_time"] = "2026-12-02T12:30:00Z"
+        newer = analysis(
+            signal="SELL",
+            entry="1.0750",
+            stop_loss="1.0780",
+            take_profit_1="1.0690",
+            observed_current_price="1.0760",
+            observed_latest_15m_high="1.0770",
+            observed_latest_15m_low="1.0755",
+            observed_latest_15m_time="2026-12-02T12:45:00Z",
+        )
+        result, state = apply_setup_lifecycle(
+            previous, newer, USER_ID, INSTRUMENT, "job-3"
+        )
+        self.assertEqual(state["status"], "STOP_CONFIRM_REQUIRED")
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["order_type"], "WAIT")
 
     def test_active_triggered_buy_cannot_flip_to_sell(self):
         previous = pending_setup()
@@ -134,7 +177,7 @@ class ChartTradeLifecycleTests(unittest.TestCase):
     def test_stopped_same_direction_reentry_near_old_stop_is_blocked(self):
         previous = pending_setup()
         previous.update({
-            "status": "STOPPED",
+            "status": "CLOSED",
             "last_chart_bar_time": "2026-12-02T12:30:00Z",
         })
         newer = analysis(
