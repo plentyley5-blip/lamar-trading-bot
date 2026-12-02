@@ -44,6 +44,67 @@ def pending_setup(result=None):
 
 
 class ChartTradeLifecycleTests(unittest.TestCase):
+    def test_clean_legacy_baseline_allows_one_new_setup(self):
+        baseline = {
+            "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "setup_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+            "user_id": USER_ID,
+            "instrument": INSTRUMENT,
+            "trade_focus": "DAY TRADE",
+            "status": "CLEAR",
+            "direction": "NONE",
+            "order_type": "NONE",
+            "entry": None,
+            "stop_loss": None,
+            "take_profit_1": None,
+            "take_profit_2": None,
+            "expires_at": None,
+            "last_chart_bar_time": "",
+            "last_job_nonce": "user-confirmed-clean",
+            "revision": 1,
+            "metadata": {"clean_baseline": True},
+            "updated_at": "2026-12-02T09:00:00+00:00",
+        }
+        result, state = apply_setup_lifecycle(
+            baseline, analysis(), USER_ID, INSTRUMENT, "job-after-clean"
+        )
+        self.assertEqual(state["status"], "PENDING")
+        self.assertEqual(state["direction"], "BUY")
+        self.assertEqual(state["revision"], 2)
+        self.assertEqual(result["trade_lifecycle_status"], "PENDING")
+
+    def test_clear_baseline_does_not_allow_unqualified_setup(self):
+        baseline = {
+            "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "setup_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+            "user_id": USER_ID,
+            "instrument": INSTRUMENT,
+            "trade_focus": "DAY TRADE",
+            "status": "CLEAR",
+            "direction": "NONE",
+            "order_type": "NONE",
+            "entry": None,
+            "stop_loss": None,
+            "take_profit_1": None,
+            "take_profit_2": None,
+            "expires_at": None,
+            "last_chart_bar_time": "",
+            "last_job_nonce": "user-confirmed-clean",
+            "revision": 1,
+            "metadata": {"clean_baseline": True},
+            "updated_at": "2026-12-02T09:00:00+00:00",
+        }
+        result, state = apply_setup_lifecycle(
+            baseline,
+            analysis(setup_review_action="UNCERTAIN"),
+            USER_ID,
+            INSTRUMENT,
+            "job-not-qualified",
+        )
+        self.assertEqual(state["status"], "CLEAR")
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["trade_lifecycle_status"], "CLEAR")
+
     def test_first_valid_setup_is_recorded_once(self):
         result, state = apply_setup_lifecycle(
             None, analysis(), USER_ID, INSTRUMENT, "job-1"
