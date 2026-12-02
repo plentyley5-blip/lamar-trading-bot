@@ -7,7 +7,9 @@ from handlers import chart_trade_plan as plans
 class ChartTradePlanTests(unittest.TestCase):
     def test_plan_context_is_scoped_to_one_user_symbol_and_focus(self):
         row = {
+            "instrument": "EURUSD",
             "trade_focus": "SCALP",
+            "legacy_reconciled": True,
             "status": "PENDING",
             "signal": "BUY",
             "order_type": "LIMIT",
@@ -31,11 +33,57 @@ class ChartTradePlanTests(unittest.TestCase):
         self.assertIn("instrument=eq.EURUSD", args.args[1])
         self.assertNotIn("trade_focus=eq.", args.args[1])
 
+    def test_unreconciled_legacy_plan_is_not_sent_to_the_ai(self):
+        with patch.object(plans, "_request", return_value=[{
+            "legacy_reconciled": False,
+            "status": "NONE",
+            "signal": None,
+        }]):
+            self.assertEqual(
+                plans.load_chart_plan_context("user-1", "EURUSD", "SCALP"),
+                {"status": "UNINITIALIZED", "legacy_reconciled": False},
+            )
+
+    def test_ui_tracker_maps_entry_and_stop_state_to_existing_android_contract(self):
+        with patch.object(plans, "_request", return_value=[{
+            "instrument": "EURUSD",
+            "trade_focus": "SCALP",
+            "legacy_reconciled": True,
+            "status": "STOP_ZONE_TRADED_UNVERIFIED",
+            "signal": "BUY",
+            "entry": "1.0800",
+            "stop_loss": "1.0770",
+            "take_profit_1": "1.0860",
+            "take_profit_2": "1.0900",
+        }]):
+            setup = plans.load_chart_setup_for_ui("user-1", "EURUSD")
+        self.assertEqual(setup["status"], "STOP_CONFIRM_REQUIRED")
+        self.assertEqual(setup["direction"], "BUY")
+        self.assertEqual(setup["entry"], "1.0800")
+
+    def test_ui_tracker_returns_no_setup_until_legacy_mt5_check_is_confirmed(self):
+        with patch.object(plans, "_request", return_value=[{
+            "legacy_reconciled": False,
+            "status": "NONE",
+        }]):
+            self.assertIsNone(plans.load_chart_setup_for_ui("user-1", "EURUSD"))
+
+    def test_chart_setup_action_uses_atomic_rpc(self):
+        with patch.object(plans, "_request", return_value={
+            "confirmed": True,
+            "setup_status": "CLEAR",
+            "message": "MT5 checked",
+        }) as request:
+            result = plans.apply_chart_setup_action("user-1", "EURUSD", "INITIALIZE_CLEAN")
+        self.assertTrue(result["confirmed"])
+        self.assertEqual(request.call_args.args[1], "/rest/v1/rpc/lm_chart_trade_setup_action")
+        self.assertEqual(request.call_args.args[2]["p_action"], "INITIALIZE_CLEAN")
+
     def test_missing_plan_returns_none_context(self):
         with patch.object(plans, "_request", return_value=[]):
             self.assertEqual(
                 plans.load_chart_plan_context("user-1", "EURUSD", "SCALP"),
-                {"status": "NONE"},
+                {"status": "UNINITIALIZED", "legacy_reconciled": False},
             )
 
     def test_prompt_context_exposes_only_saved_plan_fields(self):
