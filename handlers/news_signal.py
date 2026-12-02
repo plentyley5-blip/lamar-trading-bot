@@ -20,9 +20,10 @@ from api.user_security import (
 )
 from handlers.subscription_access import has_active_subscription
 from handlers.geopolitical_context import get_geopolitical_context
+from handlers.market_candles import _candles
 from service_cache import (
     SharedCacheError, read_shared_cache, claim_shared_cache_refresh,
-    write_shared_cache, release_shared_cache_refresh,
+    write_shared_cache, release_shared_cache_refresh, claim_provider_credits,
 )
 
 TZ = ZoneInfo("Africa/Kampala")
@@ -53,14 +54,23 @@ CONFLUENCE_WEIGHTS = {
     # fresh coverage and the model finds a direct/material directional channel.
     "GEOPOLITICAL_CONTEXT": 2,
 }
-MIN_SIGNAL_CONFIDENCE = 55
+MIN_SIGNAL_CONFIDENCE = 65
 MIN_CONFLUENCE_SCORE = 4
 MIN_CONFIRMED_FACTORS = 2
 ZONE_ANALYSIS_CACHE_SECONDS = 120
 
 def qualify_signal(assessment):
+    # PRE_NEWS is intentionally an outlook only. No directional forecast can
+    # become an executable setup before the release and post-release reaction.
+    if str(assessment.get("stage", "")).upper() == "PRE_NEWS":
+        return {
+            "confirmed_factors": [],
+            "qualification_score": 0,
+            "setup_qualified": False,
+        }
+    source = assessment.get("verified_factors", assessment.get("confirmed_factors", []))
     confirmed = sorted({
-        str(x).upper() for x in assessment.get("confirmed_factors", [])
+        str(x).upper() for x in source
         if str(x).upper() in CONFLUENCE_WEIGHTS
     })
     score = sum(CONFLUENCE_WEIGHTS[x] for x in confirmed)
@@ -120,7 +130,7 @@ def parse_candle_time(value):
     return (dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt).astimezone(TZ)
 
 def validate_candles(raw, updated_at, stale=False):
-    if not isinstance(raw,list) or not 30 <= len(raw) <= 120:
+    if not isinstance(raw,list) or not 30 <= len(raw) <= 600:
         raise ValueError("At least 30 recent one-minute candles are required.")
     if stale:
         raise ValueError("Market candles are delayed. No live news signal can be issued.")
@@ -152,6 +162,182 @@ def validate_candles(raw, updated_at, stale=False):
     if candle_age < -180 or candle_age > 180:
         raise ValueError("The latest market candle is not current. No live news signal can be issued.")
     return rows,age
+
+def load_news_assessment_candles(symbol):
+    """Load a fresh 500-bar M1 sample shared by interactive and scheduled news analysis."""
+    symbol = str(symbol or "").strip().upper()
+    if symbol not in {item for values in RELATED.values() for item in values}:
+        raise ValueError("Unsupported news instrument.")
+    cache_key = "news_mtf_candles_" + symbol
+
+    def cached_snapshot(max_cache_age):
+        cached = read_shared_cache(cache_key)
+        payload = cached.get("payload") if isinstance(cached, dict) else None
+        cache_age = _age_seconds(cached.get("updated_at")) if isinstance(cached, dict) else 10**9
+        if not isinstance(payload, dict) or cache_age > max_cache_age:
+            return None
+        rows, age = validate_candles(payload.get("candles"), payload.get("updated_at"), False)
+        if len(rows) < 350:
+            return None
+        return rows, age
+
+    try:
+        fresh = cached_snapshot(25)
+        if fresh:
+            return fresh
+    except Exception:
+        pass
+
+    if not claim_shared_cache_refresh(cache_key, lock_seconds=30):
+        try:
+            recent = cached_snapshot(75)
+            if recent:
+                return recent
+        except Exception:
+            pass
+        raise RuntimeError("Fresh multi-timeframe market data is refreshing. No trade plan can be issued yet.")
+
+    try:
+        api_key = os.environ.get("TWELVE_DATA_API_KEY", "").strip()
+        if claim_provider_credits(1, credit_limit=8, window_seconds=60) < 1:
+            raise RuntimeError("The shared market-data credit allowance is temporarily used. Retry shortly.")
+        snapshot = _candles(symbol, "1min", api_key, outputsize=500)
+        rows, age = validate_candles(
+            snapshot.get("candles"), snapshot.get("updated_at"), False
+        )
+        if len(rows) < 350:
+            raise RuntimeError("The market provider returned too little history for M5/M15 validation.")
+        write_shared_cache(cache_key, snapshot)
+        return rows, age
+    except Exception:
+        release_shared_cache_refresh(cache_key)
+        raise
+
+
+def aggregate_candles(rows, minutes):
+    """Aggregate completed M1 bars into closed M5/M15 candles only."""
+    seconds = int(minutes) * 60
+    if seconds <= 0 or not rows:
+        return []
+    last_start = int(rows[-1]["time"].timestamp())
+    buckets = {}
+    for row in rows:
+        stamp = int(row["time"].timestamp())
+        bucket = (stamp // seconds) * seconds
+        if bucket + seconds > last_start:
+            continue
+        buckets.setdefault(bucket, []).append(row)
+    out = []
+    for bucket in sorted(buckets):
+        group = buckets[bucket]
+        if not group:
+            continue
+        out.append({
+            "time": datetime.fromtimestamp(bucket, timezone.utc).astimezone(TZ),
+            "open": group[0]["open"],
+            "high": max(x["high"] for x in group),
+            "low": min(x["low"] for x in group),
+            "close": group[-1]["close"],
+        })
+    return out
+
+
+def _ema_series(values, period):
+    if len(values) < period:
+        return []
+    alpha = 2.0 / (period + 1.0)
+    result = [float(values[0])]
+    for value in values[1:]:
+        result.append(alpha * float(value) + (1.0 - alpha) * result[-1])
+    return result
+
+
+def _trend_direction(bars):
+    if len(bars) < 24:
+        return None
+    closes = [float(x["close"]) for x in bars]
+    fast = _ema_series(closes, 9)
+    slow = _ema_series(closes, 21)
+    if not fast or not slow:
+        return None
+    if fast[-1] > slow[-1] and fast[-1] > fast[-4] and closes[-1] > fast[-1]:
+        return "BUY"
+    if fast[-1] < slow[-1] and fast[-1] < fast[-4] and closes[-1] < fast[-1]:
+        return "SELL"
+    return None
+
+
+def multi_timeframe_context(rows):
+    m5 = aggregate_candles(rows, 5)
+    m15 = aggregate_candles(rows, 15)
+    return {
+        "m5": m5,
+        "m15": m15,
+        "m5_trend": _trend_direction(m5),
+        "m15_trend": _trend_direction(m15),
+        "m5_bars": len(m5),
+        "m15_bars": len(m15),
+    }
+
+
+def _breakout_direction(bars):
+    if len(bars) < 8:
+        return None
+    prior = bars[-7:-1]
+    latest = bars[-1]
+    if latest["close"] > max(x["high"] for x in prior):
+        return "BUY"
+    if latest["close"] < min(x["low"] for x in prior):
+        return "SELL"
+    return None
+
+
+def _momentum_direction(rows):
+    if len(rows) < 20:
+        return None
+    volatility = atr(rows)
+    if volatility <= 0:
+        return None
+    delta = rows[-1]["close"] - rows[-5]["close"]
+    threshold = volatility * 0.35
+    if delta > threshold:
+        return "BUY"
+    if delta < -threshold:
+        return "SELL"
+    return None
+
+
+def verified_market_factors(rows, signal, event, stage, context=None):
+    """Independently verify the AI's claimed factors from closed M1/M5/M15 bars."""
+    if signal not in ("BUY", "SELL"):
+        return []
+    context = context or multi_timeframe_context(rows)
+    verified = set()
+    m5_trend = context.get("m5_trend")
+    m15_trend = context.get("m15_trend")
+    if m5_trend == signal and m15_trend == signal:
+        verified.add("TREND_ALIGNMENT")
+    if _breakout_direction(context.get("m5", [])) == signal:
+        verified.add("PRICE_STRUCTURE")
+    if _momentum_direction(rows) == signal and m5_trend == signal:
+        verified.add("MOMENTUM")
+
+    if str(stage).upper() == "POST_NEWS" and str(event.get("actual", "")).strip():
+        try:
+            event_at = parse_event_dt(event)
+            last_time = rows[-1]["time"]
+            m5_volatility = atr(context.get("m5", []))
+            before = [x for x in rows if x["time"] < event_at]
+            if before and last_time >= event_at + timedelta(minutes=5) and m5_volatility > 0:
+                reaction = rows[-1]["close"] - before[-1]["close"]
+                if reaction >= m5_volatility * 0.20 and reaction > 0 and signal == "BUY":
+                    verified.add("EVENT_REACTION")
+                elif reaction <= -m5_volatility * 0.20 and reaction < 0 and signal == "SELL":
+                    verified.add("EVENT_REACTION")
+        except (TypeError, ValueError):
+            pass
+    return sorted(verified)
+
 
 def atr(rows):
     tr=[]
