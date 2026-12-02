@@ -1,0 +1,207 @@
+import unittest
+
+from chart_trade_lifecycle import apply_setup_lifecycle
+
+
+USER_ID = "11111111-1111-1111-1111-111111111111"
+INSTRUMENT = "EURUSD"
+
+
+def analysis(**overrides):
+    result = {
+        "signal": "BUY",
+        "setup_status": "WAITING",
+        "order_type": "LIMIT",
+        "entry": "1.0800",
+        "stop_loss": "1.0770",
+        "take_profit_1": "1.0860",
+        "take_profit_2": "1.0900",
+        "risk_reward": "1:2",
+        "confidence": 82,
+        "trade_horizon": "DAY TRADE",
+        "trade_idea": "Buy a confirmed retest of support.",
+        "setup_review_action": "NEW_SETUP",
+        "observed_previous_setup_event": "NONE",
+        "observed_current_price": "1.0830",
+        "observed_latest_15m_high": "1.0840",
+        "observed_latest_15m_low": "1.0820",
+        "observed_latest_15m_time": "2026-12-02T12:15:00Z",
+        "warnings": [],
+        "data_analysis": "Chart data.",
+        "explanation": "Chart explanation.",
+    }
+    result.update(overrides)
+    return result
+
+
+def pending_setup(result=None):
+    result = result or analysis()
+    _, state = apply_setup_lifecycle(
+        None, result, USER_ID, INSTRUMENT, "job-1"
+    )
+    return state
+
+
+class ChartTradeLifecycleTests(unittest.TestCase):
+    def test_first_valid_setup_is_recorded_once(self):
+        result, state = apply_setup_lifecycle(
+            None, analysis(), USER_ID, INSTRUMENT, "job-1"
+        )
+        self.assertIsNotNone(state)
+        self.assertEqual(state["status"], "PENDING")
+        self.assertEqual(state["direction"], "BUY")
+        self.assertEqual(result["trade_lifecycle_status"], "PENDING")
+        self.assertTrue(any("tracks this recommendation" in x for x in result["warnings"]))
+
+    def test_same_chart_cannot_create_a_second_setup_or_change_direction(self):
+        previous = pending_setup()
+        fresh_upload = analysis(
+            signal="SELL",
+            entry="1.0790",
+            stop_loss="1.0820",
+            take_profit_1="1.0730",
+            observed_latest_15m_time="2026-12-02T12:15:00Z",
+            setup_review_action="NEW_SETUP",
+        )
+        result, state = apply_setup_lifecycle(
+            previous, fresh_upload, USER_ID, INSTRUMENT, "job-2"
+        )
+        self.assertEqual(state["setup_id"], previous["setup_id"])
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["entry"], "1.0800")
+        self.assertEqual(result["stop_loss"], "1.0770")
+        self.assertEqual(result["trade_lifecycle_status"], "PENDING")
+        self.assertEqual(result["order_type"], "LIMIT")
+        self.assertTrue(any("same or an older" in x for x in result["warnings"]))
+
+    def test_pending_entry_touch_transitions_to_triggered_without_new_order(self):
+        previous = pending_setup()
+        newer = analysis(
+            observed_current_price="1.0790",
+            observed_latest_15m_high="1.0810",
+            observed_latest_15m_low="1.0780",
+            observed_latest_15m_time="2026-12-02T12:30:00Z",
+        )
+        result, state = apply_setup_lifecycle(
+            previous, newer, USER_ID, INSTRUMENT, "job-2"
+        )
+        self.assertEqual(state["status"], "TRIGGERED")
+        self.assertEqual(result["trade_lifecycle_status"], "TRIGGERED")
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["order_type"], "WAIT")
+        self.assertTrue(any("does NOT prove your broker filled" in x for x in result["warnings"]))
+
+    def test_stop_touch_ends_prior_setup_and_suppresses_a_new_signal(self):
+        previous = pending_setup()
+        newer = analysis(
+            observed_current_price="1.0765",
+            observed_latest_15m_high="1.0800",
+            observed_latest_15m_low="1.0760",
+            observed_latest_15m_time="2026-12-02T12:30:00Z",
+        )
+        result, state = apply_setup_lifecycle(
+            previous, newer, USER_ID, INSTRUMENT, "job-2"
+        )
+        self.assertEqual(state["status"], "STOPPED")
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["order_type"], "NONE")
+        self.assertEqual(result["entry"], "")
+        self.assertTrue(any("Previous entry 1.08 / stop 1.077" in x for x in result["warnings"]))
+
+    def test_active_triggered_buy_cannot_flip_to_sell(self):
+        previous = pending_setup()
+        previous["status"] = "TRIGGERED"
+        previous["last_chart_bar_time"] = "2026-12-02T12:15:00Z"
+        newer = analysis(
+            signal="SELL",
+            entry="1.0790",
+            stop_loss="1.0820",
+            take_profit_1="1.0730",
+            observed_current_price="1.0820",
+            observed_latest_15m_high="1.0830",
+            observed_latest_15m_low="1.0810",
+            observed_latest_15m_time="2026-12-02T12:30:00Z",
+        )
+        result, state = apply_setup_lifecycle(
+            previous, newer, USER_ID, INSTRUMENT, "job-2"
+        )
+        self.assertEqual(state["status"], "TRIGGERED")
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["entry"], "1.0800")
+        self.assertEqual(result["order_type"], "WAIT")
+        self.assertTrue(any("Do not reverse" in x for x in result["warnings"]))
+
+    def test_stopped_same_direction_reentry_near_old_stop_is_blocked(self):
+        previous = pending_setup()
+        previous.update({
+            "status": "STOPPED",
+            "last_chart_bar_time": "2026-12-02T12:30:00Z",
+        })
+        newer = analysis(
+            signal="BUY",
+            entry="1.0771",
+            stop_loss="1.0740",
+            take_profit_1="1.0830",
+            observed_current_price="1.0780",
+            observed_latest_15m_high="1.0790",
+            observed_latest_15m_low="1.0770",
+            observed_latest_15m_time="2026-12-02T12:45:00Z",
+        )
+        result, state = apply_setup_lifecycle(
+            previous, newer, USER_ID, INSTRUMENT, "job-3"
+        )
+        self.assertEqual(state["status"], "STOPPED")
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["trade_lifecycle_status"], "REENTRY_BLOCKED")
+        self.assertTrue(any("RE-ENTRY BLOCKED" in x for x in result["warnings"]))
+
+    def test_distinct_opposite_setup_can_follow_a_stopped_trade(self):
+        previous = pending_setup()
+        previous.update({
+            "status": "STOPPED",
+            "last_chart_bar_time": "2026-12-02T12:30:00Z",
+        })
+        newer = analysis(
+            signal="SELL",
+            entry="1.0750",
+            stop_loss="1.0780",
+            take_profit_1="1.0690",
+            take_profit_2="1.0660",
+            observed_current_price="1.0760",
+            observed_latest_15m_high="1.0770",
+            observed_latest_15m_low="1.0755",
+            observed_latest_15m_time="2026-12-02T12:45:00Z",
+            setup_review_action="NEW_SETUP",
+        )
+        result, state = apply_setup_lifecycle(
+            previous, newer, USER_ID, INSTRUMENT, "job-3"
+        )
+        self.assertEqual(state["status"], "PENDING")
+        self.assertEqual(state["direction"], "SELL")
+        self.assertEqual(result["signal"], "SELL")
+        self.assertTrue(any("DISTINCT NEW SETUP" in x for x in result["warnings"]))
+
+    def test_new_opposite_bias_cancels_old_pending_without_issuing_reverse_order(self):
+        previous = pending_setup()
+        newer = analysis(
+            signal="SELL",
+            entry="1.0790",
+            stop_loss="1.0820",
+            take_profit_1="1.0730",
+            observed_current_price="1.0820",
+            observed_latest_15m_high="1.0830",
+            observed_latest_15m_low="1.0810",
+            observed_latest_15m_time="2026-12-02T12:30:00Z",
+        )
+        result, state = apply_setup_lifecycle(
+            previous, newer, USER_ID, INSTRUMENT, "job-2"
+        )
+        self.assertEqual(state["status"], "CANCEL_REQUIRED")
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["order_type"], "NONE")
+        self.assertTrue(result["previous_setup"]["entry"] is not None)
+        self.assertTrue(any("Cancel the previous pending order" in x for x in result["warnings"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
