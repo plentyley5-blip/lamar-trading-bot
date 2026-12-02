@@ -319,16 +319,15 @@ def apply_setup_lifecycle(previous, result, user_id, instrument, job_nonce):
         })
 
         if touches["stop_hit"]:
-            # A pending order whose invalidation is reached must be cancelled
-            # at the broker. A triggered/recommended trade needs confirmation
-            # that no open position remains. Never release the setup lock from
-            # screenshot evidence alone.
-            if status == "PENDING":
-                new_state["status"] = "CANCEL_REQUIRED"
-                status_message = "The pending setup's invalidation/stop level was traded before a verified fill. Cancel the old pending order in MT5."
-            else:
-                new_state["status"] = "STOP_CONFIRM_REQUIRED"
-                status_message = "The chart traded through the stop level. Confirm in MT5 that the position is closed or was never opened before requesting another setup."
+            # A screenshot candle can cross both a pending entry and its stop.
+            # OHLC does not reveal the broker execution sequence. Always require
+            # the user to verify that neither the pending order nor a position
+            # remains before releasing this instrument for a new setup.
+            new_state["status"] = "STOP_CONFIRM_REQUIRED"
+            status_message = (
+                "The chart traded through the stop level. Check MT5 for both pending orders and open positions, "
+                "then confirm that none remain."
+            )
             message = (
                 "PREVIOUS SETUP STOP LEVEL TRADED. {} Previous entry {} / stop {}. "
                 "No replacement order is allowed until you confirm the broker state."
@@ -359,7 +358,7 @@ def apply_setup_lifecycle(previous, result, user_id, instrument, job_nonce):
             )
             return _existing_fields(result, new_state, "TARGET1_REACHED", message), new_state
 
-        if status == "PENDING" and touches["entry_hit"]:
+        if status in {"PENDING", "CANCEL_REQUIRED"} and touches["entry_hit"]:
             new_state["status"] = "TRIGGERED"
             message = (
                 "PREVIOUS ENTRY LEVEL REACHED. This only confirms that the chart price touched the planned entry; "
