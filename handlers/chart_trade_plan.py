@@ -49,7 +49,7 @@ def load_chart_plan_context(user_id, instrument, trade_focus):
     """Read the single saved plan for this user/instrument, across all focuses."""
     path = "/rest/v1/lm_chart_trade_setups?" + _query(
         select=(
-            "trade_focus,status,signal,order_type,entry,stop_loss,take_profit_1,take_profit_2,"
+            "trade_focus,legacy_reconciled,status,signal,order_type,entry,stop_loss,take_profit_1,take_profit_2,"
             "entry_price,stop_price,take_profit_1_price,take_profit_2_price,"
             "observed_current_price,expires_at,cooldown_until,updated_at"
         ),
@@ -59,15 +59,29 @@ def load_chart_plan_context(user_id, instrument, trade_focus):
     )
     rows = _request("GET", path)
     if not isinstance(rows, list) or not rows:
-        return {"status": "NONE"}
+        return {"status": "UNINITIALIZED", "legacy_reconciled": False}
     row = rows[0] if isinstance(rows[0], dict) else {}
+    if not bool(row.get("legacy_reconciled")):
+        return {"status": "UNINITIALIZED", "legacy_reconciled": False}
     allowed = {
-        "trade_focus", "status", "signal", "order_type", "entry", "stop_loss",
+        "trade_focus", "legacy_reconciled", "status", "signal", "order_type", "entry", "stop_loss",
         "take_profit_1", "take_profit_2", "entry_price", "stop_price",
         "take_profit_1_price", "take_profit_2_price",
         "observed_current_price", "expires_at", "cooldown_until", "updated_at",
     }
-    return {key: row.get(key) for key in allowed if key in row}
+    context = {key: row.get(key) for key in allowed if key in row}
+    cooldown = context.get("cooldown_until")
+    if cooldown:
+        try:
+            from datetime import datetime, timezone
+            stamp = datetime.fromisoformat(str(cooldown).replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            if stamp > datetime.now(timezone.utc):
+                context["status"] = "COOLDOWN"
+        except (TypeError, ValueError):
+            context["status"] = "COOLDOWN"
+    return context
 
 
 def load_chart_setup_for_ui(user_id, instrument):
