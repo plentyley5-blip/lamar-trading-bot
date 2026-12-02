@@ -454,9 +454,8 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
       "Geopolitical context can supplement a technical anchor, but can NEVER replace PRICE_STRUCTURE or MOMENTUM; a headline alone must never create a trade. "
       "When no feed is available, analyse the chart normally and do not penalize an otherwise valid technical setup. Never invent sources or geopolitical facts. "
       "If you cannot tell whether a development is already priced in from the supplied evidence, choose UNCERTAIN. "
-      "For PRE_NEWS, you MUST choose the stronger directional bias BUY or SELL from the event forecast, previous result, macro context, instrument legs and supplied pre-release price structure. Do not answer WAIT merely because the release has not happened; express uncertainty through a lower confidence score and explain the risk. This is a directional bias, not proof of the eventual outcome. "
-      "For PRE_NEWS, EVENT_REACTION is unavailable and must never be claimed as confirmed. A pending-order setup is executable only if independent server-side confluence and price-risk checks pass. "
-      "For POST_NEWS, validate only the already-stored pre-news direction. You are NOT creating a new trade: return BUY or SELL only when the actual result and observed price reaction support that same direction; return WAIT when it is not confirmed. Never suggest an opposite replacement trade or new Entry/SL/TP levels. "
+      "For PRE_NEWS, provide an informational directional outlook only. BUY, SELL or WAIT are all valid; do not create or imply an entry, stop-loss, take-profit or pending order before the release. A forecast is not confirmation. "
+      "For POST_NEWS, independently analyse the published actual result and the observed post-release M1/M5/M15 price response. Return BUY or SELL only when the live direction is supported by the completed-candle evidence; otherwise return WAIT. The post-release direction may differ from the earlier outlook, but only a fully revalidated fresh setup can qualify. Do not reuse old pre-news price levels. "
       "Set severe_conflict true only for a material contradiction that invalidates the proposed direction or makes the setup unsafe; a merely neutral/missing optional filter is NOT severe. "
       "HARD SAFETY: no signal if price data is contradictory/unstable, a safe structural stop cannot be placed, or sensible reward/risk geometry cannot be calculated. "
       "The application independently validates candle freshness and entry/stop/target geometry; do not try to bypass those checks. "
@@ -480,15 +479,21 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
         "Return every distinct support, resistance, demand, and supply zone genuinely supported by the supplied OHLC candles. "
         "If there is no defensible zone, return an empty key_zones array. The only output used by the application from this pass is key_zones."
       )
-    data={"event":{k:event.get(k,"") for k in ("currency","title","date","time","actual","forecast","previous","impact")},
+    mtf = multi_timeframe_context(rows)
+    data={"event":{**{k:event.get(k,"") for k in ("currency","title","date","time","actual","forecast","previous","impact")},
+                   "pre_news_bias":str(event.get("pre_news_bias",""))},
           "geopolitical_context":geo_input,
           "instrument":symbol,"stage":stage,"latest_price":rows[-1]["close"],"atr_14_1m":atr(rows),
-          "candles_1m":[{"time":x["time"].isoformat(),"open":x["open"],"high":x["high"],"low":x["low"],"close":x["close"]} for x in rows[-60:]]}
+          "multi_timeframe_summary":{"m5_trend":mtf["m5_trend"],"m15_trend":mtf["m15_trend"],
+                                     "m5_closed_bars":mtf["m5_bars"],"m15_closed_bars":mtf["m15_bars"]},
+          "candles_1m":[{"time":x["time"].isoformat(),"open":x["open"],"high":x["high"],"low":x["low"],"close":x["close"]} for x in rows[-120:]],
+          "candles_5m":[{"time":x["time"].isoformat(),"open":x["open"],"high":x["high"],"low":x["low"],"close":x["close"]} for x in mtf["m5"][-60:]],
+          "candles_15m":[{"time":x["time"].isoformat(),"open":x["open"],"high":x["high"],"low":x["low"],"close":x["close"]} for x in mtf["m15"][-40:]]}
     factor_enum=["PRICE_STRUCTURE","MOMENTUM","EVENT_REACTION","TREND_ALIGNMENT","VOLATILITY_QUALITY","SUPPORT_RESISTANCE","GEOPOLITICAL_CONTEXT"]
     # Keep the Gemini structured-output contract deliberately small and simple.
     # Direction, relevance and confidence are validated and normalised server-side.
     schema={"type":"object","properties":{
-      "signal":{"type":"string","enum":(["BUY","SELL"] if stage=="PRE_NEWS" else ["BUY","SELL","WAIT"])},
+      "signal":{"type":"string","enum":["BUY","SELL","WAIT"]},
       "confidence":{"type":"integer"},
       "trend_structure":{"type":"string"},"event_bias":{"type":"string"},
       "confirmed_factors":{"type":"array","items":{"type":"string"}},
@@ -674,7 +679,10 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
             "If the outlook is WAIT or levels are absent, remain WAIT."
         )
     raw_confirmed=result.get("confirmed_factors") if isinstance(result.get("confirmed_factors"),list) else []
-    confirmed=[str(x).upper() for x in raw_confirmed if str(x).upper() in factor_enum]
+    model_confirmed=[str(x).upper() for x in raw_confirmed if str(x).upper() in factor_enum]
+    # Cross-check every model-claimed factor against objective completed-candle evidence.
+    verified = verified_market_factors(rows, signal, event, stage, mtf)
+    confirmed = sorted(set(model_confirmed).intersection(verified))
     raw_conflicting=result.get("conflicting_factors") if isinstance(result.get("conflicting_factors"),list) else []
     conflicting=[str(x).upper() for x in raw_conflicting if str(x).upper() in factor_enum]
     geo_relevance=str(result.get("geopolitical_relevance","UNKNOWN")).upper()
@@ -745,8 +753,13 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
             "Recent geopolitical headlines were checked but did not establish a sufficiently relevant directional effect."
         )
     key_zones = normalize_key_zones(result.get("key_zones"), rows)
+    verified_factors = list(verified)
+    if geo_used:
+        verified_factors.append("GEOPOLITICAL_CONTEXT")
     assessment={
       "analysis_provider":analysis_provider,
+      "stage":stage,
+      "verified_factors":verified_factors,
       "signal":signal,"confidence":confidence,
       "key_zones":key_zones,
       "trend_structure":str(result.get("trend_structure","Insufficient structure evidence."))[:240],
