@@ -302,21 +302,15 @@ def apply_setup_lifecycle(previous, result, user_id, instrument, job_nonce):
     chart_time = str(result.get("observed_latest_15m_time") or "").strip()
 
     if not previous:
-        if not _valid_candidate(result):
-            return _clear_new_trade(
-                result,
-                "NO TRADE. The analysis did not pass the server-side setup, price and pending-entry checks. Wait for a fresh, readable chart.",
-                "NO_ACTIVE_SETUP",
-            ), None
-        state = _new_state(result, user_id, instrument, job_nonce)
-        result["trade_lifecycle_status"] = state["status"]
-        result["trade_lifecycle_setup_id"] = state["setup_id"]
-        _add_warning(
+        # Legacy recommendations were never persisted, so the system cannot
+        # know whether one remains active at the broker. Do not issue a first
+        # post-upgrade order until the user explicitly reconciles MT5 for this
+        # instrument and the CLEAR baseline exists.
+        return _clear_new_trade(
             result,
-            "NEW SETUP RECORDED. LM Analyzer tracks this recommendation across uploads, "
-            "but does not know whether you placed or filled it at your broker. Verify execution in MT5.",
-        )
-        return result, state
+            "TRADE TRACKING NOT INITIALISED. Check MT5 for older LM Analyzer pending orders and open positions for this instrument, cancel/close them, then confirm the MT5 account is clear before requesting a new setup.",
+            "RECONCILIATION_REQUIRED",
+        ), None
 
     status = str(previous.get("status") or "").upper()
     last_time = str(previous.get("last_chart_bar_time") or "").strip()
