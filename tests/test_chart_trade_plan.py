@@ -7,6 +7,7 @@ from handlers import chart_trade_plan as plans
 class ChartTradePlanTests(unittest.TestCase):
     def test_plan_context_is_scoped_to_one_user_symbol_and_focus(self):
         row = {
+            "trade_focus": "SCALP",
             "status": "PENDING",
             "signal": "BUY",
             "order_type": "LIMIT",
@@ -20,6 +21,7 @@ class ChartTradePlanTests(unittest.TestCase):
             context = plans.load_chart_plan_context(
                 "user-1", "eurusd", "day trade"
             )
+        self.assertEqual(context["trade_focus"], "SCALP")
         self.assertEqual(context["status"], "PENDING")
         self.assertEqual(context["signal"], "BUY")
         self.assertEqual(context["entry_price"], 1.08)
@@ -27,7 +29,7 @@ class ChartTradePlanTests(unittest.TestCase):
         self.assertEqual(args.args[0], "GET")
         self.assertIn("user_id=eq.user-1", args.args[1])
         self.assertIn("instrument=eq.EURUSD", args.args[1])
-        self.assertIn("trade_focus=eq.DAY+TRADE", args.args[1])
+        self.assertNotIn("trade_focus=eq.", args.args[1])
 
     def test_missing_plan_returns_none_context(self):
         with patch.object(plans, "_request", return_value=[]):
