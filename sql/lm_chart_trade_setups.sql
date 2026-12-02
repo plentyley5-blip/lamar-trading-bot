@@ -22,6 +22,8 @@ create table if not exists public.lm_chart_trade_setups (
     take_profit_1_price numeric(24,10),
     take_profit_2_price numeric(24,10),
     observed_current_price numeric(24,10),
+    last_stop_entry_price numeric(24,10),
+    last_stop_price numeric(24,10),
     result_payload jsonb not null default '{}'::jsonb,
     analysis_job_nonce text,
     last_analysis_created_at timestamptz,
@@ -38,6 +40,10 @@ create index if not exists lm_chart_trade_setups_user_updated_idx
 
 alter table public.lm_chart_trade_setups
     add column if not exists legacy_reconciled boolean not null default false;
+alter table public.lm_chart_trade_setups
+    add column if not exists last_stop_entry_price numeric(24,10);
+alter table public.lm_chart_trade_setups
+    add column if not exists last_stop_price numeric(24,10);
 
 alter table public.lm_chart_trade_setups enable row level security;
 revoke all on table public.lm_chart_trade_setups from anon, authenticated, public;
@@ -312,8 +318,7 @@ begin
         return jsonb_build_object('decision','PRESERVED_EXISTING_PLAN','status',v_row.status,'analysis',v_result,'message',v_message);
     end if;
 
-    if v_row.status in ('STOP_ZONE_TRADED_UNVERIFIED','TARGET_ZONE_REACHED_UNVERIFIED')
-       and v_row.cooldown_until is not null and v_row.cooldown_until > now() then
+    if v_row.status in ('STOP_ZONE_TRADED_UNVERIFIED','TARGET_ZONE_REACHED_UNVERIFIED') then
         v_message := coalesce(nullif(v_message,''), case
             when v_row.status = 'STOP_ZONE_TRADED_UNVERIFIED'
                 then 'PREVIOUS STOP ZONE TRADED. Verify the actual MT5 position/close. The system will not immediately issue a new BUY/SELL or another entry near the old stop.'
@@ -339,6 +344,8 @@ begin
         update public.lm_chart_trade_setups
            set last_analysis_created_at = v_row.last_analysis_created_at,
                observed_current_price = coalesce(v_price, observed_current_price),
+               last_stop_entry_price = coalesce(last_stop_entry_price, v_row.entry_price),
+               last_stop_price = coalesce(last_stop_price, v_row.stop_price),
                updated_at = now()
          where id = v_row.id;
         update public.lm_chart_trade_setups
@@ -356,11 +363,11 @@ begin
     v_new_setup := upper(coalesce(v_analysis->>'setup_status',''));
     v_new_entry := nullif(v_analysis->>'entry_price','')::numeric;
 
-    if v_previous_status = 'STOP_ZONE_TRADED_UNVERIFIED'
-       and v_row.stop_price is not null and v_row.entry_price is not null
+    if v_row.last_stop_price is not null
+       and v_row.last_stop_entry_price is not null
        and v_new_entry is not null then
-        v_old_risk := abs(v_row.entry_price - v_row.stop_price);
-        if v_old_risk > 0 and abs(v_new_entry - v_row.stop_price) < v_old_risk * 0.75 then
+        v_old_risk := abs(v_row.last_stop_entry_price - v_row.last_stop_price);
+        if v_old_risk > 0 and abs(v_new_entry - v_row.last_stop_price) < v_old_risk * 0.75 then
             v_message := 'NEW SETUP REJECTED: its proposed entry is too close to the previous stop zone. Wait for a materially new market structure; do not re-enter beside the old stop.';
             v_result := jsonb_set(v_analysis, '{signal}', to_jsonb('NO TRADE'::text), true);
             v_result := jsonb_set(v_result, '{setup_status}', to_jsonb('NO_SETUP'::text), true);
@@ -426,6 +433,8 @@ begin
             expires_at = v_expires_at,
             cooldown_until = null,
             entry_zone_reached_at = null,
+            last_stop_entry_price = null,
+            last_stop_price = null,
             updated_at = now()
         where id = v_row.id
         returning * into v_row;
