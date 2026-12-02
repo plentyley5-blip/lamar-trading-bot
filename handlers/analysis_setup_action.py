@@ -67,9 +67,32 @@ class handler(BaseHTTPRequestHandler):
             rows = _db_request("GET", "/rest/v1/lm_chart_trade_setups?" + query)
             if not isinstance(rows, list):
                 raise RuntimeError("Chart setup storage returned an invalid response.")
+            setup = rows[0] if rows else None
+            if isinstance(setup, dict) and str(setup.get("status", "")).upper() == "PENDING":
+                raw_expiry = str(setup.get("expires_at") or "").strip()
+                try:
+                    expiry = datetime.fromisoformat(raw_expiry.replace("Z", "+00:00"))
+                    if expiry.tzinfo is None:
+                        expiry = expiry.replace(tzinfo=timezone.utc)
+                except (TypeError, ValueError):
+                    expiry = None
+                if expiry is not None and datetime.now(timezone.utc) >= expiry.astimezone(timezone.utc):
+                    updated_at = datetime.now(timezone.utc).isoformat()
+                    patch_query = urllib.parse.urlencode({
+                        "id": "eq." + str(setup.get("id", "")),
+                        "updated_at": "eq." + str(setup.get("updated_at", "")),
+                        "select": "*",
+                    })
+                    changed = _db_request("PATCH", "/rest/v1/lm_chart_trade_setups?" + patch_query, {
+                        "status": "CANCEL_REQUIRED",
+                        "updated_at": updated_at,
+                        "revision": int(setup.get("revision") or 1) + 1,
+                    })
+                    if isinstance(changed, list) and changed:
+                        setup = changed[0]
             json_response(self, 200, {
                 "instrument": instrument,
-                "setup": rows[0] if rows else None,
+                "setup": setup,
             })
         except ValueError as exc:
             json_response(self, 400, {"error": str(exc)})
@@ -115,7 +138,7 @@ class handler(BaseHTTPRequestHandler):
                     json_response(self, 409, {"error": "This setup is not a pending order. Cancel or confirm that it was never placed in MT5."})
                     return
                 next_state = "CANCELLED"
-                confirmation = "User confirmed that the pending order was cancelled or was never placed in MT5."
+                confirmation = "User confirmed that no active pending order or position remains in MT5."
             elif action == "DISMISS_RECOMMENDATION":
                 if state != "RECOMMENDED":
                     json_response(self, 409, {"error": "Only an untaken market recommendation can be dismissed."})
