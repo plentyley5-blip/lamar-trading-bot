@@ -391,7 +391,7 @@ def apply_setup_lifecycle(previous, result, user_id, instrument, job_nonce):
         # entry was reached before treating a target touch as a completed trade.
         # When entry and target are both inside one M15 candle, the broker state
         # is ambiguous, so require a manual MT5 check rather than calling TP hit.
-        if status in {"PENDING", "CANCEL_REQUIRED"} and touches["entry_hit"]:
+        if status == "PENDING" and touches["entry_hit"]:
             new_state["status"] = "TRIGGERED"
             message = (
                 "PREVIOUS ENTRY LEVEL REACHED. This only confirms that the chart price touched the planned entry; "
@@ -405,6 +405,13 @@ def apply_setup_lifecycle(previous, result, user_id, instrument, job_nonce):
             message = (
                 "PENDING ENTRY MISSED. Price already reached the planned target area without reaching the entry. "
                 "Cancel the old pending order in MT5 (or confirm that it was never placed). Do not chase the move."
+            )
+            return _clear_new_trade(result, message, "CANCEL_REQUIRED"), new_state
+
+        if status == "CANCEL_REQUIRED":
+            message = (
+                "CANCELLATION / EXECUTION CHECK REQUIRED. The earlier pending recommendation may still exist at the broker. "
+                "Confirm in MT5 that no pending order and no open position remain before another setup is allowed."
             )
             return _clear_new_trade(result, message, "CANCEL_REQUIRED"), new_state
 
