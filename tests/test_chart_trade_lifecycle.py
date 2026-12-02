@@ -179,7 +179,7 @@ class ChartTradeLifecycleTests(unittest.TestCase):
         self.assertEqual(result["signal"], "NO TRADE")
         self.assertEqual(result["order_type"], "NONE")
         self.assertEqual(result["entry"], "")
-        self.assertTrue(any("Check MT5 for both pending orders and open positions" in x for x in result["warnings"]))
+        self.assertTrue(any("Confirm in MT5 that no pending order and no open position remain" in x for x in result["warnings"]))
 
     def test_cancel_required_pending_order_entry_touch_becomes_triggered(self):
         previous = pending_setup()
