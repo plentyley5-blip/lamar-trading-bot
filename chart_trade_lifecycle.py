@@ -290,6 +290,39 @@ def apply_setup_lifecycle(previous, result, user_id, instrument, job_nonce):
     last_time = str(previous.get("last_chart_bar_time") or "").strip()
     chart_advanced = _is_newer_chart(last_time, chart_time)
 
+    # Pending limits/stops expire by trade focus. Expiry never cancels a broker
+    # order; it moves the setup to CANCEL_REQUIRED until the user confirms MT5.
+    if status == "PENDING":
+        raw_expiry = str(previous.get("expires_at") or "").strip()
+        try:
+            expiry = datetime.fromisoformat(raw_expiry.replace("Z", "+00:00"))
+            if expiry.tzinfo is None:
+                expiry = expiry.replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            expiry = None
+        if expiry is not None and datetime.now(timezone.utc) >= expiry.astimezone(timezone.utc):
+            expired_state = dict(previous)
+            expired_state.update({
+                "status": "CANCEL_REQUIRED",
+                "last_job_nonce": str(job_nonce),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "revision": int(previous.get("revision") or 1) + 1,
+            })
+            result["previous_setup"] = {
+                "setup_id": previous.get("setup_id"),
+                "direction": previous.get("direction"),
+                "entry": previous.get("entry"),
+                "stop_loss": previous.get("stop_loss"),
+                "take_profit_1": previous.get("take_profit_1"),
+                "take_profit_2": previous.get("take_profit_2"),
+                "expires_at": raw_expiry,
+            }
+            message = (
+                "PENDING SETUP EXPIRED. The market did not return to the planned entry within its allowed window. "
+                "Cancel the old pending order in MT5, or confirm it was never placed. Do not chase the missed zone."
+            )
+            return _clear_new_trade(result, message, "CANCEL_REQUIRED"), expired_state
+
     # Active recommendations always take precedence over a newly generated idea.
     if status in ACTIVE_STATES:
         if not chart_advanced:
