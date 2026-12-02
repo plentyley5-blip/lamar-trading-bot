@@ -70,6 +70,16 @@ def load_chart_plan_context(user_id, instrument, trade_focus):
         "observed_current_price", "expires_at", "cooldown_until", "updated_at",
     }
     context = {key: row.get(key) for key in allowed if key in row}
+    if str(context.get("status", "")).upper() == "PENDING" and context.get("expires_at"):
+        try:
+            from datetime import datetime, timezone
+            expiry = datetime.fromisoformat(str(context["expires_at"]).replace("Z", "+00:00"))
+            if expiry.tzinfo is None:
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            if expiry <= datetime.now(timezone.utc):
+                context["status"] = "CANCEL_REQUIRED"
+        except (TypeError, ValueError):
+            context["status"] = "CANCEL_REQUIRED"
     cooldown = context.get("cooldown_until")
     if cooldown:
         try:
