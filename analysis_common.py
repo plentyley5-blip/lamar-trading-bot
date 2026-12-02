@@ -1,5 +1,6 @@
 import base64
 import json
+import math
 import os
 import random
 import urllib.error
@@ -1819,6 +1820,30 @@ def parse_completed_response(
         and stop_price > 0
         and tp1_price > 0
     )
+    if order_type in {"LIMIT", "STOP"} and observed_current_price > 0 and entry_price > 0:
+        entry_already_crossed = (
+            (signal == "BUY" and order_type == "LIMIT" and observed_current_price <= entry_price)
+            or (signal == "SELL" and order_type == "LIMIT" and observed_current_price >= entry_price)
+            or (signal == "BUY" and order_type == "STOP" and observed_current_price >= entry_price)
+            or (signal == "SELL" and order_type == "STOP" and observed_current_price <= entry_price)
+        )
+        if entry_already_crossed:
+            signal = "NO TRADE"
+            setup_status = "NO_SETUP"
+            order_type = "NONE"
+            crossed_warning = (
+                "PENDING ENTRY ALREADY CROSSED — NO NEW ORDER: the latest visible chart price "
+                "has already reached or crossed the proposed entry trigger. Do not place this "
+                "old level or chase price; wait for a separate, structurally confirmed setup."
+            )
+            if crossed_warning not in warnings:
+                warnings.append(crossed_warning)
+    if signal in {"BUY", "SELL"} and setup_status == "READY" and order_type == "MARKET" and observed_current_price <= 0:
+        setup_status = "WAITING"
+        order_type = "WAIT"
+        warnings.append(
+            "MARKET ENTRY WITHHELD: the latest visible market price could not be verified from the screenshot."
+        )
     if order_type in {"LIMIT", "STOP"} and not pending_fields_ready:
         order_type = "WAIT"
         if setup_status == "LATE ENTRY":
