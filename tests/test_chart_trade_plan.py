@@ -129,13 +129,20 @@ class ChartTradePlanTests(unittest.TestCase):
         }
         with patch.object(
             plans, "_request",
-            return_value={"decision": "NEW_PLAN_SAVED", "analysis": expected},
+            return_value={
+                "decision": "NEW_PLAN_SAVED",
+                "status": "PENDING",
+                "setup_id": "setup-123",
+                "analysis": expected,
+            },
         ) as request:
             result = plans.reconcile_chart_plan(
                 "user-1", "EURUSD", "SCALP",
                 {"signal": "BUY"}, "job-1", "2026-12-02T09:00:00Z",
             )
-        self.assertEqual(result, expected)
+        self.assertEqual(result["signal"], expected["signal"])
+        self.assertEqual(result["trade_lifecycle_status"], "PENDING")
+        self.assertEqual(result["trade_lifecycle_setup_id"], "setup-123")
         self.assertEqual(request.call_args.args[0], "POST")
         self.assertEqual(
             request.call_args.args[1],
