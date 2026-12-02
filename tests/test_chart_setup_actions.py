@@ -133,7 +133,7 @@ class ChartSetupActionTests(unittest.TestCase):
 
     def test_stop_touch_requires_explicit_no_active_position_confirmation(self):
         handler, response, row = invoke(
-            {"instrument": "EURUSD", "action": "CONFIRM_CLOSED"},
+            {"instrument": "EURUSD", "action": "CONFIRM_NO_ACTIVE"},
             "STOP_CONFIRM_REQUIRED",
         )
         self.assertEqual(handler.status, 200)
