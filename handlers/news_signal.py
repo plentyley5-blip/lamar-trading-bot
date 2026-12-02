@@ -1183,9 +1183,11 @@ def _setup_response(row, stage, *, message="", validation=None):
         elif state == "EXPIRED":
             headline = "PRE-NEWS SETUP EXPIRED"
         elif validation_state == "NOT_CONFIRMED":
-            headline = "POST-NEWS VALIDATION · ORIGINAL " + signal
+            headline = "POST-NEWS WAIT · NO TRADE"
+        elif validation_state == "WAITING_FOR_ACTUAL_DATA":
+            headline = "POST-NEWS WAIT · ACTUAL PENDING"
         else:
-            headline = "POST-NEWS CHECK · ORIGINAL " + signal
+            headline = "POST-NEWS CHECK · NO TRADE YET"
     elif stage == "LIVE_REACTION":
         headline = "INITIAL NEWS REACTION · " + signal + " ORDER HELD"
     response = {
@@ -1194,7 +1196,7 @@ def _setup_response(row, stage, *, message="", validation=None):
         "event_currency": row.get("event_currency", ""),
         "stage": stage,
         "signal": row.get("signal", "WAIT") if row.get("setup_status") == "CONFIRMED" else "WAIT",
-        "directional_outlook": row.get("signal", "WAIT") if row.get("setup_status") == "DIRECTIONAL_BIAS_ONLY" else "",
+        "directional_outlook": row.get("signal", "WAIT") if stage == "PRE_NEWS" and row.get("setup_status") == "DIRECTIONAL_BIAS_ONLY" else "",
         "confidence": int(row.get("confidence") or 0),
         "trend_structure": data.get("trend_structure", "Pre-news market structure recorded."),
         "event_bias": data.get("event_bias", "Directional pre-news bias recorded."),
@@ -1420,15 +1422,26 @@ def _validate_post_news(user_id, event, symbol, rows, event_dt, row, precomputed
         if signal in ("BUY", "SELL") and assessment.get("setup_qualified") is True
         else "Independent multi-timeframe confluence did not qualify a trade."
     )
+    message = (
+        "POST-NEWS WAIT — NO TRADE. The release move has not passed the independent M1/M5/M15, "
+        "event-reaction and price-level checks. Do not trade the old pre-news outlook."
+    )
+    current_payload = dict(_setup_payload_from_row(row))
+    current_payload.update({
+        "headline": "POST-NEWS WAIT · NO TRADE",
+        "trend_structure": assessment.get("trend_structure", ""),
+        "event_bias": assessment.get("event_bias", "No reliable post-release direction is confirmed."),
+        "reasons": assessment.get("reasons", []),
+        "current_price": fmt(current_price),
+        "warning": message,
+        "geopolitical_intelligence": assessment.get("geopolitical_intelligence", {}),
+    })
     saved = _patch_setup(row, {
         "confirmation_status": "NOT_CONFIRMED",
         "confirmation_payload": validation,
+        "setup_payload": current_payload,
         "execution_status": "NOT_QUEUED",
     })
-    message = (
-        "No trade. The post-release move has not passed the independent multi-timeframe and price-level checks. "
-        "LM Analyzer will keep reviewing fresh candles inside the confirmation window; do not trade the pre-news bias."
-    )
     return _setup_response(saved, "POST_NEWS", message=message, validation=validation)
 
 
