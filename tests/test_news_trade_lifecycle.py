@@ -320,6 +320,29 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         self.assertEqual(result["entry"], "")
         self.assertEqual(result["order_type"], "NONE")
 
+    def test_post_news_not_confirmed_displays_wait_not_the_pre_news_bias(self):
+        row = {
+            "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "instrument": "EURUSD",
+            "signal": "BUY",
+            "confidence": 88,
+            "setup_status": "DIRECTIONAL_BIAS_ONLY",
+            "order_type": "NONE",
+            "entry": None, "stop_loss": None,
+            "take_profit_1": None, "take_profit_2": None,
+            "confirmation_status": "NOT_CONFIRMED",
+            "setup_payload": {
+                "headline": "POST-NEWS WAIT · NO TRADE",
+                "event_bias": "No confirmed post-release edge.",
+                "warning": "No trade.",
+            },
+        }
+        result = news._setup_response(row, "POST_NEWS")
+        self.assertEqual(result["signal"], "WAIT")
+        self.assertEqual(result["directional_outlook"], "")
+        self.assertEqual(result["headline"], "POST-NEWS WAIT · NO TRADE")
+        self.assertEqual(result["entry"], "")
+
     def test_invalidated_setup_does_not_keep_displaying_old_sl_or_tp(self):
         row = {
             "id": "99999999-9999-9999-9999-999999999999",
