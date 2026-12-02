@@ -542,6 +542,13 @@ class handler(BaseHTTPRequestHandler):
                     "instrument": instrument,
                 })
                 return
+            if plan_status in {"STOP_ZONE_TRADED_UNVERIFIED", "TARGET_ZONE_REACHED_UNVERIFIED"}:
+                json_response(self, 409, {
+                    "error": "The chart traded through an exit level. Check MT5 and confirm that no pending order or open position remains in the trade-tracking card before starting another analysis.",
+                    "reason": "chart_setup_exit_confirmation_required",
+                    "instrument": instrument,
+                })
+                return
             if plan_status == "COOLDOWN":
                 cooldown = str(plan_context.get("cooldown_until") or "")
                 json_response(self, 429, {
