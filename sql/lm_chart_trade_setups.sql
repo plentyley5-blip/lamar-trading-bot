@@ -9,7 +9,7 @@ create table if not exists public.lm_chart_trade_setups (
     trade_focus text not null check (trade_focus in ('SCALP','DAY TRADE','SWING')),
     status text not null check (status in (
         'PENDING','RECOMMENDED','TRIGGERED','TARGET1_REACHED','TARGET2_REACHED',
-        'CANCEL_REQUIRED','STOPPED','INVALIDATED','CANCELLED','CLOSED'
+        'CANCEL_REQUIRED','STOP_CONFIRM_REQUIRED','STOPPED','INVALIDATED','CANCELLED','CLOSED'
     )),
     direction text not null check (direction in ('BUY','SELL')),
     order_type text not null check (order_type in ('MARKET','LIMIT','STOP')),
