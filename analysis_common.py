@@ -1811,6 +1811,7 @@ def parse_completed_response(
         if late_warning not in warnings:
             warnings.append(late_warning)
 
+    pending_order_requested = order_type in {"LIMIT", "STOP"}
     pending_fields_ready = bool(
         _clean_string(result.get("entry"))
         and _clean_string(result.get("stop_loss"))
@@ -1844,18 +1845,25 @@ def parse_completed_response(
         warnings.append(
             "MARKET ENTRY WITHHELD: the latest visible market price could not be verified from the screenshot."
         )
-    if order_type in {"LIMIT", "STOP"} and not pending_fields_ready:
+    if pending_order_requested and not pending_fields_ready:
         order_type = "WAIT"
         if setup_status == "LATE ENTRY":
             signal = "NO TRADE"
             setup_status = "NO_SETUP"
             order_type = "NONE"
         missing_level_warning = (
-            "PENDING ORDER WITHHELD: a defensible entry, stop-loss and TP1 were not all supplied. "
-            "Do not place an order from incomplete levels."
+            "PENDING ORDER WITHHELD: a readable latest price and complete exact entry, stop-loss "
+            "and TP1 values were not all supplied. The displayed levels have been cleared; do not place an order."
         )
         if missing_level_warning not in warnings:
             warnings.append(missing_level_warning)
+        if observed_current_price <= 0 or entry_price <= 0 or stop_price <= 0 or tp1_price <= 0:
+            result["entry"] = ""
+            result["stop_loss"] = ""
+            result["take_profit_1"] = ""
+            result["take_profit_2"] = ""
+            result["risk_reward"] = ""
+            entry_price = stop_price = tp1_price = tp2_price = 0.0
 
     if order_type in {"LIMIT", "STOP"}:
         pending_warning = (
