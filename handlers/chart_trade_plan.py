@@ -102,6 +102,16 @@ def load_chart_setup_for_ui(user_id, instrument):
         return None
     row = rows[0] if isinstance(rows[0], dict) else {}
     status = str(row.get("status", "NONE")).upper()
+    if status == "CLEAR" and row.get("cooldown_until"):
+        try:
+            from datetime import datetime, timezone
+            cooldown = datetime.fromisoformat(str(row["cooldown_until"]).replace("Z", "+00:00"))
+            if cooldown.tzinfo is None:
+                cooldown = cooldown.replace(tzinfo=timezone.utc)
+            if cooldown > datetime.now(timezone.utc):
+                status = "COOLDOWN"
+        except (TypeError, ValueError):
+            status = "COOLDOWN"
     if status == "PENDING" and row.get("expires_at"):
         try:
             from datetime import datetime, timezone
@@ -120,7 +130,7 @@ def load_chart_setup_for_ui(user_id, instrument):
     }
     visible_status = status_map.get(status, status)
     if visible_status not in {
-        "CLEAR", "RECOMMENDED", "PENDING", "TRIGGERED", "TARGET1_REACHED",
+        "CLEAR", "COOLDOWN", "RECOMMENDED", "PENDING", "TRIGGERED", "TARGET1_REACHED",
         "TARGET2_REACHED", "STOP_CONFIRM_REQUIRED", "CANCEL_REQUIRED",
     }:
         return None
