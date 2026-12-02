@@ -146,7 +146,7 @@ begin
         v_target_touched := false;
         if v_stop_touched then
             v_row.status := 'STOP_ZONE_TRADED_UNVERIFIED';
-            v_cooldown := case p_trade_focus
+            v_cooldown := case v_row.trade_focus
                 when 'SCALP' then interval '30 minutes'
                 when 'DAY TRADE' then interval '60 minutes'
                 else interval '4 hours'
@@ -184,14 +184,22 @@ begin
         v_result := jsonb_set(v_result, '{take_profit_1_price}', to_jsonb(coalesce(v_row.take_profit_1_price,0)), true);
         v_result := jsonb_set(v_result, '{take_profit_2_price}', to_jsonb(coalesce(v_row.take_profit_2_price,0)), true);
         v_result := jsonb_set(v_result, '{observed_current_price}', to_jsonb(coalesce(v_price,v_row.observed_current_price,0)), true);
-        v_message := case when v_row.status = 'PENDING'
-            then 'EXISTING PLAN PRESERVED. Re-uploading a chart does not create another pending order or change its direction/levels.'
+        v_message := case
+            when v_row.status = 'PENDING'
+                 and upper(coalesce(v_analysis->>'signal','')) in ('BUY','SELL')
+                 and upper(coalesce(v_analysis->>'signal','')) <> v_row.signal
+                then 'DIRECTION CHANGE WITHHELD. The latest re-upload suggested the opposite direction, but the original pending plan is still valid and remains unchanged. Do not open an opposite trade or duplicate order.'
+            when v_row.status = 'PENDING'
+                then 'EXISTING PLAN PRESERVED. Re-uploading a chart does not create another pending order or change its direction/levels.'
             else coalesce(nullif(v_message,''), 'ENTRY AREA REACHED — BROKER FILL UNVERIFIED. Check MT5 and do not place a duplicate order.')
         end;
         v_result := jsonb_set(v_result, '{plan_lifecycle_status}', to_jsonb(v_row.status), true);
         v_result := jsonb_set(v_result, '{plan_message}', to_jsonb(v_message), true);
         v_result := jsonb_set(v_result, '{warnings}',
             coalesce(v_result->'warnings','[]'::jsonb) || jsonb_build_array(v_message), true);
+        update public.lm_chart_trade_setups
+           set result_payload = v_result, updated_at = now()
+         where id = v_row.id;
         return jsonb_build_object('decision','PRESERVED_EXISTING_PLAN','status',v_row.status,'analysis',v_result,'message',v_message);
     end if;
 
@@ -222,6 +230,11 @@ begin
         update public.lm_chart_trade_setups
            set last_analysis_created_at = v_row.last_analysis_created_at,
                observed_current_price = coalesce(v_price, observed_current_price),
+               updated_at = now()
+         where id = v_row.id;
+        update public.lm_chart_trade_setups
+           set result_payload = v_result,
+               last_analysis_created_at = v_row.last_analysis_created_at,
                updated_at = now()
          where id = v_row.id;
         return jsonb_build_object('decision','COOLDOWN_BLOCKED','status',v_row.status,'analysis',v_result,'message',v_message);
