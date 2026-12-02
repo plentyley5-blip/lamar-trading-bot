@@ -1,0 +1,334 @@
+-- Persistent chart-analysis setup lifecycle.
+-- This records the app's proposed chart plan, NOT broker orders or MT5 fills.
+create table if not exists public.lm_chart_trade_setups (
+    id uuid primary key default gen_random_uuid(),
+    user_id uuid not null references auth.users(id) on delete cascade,
+    instrument text not null,
+    trade_focus text not null check (trade_focus in ('SCALP','DAY TRADE','SWING')),
+    status text not null default 'NONE' check (status in (
+        'NONE','PENDING','ENTRY_ZONE_REACHED_UNVERIFIED',
+        'STOP_ZONE_TRADED_UNVERIFIED','TARGET_ZONE_REACHED_UNVERIFIED',
+        'EXPIRED'
+    )),
+    signal text,
+    order_type text,
+    entry text,
+    stop_loss text,
+    take_profit_1 text,
+    take_profit_2 text,
+    entry_price numeric(24,10),
+    stop_price numeric(24,10),
+    take_profit_1_price numeric(24,10),
+    take_profit_2_price numeric(24,10),
+    observed_current_price numeric(24,10),
+    result_payload jsonb not null default '{}'::jsonb,
+    analysis_job_nonce text,
+    last_analysis_created_at timestamptz,
+    expires_at timestamptz,
+    cooldown_until timestamptz,
+    entry_zone_reached_at timestamptz,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    constraint lm_chart_trade_setups_scope_unique unique (user_id, instrument, trade_focus)
+);
+
+create index if not exists lm_chart_trade_setups_user_updated_idx
+    on public.lm_chart_trade_setups (user_id, updated_at desc);
+
+alter table public.lm_chart_trade_setups enable row level security;
+revoke all on table public.lm_chart_trade_setups from anon, authenticated, public;
+grant select, insert, update, delete on table public.lm_chart_trade_setups to service_role;
+
+create or replace function public.lm_reconcile_chart_trade_setup(
+    p_user_id uuid,
+    p_instrument text,
+    p_trade_focus text,
+    p_analysis jsonb,
+    p_job_nonce text,
+    p_job_created_at timestamptz
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+    v_row public.lm_chart_trade_setups%rowtype;
+    v_analysis jsonb := coalesce(p_analysis, '{}'::jsonb);
+    v_result jsonb;
+    v_message text := '';
+    v_decision text := 'NO_ACTIVE_PLAN';
+    v_price numeric;
+    v_entry numeric;
+    v_stop numeric;
+    v_tp1 numeric;
+    v_tp2 numeric;
+    v_new_entry numeric;
+    v_old_risk numeric;
+    v_new_signal text;
+    v_new_order text;
+    v_new_setup text;
+    v_entry_touched boolean := false;
+    v_stop_touched boolean := false;
+    v_target_touched boolean := false;
+    v_previous_status text := 'NONE';
+    v_is_new_valid boolean := false;
+    v_expires_at timestamptz;
+    v_cooldown interval;
+begin
+    if p_user_id is null or coalesce(trim(p_instrument), '') = ''
+       or p_trade_focus not in ('SCALP','DAY TRADE','SWING') then
+        raise exception 'Invalid chart plan scope';
+    end if;
+
+    insert into public.lm_chart_trade_setups (
+        user_id, instrument, trade_focus, status, result_payload
+    ) values (
+        p_user_id, upper(trim(p_instrument)), p_trade_focus, 'NONE', '{}'::jsonb
+    ) on conflict (user_id, instrument, trade_focus) do nothing;
+
+    select * into v_row
+      from public.lm_chart_trade_setups
+     where user_id = p_user_id
+       and instrument = upper(trim(p_instrument))
+       and trade_focus = p_trade_focus
+     for update;
+
+    if p_job_created_at is not null
+       and v_row.last_analysis_created_at is not null
+       and p_job_created_at < v_row.last_analysis_created_at then
+        return jsonb_build_object(
+            'decision', 'STALE_ANALYSIS_IGNORED',
+            'status', v_row.status,
+            'analysis', v_row.result_payload,
+            'message', 'A newer analysis has already updated this instrument plan.'
+        );
+    end if;
+
+    v_previous_status := v_row.status;
+    v_price := nullif(v_analysis->>'observed_current_price','')::numeric;
+    v_entry := v_row.entry_price;
+    v_stop := v_row.stop_price;
+    v_tp1 := v_row.take_profit_1_price;
+
+    -- Expire stale pending/reached plans according to the selected horizon.
+    if v_row.status in ('PENDING','ENTRY_ZONE_REACHED_UNVERIFIED')
+       and v_row.expires_at is not null and v_row.expires_at <= now() then
+        v_row.status := 'EXPIRED';
+        v_row.cooldown_until := null;
+        update public.lm_chart_trade_setups
+           set status = 'EXPIRED', updated_at = now()
+         where id = v_row.id;
+        v_message := 'The previous chart plan expired. Cancel any pending order manually in your broker before considering another setup.';
+    end if;
+
+    -- Advance the saved plan using the newest visible chart price. These are
+    -- price-level observations only; they do not confirm a broker fill/close.
+    if v_row.status = 'PENDING' and v_price is not null and v_row.entry_price is not null then
+        v_entry_touched :=
+            (v_row.signal = 'BUY' and v_row.order_type = 'LIMIT' and v_price <= v_row.entry_price)
+            or (v_row.signal = 'SELL' and v_row.order_type = 'LIMIT' and v_price >= v_row.entry_price)
+            or (v_row.signal = 'BUY' and v_row.order_type = 'STOP' and v_price >= v_row.entry_price)
+            or (v_row.signal = 'SELL' and v_row.order_type = 'STOP' and v_price <= v_row.entry_price)
+            or v_row.order_type = 'MARKET';
+        if v_entry_touched then
+            v_row.status := 'ENTRY_ZONE_REACHED_UNVERIFIED';
+            v_row.entry_zone_reached_at := now();
+            v_message := 'The latest chart price reached the saved entry area. This does NOT confirm an MT5 fill. Check your broker, and do not place a second order.';
+        end if;
+    end if;
+
+    if v_row.status = 'ENTRY_ZONE_REACHED_UNVERIFIED' and v_price is not null then
+        v_stop_touched :=
+            (v_row.signal = 'BUY' and v_row.stop_price is not null and v_price <= v_row.stop_price)
+            or (v_row.signal = 'SELL' and v_row.stop_price is not null and v_price >= v_row.stop_price);
+        v_target_touched :=
+            (v_row.signal = 'BUY' and v_row.take_profit_1_price is not null and v_price >= v_row.take_profit_1_price)
+            or (v_row.signal = 'SELL' and v_row.take_profit_1_price is not null and v_price <= v_row.take_profit_1_price);
+        if v_stop_touched then
+            v_row.status := 'STOP_ZONE_TRADED_UNVERIFIED';
+            v_cooldown := case p_trade_focus
+                when 'SCALP' then interval '30 minutes'
+                when 'DAY TRADE' then interval '60 minutes'
+                else interval '4 hours'
+            end;
+            v_row.cooldown_until := now() + v_cooldown;
+            v_message := 'The chart price traded through the saved stop level. This is NOT confirmation that your broker stopped out the position. Verify MT5; no replacement or opposite setup is issued during the cooldown.';
+        elsif v_target_touched then
+            v_row.status := 'TARGET_ZONE_REACHED_UNVERIFIED';
+            v_cooldown := case p_trade_focus
+                when 'SCALP' then interval '15 minutes'
+                when 'DAY TRADE' then interval '30 minutes'
+                else interval '1 hour'
+            end;
+            v_row.cooldown_until := now() + v_cooldown;
+            v_message := 'The chart price reached the saved TP1 area. This is NOT confirmation of a broker close. Verify MT5 before considering another setup.';
+        end if;
+    end if;
+
+    if v_row.status in ('PENDING','ENTRY_ZONE_REACHED_UNVERIFIED') then
+        v_row.observed_current_price := coalesce(v_price, v_row.observed_current_price);
+        v_row.last_analysis_created_at := coalesce(p_job_created_at, v_row.last_analysis_created_at);
+        v_row.analysis_job_nonce := coalesce(p_job_nonce, v_row.analysis_job_nonce);
+        v_row.updated_at := now();
+        update public.lm_chart_trade_setups
+           set status = v_row.status,
+               observed_current_price = v_row.observed_current_price,
+               entry_zone_reached_at = v_row.entry_zone_reached_at,
+               last_analysis_created_at = v_row.last_analysis_created_at,
+               analysis_job_nonce = v_row.analysis_job_nonce,
+               updated_at = now()
+         where id = v_row.id;
+
+        v_result := coalesce(v_row.result_payload, v_analysis);
+        v_result := jsonb_set(v_result, '{signal}', to_jsonb(v_row.signal), true);
+        v_result := jsonb_set(v_result, '{setup_status}', to_jsonb('WAITING'::text), true);
+        v_result := jsonb_set(v_result, '{order_type}',
+            to_jsonb(case when v_row.status = 'PENDING' then v_row.order_type else 'WAIT' end), true);
+        v_result := jsonb_set(v_result, '{entry}', to_jsonb(coalesce(v_row.entry,'')), true);
+        v_result := jsonb_set(v_result, '{stop_loss}', to_jsonb(coalesce(v_row.stop_loss,'')), true);
+        v_result := jsonb_set(v_result, '{take_profit_1}', to_jsonb(coalesce(v_row.take_profit_1,'')), true);
+        v_result := jsonb_set(v_result, '{take_profit_2}', to_jsonb(coalesce(v_row.take_profit_2,'')), true);
+        v_result := jsonb_set(v_result, '{entry_price}', to_jsonb(coalesce(v_row.entry_price,0)), true);
+        v_result := jsonb_set(v_result, '{stop_price}', to_jsonb(coalesce(v_row.stop_price,0)), true);
+        v_result := jsonb_set(v_result, '{take_profit_1_price}', to_jsonb(coalesce(v_row.take_profit_1_price,0)), true);
+        v_result := jsonb_set(v_result, '{take_profit_2_price}', to_jsonb(coalesce(v_row.take_profit_2_price,0)), true);
+        v_result := jsonb_set(v_result, '{observed_current_price}', to_jsonb(coalesce(v_price,v_row.observed_current_price,0)), true);
+        v_message := case when v_row.status = 'PENDING'
+            then 'EXISTING PLAN PRESERVED. Re-uploading a chart does not create another pending order or change its direction/levels.'
+            else coalesce(nullif(v_message,''), 'ENTRY AREA REACHED — BROKER FILL UNVERIFIED. Check MT5 and do not place a duplicate order.')
+        end;
+        v_result := jsonb_set(v_result, '{plan_lifecycle_status}', to_jsonb(v_row.status), true);
+        v_result := jsonb_set(v_result, '{plan_message}', to_jsonb(v_message), true);
+        v_result := jsonb_set(v_result, '{warnings}',
+            coalesce(v_result->'warnings','[]'::jsonb) || jsonb_build_array(v_message), true);
+        return jsonb_build_object('decision','PRESERVED_EXISTING_PLAN','status',v_row.status,'analysis',v_result,'message',v_message);
+    end if;
+
+    if v_row.status in ('STOP_ZONE_TRADED_UNVERIFIED','TARGET_ZONE_REACHED_UNVERIFIED')
+       and v_row.cooldown_until is not null and v_row.cooldown_until > now() then
+        v_message := coalesce(nullif(v_message,''), case
+            when v_row.status = 'STOP_ZONE_TRADED_UNVERIFIED'
+                then 'PREVIOUS STOP ZONE TRADED. Verify the actual MT5 position/close. The system will not immediately issue a new BUY/SELL or another entry near the old stop.'
+            else 'PREVIOUS TARGET ZONE REACHED. Verify the actual MT5 position/close before a new setup.'
+        end);
+        v_result := jsonb_set(v_analysis, '{signal}', to_jsonb('NO TRADE'::text), true);
+        v_result := jsonb_set(v_result, '{setup_status}', to_jsonb('NO_SETUP'::text), true);
+        v_result := jsonb_set(v_result, '{order_type}', to_jsonb('NONE'::text), true);
+        v_result := jsonb_set(v_result, '{entry}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{stop_loss}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{take_profit_1}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{take_profit_2}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{risk_reward}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{plan_lifecycle_status}', to_jsonb(v_row.status), true);
+        v_result := jsonb_set(v_result, '{plan_message}', to_jsonb(v_message), true);
+        v_result := jsonb_set(v_result, '{warnings}',
+            coalesce(v_result->'warnings','[]'::jsonb) || jsonb_build_array(v_message), true);
+        v_row.last_analysis_created_at := coalesce(p_job_created_at, v_row.last_analysis_created_at);
+        update public.lm_chart_trade_setups
+           set last_analysis_created_at = v_row.last_analysis_created_at,
+               observed_current_price = coalesce(v_price, observed_current_price),
+               updated_at = now()
+         where id = v_row.id;
+        return jsonb_build_object('decision','COOLDOWN_BLOCKED','status',v_row.status,'analysis',v_result,'message',v_message);
+    end if;
+
+    -- After cooldown, a replacement must be materially away from the previous
+    -- stop. This prevents the AI from putting a new limit beside the old SL.
+    v_new_signal := upper(coalesce(v_analysis->>'signal',''));
+    v_new_order := upper(coalesce(v_analysis->>'order_type',''));
+    v_new_setup := upper(coalesce(v_analysis->>'setup_status',''));
+    v_new_entry := nullif(v_analysis->>'entry_price','')::numeric;
+
+    if v_previous_status = 'STOP_ZONE_TRADED_UNVERIFIED'
+       and v_row.stop_price is not null and v_row.entry_price is not null
+       and v_new_entry is not null then
+        v_old_risk := abs(v_row.entry_price - v_row.stop_price);
+        if v_old_risk > 0 and abs(v_new_entry - v_row.stop_price) < v_old_risk * 0.75 then
+            v_message := 'NEW SETUP REJECTED: its proposed entry is too close to the previous stop zone. Wait for a materially new market structure; do not re-enter beside the old stop.';
+            v_result := jsonb_set(v_analysis, '{signal}', to_jsonb('NO TRADE'::text), true);
+            v_result := jsonb_set(v_result, '{setup_status}', to_jsonb('NO_SETUP'::text), true);
+            v_result := jsonb_set(v_result, '{order_type}', to_jsonb('NONE'::text), true);
+            v_result := jsonb_set(v_result, '{entry}', to_jsonb(''::text), true);
+            v_result := jsonb_set(v_result, '{stop_loss}', to_jsonb(''::text), true);
+            v_result := jsonb_set(v_result, '{take_profit_1}', to_jsonb(''::text), true);
+            v_result := jsonb_set(v_result, '{take_profit_2}', to_jsonb(''::text), true);
+            v_result := jsonb_set(v_result, '{risk_reward}', to_jsonb(''::text), true);
+            v_result := jsonb_set(v_result, '{plan_lifecycle_status}', to_jsonb('COOLDOWN_BLOCKED'), true);
+            v_result := jsonb_set(v_result, '{plan_message}', to_jsonb(v_message), true);
+            v_result := jsonb_set(v_result, '{warnings}',
+                coalesce(v_result->'warnings','[]'::jsonb) || jsonb_build_array(v_message), true);
+            return jsonb_build_object('decision','REENTRY_TOO_CLOSE_TO_OLD_STOP','status',v_row.status,'analysis',v_result,'message',v_message);
+        end if;
+    end if;
+
+    v_is_new_valid := v_new_signal in ('BUY','SELL')
+        and v_new_setup in ('READY','WAITING','LATE ENTRY')
+        and v_new_order in ('LIMIT','STOP','MARKET')
+        and coalesce(v_price,0) > 0
+        and coalesce(v_new_entry,0) > 0
+        and coalesce(nullif(v_analysis->>'stop_price','')::numeric,0) > 0
+        and coalesce(nullif(v_analysis->>'take_profit_1_price','')::numeric,0) > 0;
+
+    if v_is_new_valid then
+        -- Recheck trigger side at the persistence boundary as a defence-in-depth gate.
+        if (v_new_signal = 'BUY' and v_new_order = 'LIMIT' and v_price <= v_new_entry)
+           or (v_new_signal = 'SELL' and v_new_order = 'LIMIT' and v_price >= v_new_entry)
+           or (v_new_signal = 'BUY' and v_new_order = 'STOP' and v_price >= v_new_entry)
+           or (v_new_signal = 'SELL' and v_new_order = 'STOP' and v_price <= v_new_entry) then
+            v_is_new_valid := false;
+            v_message := 'ENTRY ALREADY CROSSED — no pending order was saved. Wait for a new confirmed setup.';
+        end if;
+    end if;
+
+    if v_is_new_valid then
+        v_expires_at := case p_trade_focus
+            when 'SCALP' then now() + interval '4 hours'
+            when 'DAY TRADE' then now() + interval '24 hours'
+            else now() + interval '7 days'
+        end;
+        update public.lm_chart_trade_setups set
+            status = case when v_new_order = 'MARKET' then 'ENTRY_ZONE_REACHED_UNVERIFIED' else 'PENDING' end,
+            signal = v_new_signal,
+            order_type = v_new_order,
+            entry = coalesce(v_analysis->>'entry',''),
+            stop_loss = coalesce(v_analysis->>'stop_loss',''),
+            take_profit_1 = coalesce(v_analysis->>'take_profit_1',''),
+            take_profit_2 = coalesce(v_analysis->>'take_profit_2',''),
+            entry_price = v_new_entry,
+            stop_price = nullif(v_analysis->>'stop_price','')::numeric,
+            take_profit_1_price = nullif(v_analysis->>'take_profit_1_price','')::numeric,
+            take_profit_2_price = nullif(v_analysis->>'take_profit_2_price','')::numeric,
+            observed_current_price = v_price,
+            result_payload = v_analysis,
+            analysis_job_nonce = p_job_nonce,
+            last_analysis_created_at = coalesce(p_job_created_at, now()),
+            expires_at = v_expires_at,
+            cooldown_until = null,
+            entry_zone_reached_at = case when v_new_order = 'MARKET' then now() else null end,
+            updated_at = now()
+        where id = v_row.id
+        returning * into v_row;
+        v_message := case when v_new_order = 'MARKET'
+            then 'MARKET SETUP SAVED FOR THIS ANALYSIS. Broker execution/fill is not connected; verify MT5. Re-uploading will not create a duplicate position.'
+            else 'NEW PENDING PLAN SAVED. This is a suggested level, not a broker order. Re-uploading the chart will preserve this plan until it expires or price-level evidence changes its state.'
+        end;
+        v_result := jsonb_set(v_analysis, '{plan_lifecycle_status}', to_jsonb(v_row.status), true);
+        v_result := jsonb_set(v_result, '{plan_message}', to_jsonb(v_message), true);
+        v_result := jsonb_set(v_result, '{warnings}',
+            coalesce(v_analysis->'warnings','[]'::jsonb) || jsonb_build_array(v_message), true);
+        update public.lm_chart_trade_setups set result_payload = v_result where id = v_row.id;
+        return jsonb_build_object('decision','NEW_PLAN_SAVED','status',v_row.status,'analysis',v_result,'message',v_message);
+    end if;
+
+    v_result := v_analysis;
+    if v_message <> '' then
+        v_result := jsonb_set(v_result, '{warnings}',
+            coalesce(v_result->'warnings','[]'::jsonb) || jsonb_build_array(v_message), true);
+    end if;
+    v_result := jsonb_set(v_result, '{plan_lifecycle_status}', to_jsonb(coalesce(v_row.status,'NONE')), true);
+    return jsonb_build_object('decision','NO_PLAN_SAVED','status',coalesce(v_row.status,'NONE'),'analysis',v_result,'message',v_message);
+end;
+$$;
+
+revoke all on function public.lm_reconcile_chart_trade_setup(uuid,text,text,jsonb,text,timestamptz) from public, anon, authenticated;
+grant execute on function public.lm_reconcile_chart_trade_setup(uuid,text,text,jsonb,text,timestamptz) to service_role;
