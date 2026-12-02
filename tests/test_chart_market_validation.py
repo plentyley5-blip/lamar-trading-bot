@@ -71,8 +71,9 @@ class ChartMarketValidationTests(unittest.TestCase):
             {"status": "UNSUPPORTED", "message": "No verified symbol."},
             "DAY TRADE",
         )
-        self.assertEqual(result["signal"], "NO TRADE")
-        self.assertEqual(result["market_validation_status"], "UNSUPPORTED")
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["market_validation_status"], "SCREENSHOT_ONLY")
+        self.assertTrue(any("LIMITED MARKET VERIFICATION" in item for item in result["warnings"]))
 
     def test_valid_buy_passes_and_risk_reward_is_recomputed(self):
         result = validate_chart_analysis(buy_result(), market_context(), "SCALP")
@@ -178,7 +179,7 @@ class ChartMarketValidationTests(unittest.TestCase):
 
     def test_buy_stop_must_be_below_latest_confirmed_swing_low(self):
         result = validate_chart_analysis(
-            buy_result(stop_price=1.0998, stop_loss="1.0998"),
+            buy_result(stop_price=1.0997, stop_loss="1.0997"),
             market_context(),
             "SCALP",
         )
