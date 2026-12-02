@@ -17,6 +17,7 @@ create table if not exists public.lm_chart_trade_setups (
     stop_loss numeric(24,10) not null,
     take_profit_1 numeric(24,10) not null,
     take_profit_2 numeric(24,10),
+    expires_at timestamptz,
     last_chart_bar_time text,
     last_observed_current_price numeric(24,10),
     last_observed_15m_high numeric(24,10),
@@ -36,6 +37,9 @@ create table if not exists public.lm_chart_trade_setups (
     ),
     constraint lm_chart_trade_setups_one_per_user_instrument unique (user_id, instrument)
 );
+
+alter table public.lm_chart_trade_setups
+    add column if not exists expires_at timestamptz;
 
 create index if not exists lm_chart_trade_setups_user_status_idx
     on public.lm_chart_trade_setups (user_id, status, updated_at desc);
