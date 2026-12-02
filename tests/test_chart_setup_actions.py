@@ -18,6 +18,7 @@ class DummyHandler:
         }
         self.rfile = io.BytesIO(raw)
         self.wfile = io.BytesIO()
+        self.path = "/api/router?instrument=EURUSD"
         self.status = None
         self.response_headers = []
 
@@ -61,7 +62,37 @@ def invoke(body, existing_state):
     return handler, json.loads(handler.wfile.getvalue().decode("utf-8")), rows[0]
 
 
+def invoke_get(existing_rows):
+    handler = DummyHandler({})
+    rows = existing_rows
+
+    def fake_db(method, path, payload=None):
+        if method == "GET":
+            return rows
+        raise AssertionError("GET endpoint must not write to storage")
+
+    with (
+        patch.object(endpoint, "extract_bearer_token", return_value="valid-token"),
+        patch.object(endpoint, "verify_access_token", return_value={"id": USER}),
+        patch.object(endpoint, "_db_request", side_effect=fake_db),
+    ):
+        endpoint.handler.do_GET(handler)
+    return handler, json.loads(handler.wfile.getvalue().decode("utf-8"))
+
+
 class ChartSetupActionTests(unittest.TestCase):
+    def test_get_returns_only_the_signed_in_users_tracked_setup(self):
+        row = {"user_id": USER, "instrument": "EURUSD", "status": "PENDING"}
+        handler, response = invoke_get([row])
+        self.assertEqual(handler.status, 200)
+        self.assertEqual(response["setup"]["status"], "PENDING")
+        self.assertEqual(response["instrument"], "EURUSD")
+
+    def test_get_returns_null_when_user_has_no_setup_for_instrument(self):
+        handler, response = invoke_get([])
+        self.assertEqual(handler.status, 200)
+        self.assertIsNone(response["setup"])
+
     def test_cancel_pending_requires_pending_state_and_marks_cancelled(self):
         handler, response, row = invoke(
             {"instrument": "EURUSD", "action": "CANCEL_PENDING"},
