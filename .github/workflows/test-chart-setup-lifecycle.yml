@@ -22,8 +22,11 @@ jobs:
       - name: Parse chart setup migration
         run: python -c "from pglast import parse_sql; parse_sql(open('sql/lm_chart_trade_setups.sql', encoding='utf-8').read()); print('Chart setup migration syntax parsed')"
       - name: Compile chart analysis and lifecycle services
-        run: python -m py_compile analysis_common.py handlers/analysis_worker.py handlers/chart_trade_plan.py
+        run: python -m py_compile analysis_common.py handlers/analysis_worker.py handlers/analysis_submit.py handlers/analysis_setup_action.py handlers/chart_trade_plan.py api/router.py
       - name: Run chart-analysis decision tests
         run: python -m unittest discover -s tests -p "test_chart_analysis_decisions.py" -v
       - name: Run chart trade-plan memory tests
         run: python -m unittest discover -s tests -p "test_chart_trade_plan.py" -v
+      - name: Import shared API router and setup action
+        run: python -c "from api import router; assert 'analysis_setup_action' in router.HANDLERS; print('Chart setup tracker route registered')"
+
