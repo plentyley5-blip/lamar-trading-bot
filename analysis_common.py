@@ -493,6 +493,16 @@ new. Do not treat a repeat screenshot as permission to create another trade.
   STOP_TOUCHED. Do not immediately create another order at or near the old
   stop. A fresh setup requires a materially new structure and a distinct
   entry area.
+- Respect the server-supplied expires_at for a pending LIMIT/STOP. If that
+  time has passed without a verified entry touch, the pending idea has expired:
+  choose CANCEL_EXISTING, do not extend the old order, and do not chase price.
+  The user must confirm the old order is cancelled or was never placed.
+- Review every visible M15 candle after last_chart_bar_time, not only the
+  newest candle, for entry, stop and target touches. If a pending entry was
+  never touched but TP1/TP2 was already reached, the order is missed and must
+  be cancelled; do not keep waiting for a stale retrace or re-enter near the
+  target. If entry and stop/target are touched within the same candle and the
+  sequence cannot be proven, return UNCERTAIN and require the user to check MT5.
 - If the new chart contradicts the prior direction but does not clearly prove
   the prior setup invalid, choose UNCERTAIN and keep the prior setup protected.
   Never flip BUY to SELL or SELL to BUY just because the model sees a new
