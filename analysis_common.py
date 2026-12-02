@@ -480,6 +480,11 @@ proof that an order was placed or filled at the broker.
 When PRIOR SETUP CONTEXT exists, you MUST review it before proposing anything
 new. Do not treat a repeat screenshot as permission to create another trade.
 
+- If PRIOR SETUP CONTEXT status is RECONCILIATION_REQUIRED, the user has not yet
+  confirmed that recommendations created before lifecycle tracking are clear
+  from MT5. Choose UNCERTAIN, return WAIT / NO TRADE, and do not generate
+  Entry, Stop Loss, Take Profit or any pending order. The server blocks a new
+  setup until the user confirms MT5 is clear for this instrument.
 - If the prior setup is PENDING and its entry has not been reached and its
   structural invalidation has not occurred, choose MAINTAIN_EXISTING. Keep
   its original direction, entry, stop and targets. Do not move the limit
