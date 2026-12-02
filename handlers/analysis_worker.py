@@ -278,8 +278,19 @@ def save_chart_trade_setup(previous, state):
 def _ai_prior_setup_context(row):
     if not isinstance(row, dict):
         return {"status": "NONE"}
+    status = str(row.get("status", "")).upper()
+    if status == "CLEAR":
+        instruction = (
+            "The user explicitly confirmed that no older LM Analyzer pending order or position remains in MT5 for this instrument. "
+            "There is no active tracked setup. You may propose one NEW_SETUP only if all chart, price and risk checks pass."
+        )
+    else:
+        instruction = (
+            "This prior setup takes priority. Do not create a duplicate or reverse trade. "
+            "Only report a new setup after the prior one is terminal and a materially distinct setup is visible."
+        )
     return {
-        "status": str(row.get("status", "")),
+        "status": status,
         "direction": str(row.get("direction", "")),
         "trade_focus": str(row.get("trade_focus", "")),
         "order_type": str(row.get("order_type", "")),
@@ -291,10 +302,7 @@ def _ai_prior_setup_context(row):
         "last_chart_bar_time": str(row.get("last_chart_bar_time") or ""),
         "last_observed_current_price": row.get("last_observed_current_price"),
         "revision": int(row.get("revision") or 1),
-        "instruction": (
-            "This prior setup takes priority. Do not create a duplicate or reverse trade. "
-            "Only report a new setup after the prior one is terminal and a materially distinct setup is visible."
-        ),
+        "instruction": instruction,
     }
 
 
