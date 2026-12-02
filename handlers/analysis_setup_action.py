@@ -8,6 +8,7 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler
 from datetime import datetime, timezone
 
@@ -29,8 +30,8 @@ def _db_request(method, path, payload=None):
         "Accept": "application/json",
         "Content-Type": "application/json",
     }
-    if method == "PATCH":
-        headers["Prefer"] = "return=representation"
+    if method in {"POST", "PATCH"}:
+        headers["Prefer"] = "return=representation" if method == "PATCH" else "resolution=ignore-duplicates,return=representation"
     data = None if payload is None else json.dumps(payload, separators=(",", ":")).encode("utf-8")
     request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
     try:
@@ -116,7 +117,7 @@ class handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length).decode("utf-8"))
             instrument = validate_instrument(body.get("instrument"))
             action = str(body.get("action", "")).strip().upper()
-            if action not in {"CANCEL_PENDING", "CONFIRM_CLOSED", "DISMISS_RECOMMENDATION", "CONFIRM_TAKEN", "CONFIRM_NO_ACTIVE"}:
+            if action not in {"INITIALIZE_CLEAN", "CANCEL_PENDING", "CONFIRM_CLOSED", "DISMISS_RECOMMENDATION", "CONFIRM_TAKEN", "CONFIRM_NO_ACTIVE"}:
                 json_response(self, 400, {"error": "Unsupported chart setup action."})
                 return
 
@@ -127,7 +128,73 @@ class handler(BaseHTTPRequestHandler):
                 "limit": "1",
             })
             rows = _db_request("GET", "/rest/v1/lm_chart_trade_setups?" + query)
-            if not isinstance(rows, list) or not rows:
+            if not isinstance(rows, list):
+                raise RuntimeError("Chart setup storage returned an invalid response.")
+
+            if action == "INITIALIZE_CLEAN":
+                if rows:
+                    current = rows[0]
+                    state = str(current.get("status", "")).upper()
+                    if state == "CLEAR":
+                        json_response(self, 200, {
+                            "status": "confirmed",
+                            "instrument": instrument,
+                            "setup_status": "CLEAR",
+                            "message": "MT5 reconciliation was already completed for this instrument.",
+                        })
+                    else:
+                        json_response(self, 409, {
+                            "error": "A tracked setup already exists. Resolve it before initializing a clean baseline."
+                        })
+                    return
+                confirmed_at = datetime.now(timezone.utc).isoformat()
+                clean_payload = {
+                    "setup_id": str(uuid.uuid4()),
+                    "user_id": user_id,
+                    "instrument": instrument,
+                    "trade_focus": "DAY TRADE",
+                    "status": "CLEAR",
+                    "direction": "NONE",
+                    "order_type": "NONE",
+                    "entry": None,
+                    "stop_loss": None,
+                    "take_profit_1": None,
+                    "take_profit_2": None,
+                    "expires_at": None,
+                    "last_chart_bar_time": "",
+                    "last_observed_current_price": None,
+                    "last_observed_15m_high": None,
+                    "last_observed_15m_low": None,
+                    "last_job_nonce": "user-confirmed-clean-" + str(uuid.uuid4()),
+                    "revision": 1,
+                    "metadata": {
+                        "clean_baseline": True,
+                        "user_confirmation": {
+                            "action": "INITIALIZE_CLEAN",
+                            "confirmed_at": confirmed_at,
+                            "note": "User confirmed no earlier LM Analyzer pending order or open position remains in MT5 for this instrument.",
+                        },
+                    },
+                }
+                created = _db_request(
+                    "POST",
+                    "/rest/v1/lm_chart_trade_setups?on_conflict=user_id,instrument",
+                    clean_payload,
+                )
+                if not isinstance(created, list) or not created:
+                    json_response(self, 409, {
+                        "error": "Another request initialized or changed this instrument. Refresh the setup panel before continuing."
+                    })
+                    return
+                json_response(self, 200, {
+                    "status": "confirmed",
+                    "instrument": instrument,
+                    "setup_status": "CLEAR",
+                    "message": "MT5 reconciliation saved. No older active LM Analyzer order or position was declared. You may now request a fresh chart setup.",
+                })
+                return
+
+            if not rows:
                 json_response(self, 404, {"error": "No tracked setup exists for this instrument."})
                 return
             current = rows[0]
