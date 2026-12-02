@@ -46,10 +46,10 @@ def _query(**params):
 
 
 def load_chart_plan_context(user_id, instrument, trade_focus):
-    """Read the single saved plan for this user/instrument/trade-focus scope."""
+    """Read the single saved plan for this user/instrument, across all focuses."""
     path = "/rest/v1/lm_chart_trade_setups?" + _query(
         select=(
-            "status,signal,order_type,entry,stop_loss,take_profit_1,take_profit_2,"
+            "trade_focus,status,signal,order_type,entry,stop_loss,take_profit_1,take_profit_2,"
             "entry_price,stop_price,take_profit_1_price,take_profit_2_price,"
             "observed_current_price,expires_at,cooldown_until,updated_at"
         ),
@@ -104,7 +104,7 @@ def plan_context_summary(context):
     if not isinstance(context, dict):
         return {"status": "NONE"}
     fields = (
-        "status", "signal", "order_type", "entry", "stop_loss",
+        "trade_focus", "status", "signal", "order_type", "entry", "stop_loss",
         "take_profit_1", "take_profit_2", "entry_price", "stop_price",
         "take_profit_1_price", "take_profit_2_price",
         "observed_current_price", "expires_at", "cooldown_until",
