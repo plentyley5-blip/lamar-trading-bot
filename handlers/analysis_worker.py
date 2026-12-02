@@ -632,7 +632,9 @@ class handler(BaseHTTPRequestHandler):
             # Reconcile the new analysis with the previous stored setup.
             # If another worker updated the same instrument concurrently, the
             # compare-and-swap below fails closed rather than publishing a duplicate.
-            original_result = dict(result)
+            # The user's selected trade focus is authoritative. Do not let
+            # a model-inferred horizon silently extend or shorten a pending order.
+            result["trade_horizon"] = str(trade_focus).upper()
             result, next_setup_state = apply_setup_lifecycle(
                 previous_setup,
                 result,
