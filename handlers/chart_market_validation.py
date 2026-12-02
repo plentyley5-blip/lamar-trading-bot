@@ -292,6 +292,75 @@ def _price(value):
     return parsed if parsed is not None and parsed > 0 else None
 
 
+def _validate_screenshot_only(result, market_context):
+    """Conservative fallback for instruments absent from the configured OHLC feed.
+
+    This mode checks arithmetic and order geometry only. It explicitly does
+    not claim independent trend, ATR, spread or broker-price verification.
+    """
+    signal = str(result.get("signal") or "").upper()
+    setup = str(result.get("setup_status") or "").upper()
+    order_type = str(result.get("order_type") or "").upper()
+    result["market_data_status"] = "UNSUPPORTED"
+    result["market_validation_status"] = "SCREENSHOT_ONLY"
+    result["market_validation_reasons"] = [
+        "No independent Twelve Data symbol is configured; only exact chart levels and order geometry were checked."
+    ]
+    if signal not in {"BUY", "SELL"} or setup not in {"READY", "WAITING", "LATE ENTRY"} or order_type not in {"MARKET", "LIMIT", "STOP"}:
+        return result
+
+    current = _price(result.get("observed_current_price"))
+    entry = _price(result.get("entry_price"))
+    stop = _price(result.get("stop_price"))
+    target = _price(result.get("take_profit_1_price"))
+    target2 = _price(result.get("take_profit_2_price"))
+    if None in (current, entry, stop, target):
+        return _reject(result, "This instrument has no independent candle feed and the screenshot does not provide complete exact numeric levels. No trade is issued.", "SCREENSHOT_ONLY_INCOMPLETE")
+
+    if signal == "BUY" and not (stop < entry < target):
+        return _reject(result, "BUY levels are invalid: require SL below entry and TP1 above entry.", "INVALID_LEVEL_GEOMETRY")
+    if signal == "SELL" and not (target < entry < stop):
+        return _reject(result, "SELL levels are invalid: require TP1 below entry and SL above entry.", "INVALID_LEVEL_GEOMETRY")
+    if target2 is not None and not (target2 > target if signal == "BUY" else target2 < target):
+        return _reject(result, "TP2 must be farther in the trade direction than TP1.", "INVALID_TARGET_SEQUENCE")
+
+    risk = abs(entry - stop)
+    ratio = abs(target - entry) / risk if risk > 0 else 0.0
+    if ratio < 1.25:
+        return _reject(result, "TP1 offers less than 1.25 reward-to-risk based on the exact proposed prices.", "POOR_RISK_REWARD")
+
+    distance = abs(entry - current)
+    if order_type == "MARKET" and distance > 0.30 * risk:
+        result["setup_status"] = "WAITING"
+        result["order_type"] = "WAIT"
+        result["market_validation_status"] = "SCREENSHOT_ONLY_ENTRY_TOO_FAR"
+        result["market_validation_reasons"] = ["Screenshot reference price is too far from the proposed market entry relative to stop risk."]
+    elif order_type in {"LIMIT", "STOP"}:
+        correct_side = (
+            (signal == "BUY" and order_type == "LIMIT" and entry < current)
+            or (signal == "SELL" and order_type == "LIMIT" and entry > current)
+            or (signal == "BUY" and order_type == "STOP" and entry > current)
+            or (signal == "SELL" and order_type == "STOP" and entry < current)
+        )
+        if not correct_side:
+            return _reject(result, "Pending entry is already crossed or positioned on the wrong side of the screenshot reference price.", "ENTRY_ALREADY_CROSSED")
+        if distance > 2.0 * risk:
+            result["setup_status"] = "WAITING"
+            result["order_type"] = "WAIT"
+            result["market_validation_status"] = "SCREENSHOT_ONLY_ENTRY_TOO_FAR"
+            result["market_validation_reasons"] = ["Pending entry is more than twice the proposed stop risk away from the screenshot reference price; no return to that level is assumed."]
+
+    warnings = result.get("warnings")
+    if not isinstance(warnings, list):
+        warnings = []
+    warning = "LIMITED MARKET VERIFICATION: this instrument has no configured Twelve Data candle feed. Levels were checked arithmetically against the uploaded screenshot only; trend, volatility and live broker price were not independently verified."
+    if warning not in warnings:
+        warnings.append(warning)
+    result["warnings"] = warnings
+    result["risk_reward"] = "1:{}".format(round(ratio, 2))
+    return result
+
+
 def validate_chart_analysis(result, market_context, trade_focus):
     """Hard-check trade geometry, recency, volatility and independently observed trend."""
     if not isinstance(result, dict):
@@ -304,12 +373,14 @@ def validate_chart_analysis(result, market_context, trade_focus):
     result["market_data_as_of"] = str(market_context.get("as_of") or "")
     result["market_data_status"] = data_status
 
-    # Some supported app instruments (for example synthetic indices) are not
-    # configured in Twelve Data. Keep their chart read visible but do not call
-    # the proposal independently validated. Executable levels are withheld.
+    # Unsupported symbols keep a conservative screenshot-only path so that
+    # existing instruments do not disappear from the Analyzer. A configured
+    # symbol with stale/unavailable provider data fails closed.
+    if data_status == "UNSUPPORTED":
+        return _validate_screenshot_only(result, market_context)
     if data_status != "READY":
         message = str(market_context.get("message") or "No fresh independent market reference is available.")
-        return _reject(result, message + " The screenshots may still be reviewed, but no actionable trade is issued.", "UNAVAILABLE" if data_status == "UNAVAILABLE" else "UNSUPPORTED")
+        return _reject(result, message + " Refresh the market feed and analyse again; no actionable trade is issued.", "UNAVAILABLE")
 
     frames = market_context.get("timeframes") or {}
     frame_4h = frames.get("4H") or {}
