@@ -86,6 +86,27 @@ class ChartTradePlanTests(unittest.TestCase):
                 {"status": "UNINITIALIZED", "legacy_reconciled": False},
             )
 
+    def test_expired_pending_plan_requires_cancellation_instead_of_replacement(self):
+        with patch.object(plans, "_request", return_value=[{
+            "legacy_reconciled": True,
+            "trade_focus": "SCALP",
+            "status": "PENDING",
+            "expires_at": "2020-01-01T00:00:00Z",
+        }]):
+            context = plans.load_chart_plan_context("user-1", "EURUSD", "SCALP")
+        self.assertEqual(context["status"], "CANCEL_REQUIRED")
+
+    def test_active_stop_cooldown_blocks_analysis(self):
+        from datetime import datetime, timedelta, timezone
+        cooldown_until = (datetime.now(timezone.utc) + timedelta(minutes=20)).isoformat()
+        with patch.object(plans, "_request", return_value=[{
+            "legacy_reconciled": True,
+            "status": "CLEAR",
+            "cooldown_until": cooldown_until,
+        }]):
+            context = plans.load_chart_plan_context("user-1", "EURUSD", "SCALP")
+        self.assertEqual(context["status"], "COOLDOWN")
+
     def test_prompt_context_exposes_only_saved_plan_fields(self):
         context = plans.plan_context_summary({
             "status": "ENTRY_ZONE_REACHED_UNVERIFIED",
