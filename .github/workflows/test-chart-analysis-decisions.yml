@@ -1,14 +1,21 @@
 name: LM chart analysis decision tests
 
 on:
+  push:
+    branches:
+      - fix/chart-analysis-trade-lifecycle
   pull_request:
     branches:
       - main
     paths:
       - "analysis_common.py"
+      - "chart_trade_lifecycle.py"
       - "handlers/analysis_worker.py"
+      - "sql/lm_chart_trade_setups.sql"
       - "tests/test_chart_analysis_decisions.py"
+      - "tests/test_chart_trade_lifecycle.py"
       - ".github/workflows/test-chart-analysis-decisions.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -21,5 +28,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Compile chart analysis modules
+        run: python -m py_compile analysis_common.py chart_trade_lifecycle.py handlers/analysis_worker.py
       - name: Run chart analysis decision tests
         run: python -m unittest discover -s tests -p "test_chart_analysis_decisions.py" -v
+      - name: Run trade lifecycle tests
+        run: python -m unittest discover -s tests -p "test_chart_trade_lifecycle.py" -v
