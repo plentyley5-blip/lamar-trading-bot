@@ -277,7 +277,13 @@ def save_chart_trade_setup(previous, state):
 
 def _ai_prior_setup_context(row):
     if not isinstance(row, dict):
-        return {"status": "NONE"}
+        return {
+            "status": "RECONCILIATION_REQUIRED",
+            "instruction": (
+                "No lifecycle baseline exists for this instrument. Do not recommend BUY, SELL, Entry, Stop or Targets. "
+                "Return WAIT/NO TRADE until the user checks MT5 and confirms all older LM Analyzer orders and positions are clear."
+            ),
+        }
     status = str(row.get("status", "")).upper()
     if status == "CLEAR":
         instruction = (
