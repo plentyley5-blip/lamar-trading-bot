@@ -40,6 +40,12 @@ class ChartAnalysisDecisionTests(unittest.TestCase):
             "news_fundamental_risk": "No current news verified from the screenshots.",
             "setup_status": "READY",
             "order_type": "MARKET",
+            "setup_review_action": "NEW_SETUP",
+            "observed_previous_setup_event": "NONE",
+            "observed_current_price": "1.0800",
+            "observed_latest_15m_high": "1.0810",
+            "observed_latest_15m_low": "1.0790",
+            "observed_latest_15m_time": "2026-12-02T12:15:00Z",
             "warnings": [],
         }
         result.update(overrides)
@@ -67,6 +73,12 @@ class ChartAnalysisDecisionTests(unittest.TestCase):
             "chart_patterns",
             "crt_analysis",
             "trade_horizon",
+            "setup_review_action",
+            "observed_previous_setup_event",
+            "observed_current_price",
+            "observed_latest_15m_high",
+            "observed_latest_15m_low",
+            "observed_latest_15m_time",
         }.issubset(required))
 
     def test_unusable_screenshot_blocks_trade_and_explains_retake(self):
