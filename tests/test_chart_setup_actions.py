@@ -90,6 +90,16 @@ class ChartSetupActionTests(unittest.TestCase):
         self.assertEqual(response["setup_status"], "CLOSED")
         self.assertEqual(row["status"], "CLOSED")
 
+    def test_stop_touch_requires_explicit_no_active_position_confirmation(self):
+        handler, response, row = invoke(
+            {"instrument": "EURUSD", "action": "CONFIRM_CLOSED"},
+            "STOP_CONFIRM_REQUIRED",
+        )
+        self.assertEqual(handler.status, 200)
+        self.assertEqual(response["setup_status"], "CLOSED")
+        self.assertEqual(row["status"], "CLOSED")
+        self.assertIn("no active position remains", response["message"])
+
     def test_close_confirmation_does_not_close_a_pending_order(self):
         handler, response, row = invoke(
             {"instrument": "EURUSD", "action": "CONFIRM_CLOSED"},
