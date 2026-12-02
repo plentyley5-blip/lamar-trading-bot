@@ -298,6 +298,47 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         save.assert_called_once()
 
 
+    def test_pre_news_response_displays_wait_and_keeps_bias_as_outlook(self):
+        row = {
+            "id": "88888888-8888-8888-8888-888888888888",
+            "instrument": "EURUSD",
+            "signal": "BUY",
+            "confidence": 88,
+            "setup_status": "DIRECTIONAL_BIAS_ONLY",
+            "order_type": "NONE",
+            "entry": None, "stop_loss": None,
+            "take_profit_1": None, "take_profit_2": None,
+            "setup_payload": {
+                "headline": "PRE-NEWS BUY OUTLOOK ONLY",
+                "event_bias": "Directional bias — BUY: informational only.",
+                "warning": "Not an entry.",
+            },
+        }
+        result = news._setup_response(row, "PRE_NEWS")
+        self.assertEqual(result["signal"], "WAIT")
+        self.assertEqual(result["directional_outlook"], "BUY")
+        self.assertEqual(result["entry"], "")
+        self.assertEqual(result["order_type"], "NONE")
+
+    def test_invalidated_setup_does_not_keep_displaying_old_sl_or_tp(self):
+        row = {
+            "id": "99999999-9999-9999-9999-999999999999",
+            "instrument": "EURUSD",
+            "signal": "SELL",
+            "confidence": 90,
+            "setup_status": "INVALIDATED",
+            "order_type": "SELL_STOP",
+            "entry": 1.099, "stop_loss": 1.102,
+            "take_profit_1": 1.094, "take_profit_2": 1.092,
+            "setup_payload": {"headline": "Old plan withdrawn."},
+        }
+        result = news._setup_response(row, "POST_NEWS", message="Stop touched.")
+        self.assertEqual(result["signal"], "WAIT")
+        self.assertEqual(result["entry"], "")
+        self.assertEqual(result["stop_loss"], "")
+        self.assertEqual(result["take_profit_1"], "")
+        self.assertEqual(result["take_profit_2"], "")
+
     def test_pre_news_bias_can_never_qualify_as_a_trade(self):
         result = news.qualify_signal({
             "stage": "PRE_NEWS",
@@ -320,6 +361,37 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         })
         self.assertFalse(result["setup_qualified"])
         self.assertEqual(result["qualification_score"], 0)
+
+    def test_assessment_loader_requests_shared_500_bar_m1_history(self):
+        now = datetime.now(news.TZ).replace(second=0, microsecond=0)
+        raw = []
+        for i in range(500):
+            stamp = now - timedelta(minutes=500 - i)
+            price = 1.1000 + i * 0.00001
+            raw.append({
+                "time": stamp.isoformat(),
+                "open": price - 0.000005,
+                "high": price + 0.00002,
+                "low": price - 0.00002,
+                "close": price,
+            })
+        snapshot = {
+            "candles": raw,
+            "updated_at": now.isoformat(),
+            "stale": False,
+        }
+        with (
+            patch.object(news, "read_shared_cache", side_effect=RuntimeError("cache miss")),
+            patch.object(news, "claim_shared_cache_refresh", return_value=True),
+            patch.object(news, "claim_provider_credits", return_value=1),
+            patch.object(news, "_candles", return_value=snapshot) as provider,
+            patch.object(news, "write_shared_cache") as cache_write,
+        ):
+            rows, age = news.load_news_assessment_candles("EURUSD")
+        self.assertEqual(len(rows), 500)
+        self.assertLessEqual(age, 180)
+        provider.assert_called_once_with("EURUSD", "1min", "", outputsize=500)
+        cache_write.assert_called_once()
 
     def test_extended_m1_history_aggregates_into_closed_m5_and_m15_trends(self):
         start = self.event_at - timedelta(minutes=500)
