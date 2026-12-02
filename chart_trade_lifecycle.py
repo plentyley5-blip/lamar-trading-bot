@@ -17,6 +17,7 @@ ACTIVE_STATES = {
     "TARGET1_REACHED",
     "TARGET2_REACHED",
     "CANCEL_REQUIRED",
+    "STOP_CONFIRM_REQUIRED",
 }
 TERMINAL_STATES = {"STOPPED", "INVALIDATED", "CANCELLED", "CLOSED"}
 
@@ -318,12 +319,20 @@ def apply_setup_lifecycle(previous, result, user_id, instrument, job_nonce):
         })
 
         if touches["stop_hit"]:
-            new_state["status"] = "STOPPED"
+            # A pending order whose invalidation is reached must be cancelled
+            # at the broker. A triggered/recommended trade needs confirmation
+            # that no open position remains. Never release the setup lock from
+            # screenshot evidence alone.
+            if status == "PENDING":
+                new_state["status"] = "CANCEL_REQUIRED"
+                status_message = "The pending setup's invalidation/stop level was traded before a verified fill. Cancel the old pending order in MT5."
+            else:
+                new_state["status"] = "STOP_CONFIRM_REQUIRED"
+                status_message = "The chart traded through the stop level. Confirm in MT5 that the position is closed or was never opened before requesting another setup."
             message = (
-                "PREVIOUS SETUP STOP LEVEL TRADED. The original idea is stopped/invalidated; "
-                "do not re-enter the same direction at the old stop area. Previous entry {} / stop {}. "
-                "Verify the actual broker order/position in MT5."
-            ).format(previous.get("entry"), previous.get("stop_loss"))
+                "PREVIOUS SETUP STOP LEVEL TRADED. {} Previous entry {} / stop {}. "
+                "No replacement order is allowed until you confirm the broker state."
+            ).format(status_message, previous.get("entry"), previous.get("stop_loss"))
             result["previous_setup"] = {
                 "setup_id": previous.get("setup_id"),
                 "direction": previous.get("direction"),
@@ -332,7 +341,7 @@ def apply_setup_lifecycle(previous, result, user_id, instrument, job_nonce):
                 "take_profit_1": previous.get("take_profit_1"),
                 "take_profit_2": previous.get("take_profit_2"),
             }
-            return _clear_new_trade(result, message, "STOPPED"), new_state
+            return _clear_new_trade(result, message, new_state["status"]), new_state
 
         if touches["tp2_hit"]:
             new_state["status"] = "TARGET2_REACHED"
