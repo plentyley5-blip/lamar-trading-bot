@@ -49,6 +49,35 @@ class handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         json_response(self, 204, {})
 
+    def do_GET(self):
+        try:
+            user = verify_access_token(extract_bearer_token(self))
+            user_id = str(user.get("id", "")).strip() if isinstance(user, dict) else ""
+            if not user_id:
+                json_response(self, 401, {"error": "A valid signed-in account is required."})
+                return
+            params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            instrument = validate_instrument((params.get("instrument") or [""])[0])
+            query = urllib.parse.urlencode({
+                "user_id": "eq." + user_id,
+                "instrument": "eq." + instrument,
+                "select": "*",
+                "limit": "1",
+            })
+            rows = _db_request("GET", "/rest/v1/lm_chart_trade_setups?" + query)
+            if not isinstance(rows, list):
+                raise RuntimeError("Chart setup storage returned an invalid response.")
+            json_response(self, 200, {
+                "instrument": instrument,
+                "setup": rows[0] if rows else None,
+            })
+        except ValueError as exc:
+            json_response(self, 400, {"error": str(exc)})
+        except RuntimeError as exc:
+            json_response(self, 503, {"error": str(exc)})
+        except Exception:
+            json_response(self, 500, {"error": "The tracked chart setup could not be loaded."})
+
     def do_POST(self):
         try:
             user = verify_access_token(extract_bearer_token(self))
