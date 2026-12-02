@@ -91,7 +91,7 @@ class ChartTradeLifecycleTests(unittest.TestCase):
         self.assertEqual(result["order_type"], "WAIT")
         self.assertTrue(any("does NOT prove your broker filled" in x for x in result["warnings"]))
 
-    def test_stop_touch_ends_prior_setup_and_suppresses_a_new_signal(self):
+    def test_pending_stop_touch_requires_confirmation_that_no_order_or_position_remains(self):
         previous = pending_setup()
         newer = analysis(
             observed_current_price="1.0765",
@@ -102,11 +102,29 @@ class ChartTradeLifecycleTests(unittest.TestCase):
         result, state = apply_setup_lifecycle(
             previous, newer, USER_ID, INSTRUMENT, "job-2"
         )
-        self.assertEqual(state["status"], "CANCEL_REQUIRED")
+        self.assertEqual(state["status"], "STOP_CONFIRM_REQUIRED")
         self.assertEqual(result["signal"], "NO TRADE")
         self.assertEqual(result["order_type"], "NONE")
         self.assertEqual(result["entry"], "")
-        self.assertTrue(any("Cancel the old pending order" in x for x in result["warnings"]))
+        self.assertTrue(any("Check MT5 for both pending orders and open positions" in x for x in result["warnings"]))
+
+    def test_cancel_required_pending_order_entry_touch_becomes_triggered(self):
+        previous = pending_setup()
+        previous["status"] = "CANCEL_REQUIRED"
+        previous["last_chart_bar_time"] = "2026-12-02T12:15:00Z"
+        newer = analysis(
+            observed_current_price="1.0805",
+            observed_latest_15m_high="1.0810",
+            observed_latest_15m_low="1.0790",
+            observed_latest_15m_time="2026-12-02T12:30:00Z",
+        )
+        result, state = apply_setup_lifecycle(
+            previous, newer, USER_ID, INSTRUMENT, "job-2"
+        )
+        self.assertEqual(state["status"], "TRIGGERED")
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["order_type"], "WAIT")
+        self.assertTrue(any("does NOT prove your broker filled" in x for x in result["warnings"]))
 
     def test_stop_touch_after_entry_requires_close_confirmation_before_new_setup(self):
         previous = pending_setup()
