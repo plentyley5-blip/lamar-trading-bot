@@ -26,6 +26,11 @@ class ChartAnalysisDecisionTests(unittest.TestCase):
             "trade_idea": "Buy a confirmed retest of support.",
             "higher_timeframe_context": "4H structure is bullish.",
             "lower_timeframe_confirmation": "15M retest is holding.",
+            "observed_current_price": 1.0810,
+            "entry_price": 1.0800,
+            "stop_price": 1.0770,
+            "take_profit_1_price": 1.0860,
+            "take_profit_2_price": 1.0900,
             "entry": "1.0800",
             "stop_loss": "1.0770",
             "take_profit_1": "1.0860",
@@ -119,6 +124,51 @@ class ChartAnalysisDecisionTests(unittest.TestCase):
         self.assertEqual(result["order_type"], "NONE")
         self.assertEqual(result["entry"], "")
         self.assertTrue(any("NO SECOND-CHANCE ORDER" in item for item in result["warnings"]))
+
+    def test_pending_limit_is_rejected_after_its_entry_was_crossed(self):
+        result = self.parse(self.make_result(
+            signal="BUY",
+            setup_status="WAITING",
+            order_type="LIMIT",
+            observed_current_price=1.0790,
+            entry_price=1.0800,
+        ))
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["setup_status"], "NO_SETUP")
+        self.assertEqual(result["order_type"], "NONE")
+        self.assertEqual(result["entry"], "")
+        self.assertTrue(any("PENDING ENTRY ALREADY CROSSED" in item for item in result["warnings"]))
+
+    def test_pending_order_is_withheld_when_latest_price_is_unreadable(self):
+        result = self.parse(self.make_result(
+            signal="BUY",
+            setup_status="WAITING",
+            order_type="LIMIT",
+            observed_current_price=0,
+        ))
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["setup_status"], "WAITING")
+        self.assertEqual(result["order_type"], "WAIT")
+        self.assertTrue(any("PENDING ORDER WITHHELD" in item for item in result["warnings"]))
+
+    def test_sell_limit_must_be_above_current_price(self):
+        valid = self.parse(self.make_result(
+            signal="SELL",
+            setup_status="WAITING",
+            order_type="LIMIT",
+            observed_current_price=1.0700,
+            entry_price=1.0800,
+        ))
+        crossed = self.parse(self.make_result(
+            signal="SELL",
+            setup_status="WAITING",
+            order_type="LIMIT",
+            observed_current_price=1.0810,
+            entry_price=1.0800,
+        ))
+        self.assertEqual(valid["order_type"], "LIMIT")
+        self.assertEqual(crossed["order_type"], "NONE")
+        self.assertEqual(crossed["signal"], "NO TRADE")
 
     def test_pending_order_requires_entry_stop_and_tp1(self):
         result = self.parse(self.make_result(
