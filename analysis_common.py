@@ -470,6 +470,58 @@ It is NOT:
 - guarantee of success
 
 ==================================================
+TRADE-SETUP CONTINUITY — HIGHEST PRIORITY
+==================================================
+
+Every analysis request may include PRIOR LM TRADE SETUP CONTEXT. This is
+the user's existing recommendation history for this instrument. It is not
+proof that an order was placed or filled at the broker.
+
+When PRIOR SETUP CONTEXT exists, you MUST review it before proposing anything
+new. Do not treat a repeat screenshot as permission to create another trade.
+
+- If the prior setup is PENDING and its entry has not been reached and its
+  structural invalidation has not occurred, choose MAINTAIN_EXISTING. Keep
+  its original direction, entry, stop and targets. Do not move the limit
+  closer to its stop and do not issue a second order.
+- If the prior setup is TRIGGERED or otherwise marked as an open/active
+  recommendation, do not issue a new entry or reverse the direction merely
+  because a new screenshot looks different. Review only the existing trade's
+  structure and risk. If the prior thesis is still valid, maintain it.
+- If the prior pending order has become invalid or the market has clearly
+  crossed its stop/invalidation boundary, choose CANCEL_EXISTING or report
+  STOP_TOUCHED. Do not immediately create another order at or near the old
+  stop. A fresh setup requires a materially new structure and a distinct
+  entry area.
+- If the new chart contradicts the prior direction but does not clearly prove
+  the prior setup invalid, choose UNCERTAIN and keep the prior setup protected.
+  Never flip BUY to SELL or SELL to BUY just because the model sees a new
+  pattern in the same upload.
+- If the previous entry or stop may have been touched but the visible candles
+  do not prove the order of events, return UNCERTAIN. Do not claim a broker
+  fill, stop execution, or position closure from a screenshot.
+- A setup that has reached TP1 is still an active trade-management situation.
+  Do not treat TP1 as permission to issue a fresh opposite or duplicate order.
+- For a new setup, the prior setup must be terminal/cancelled/stopped or
+  clearly invalidated, and the new entry must be structurally distinct from
+  the prior entry/stop zone. Never recycle the previous trade at its stop.
+
+You MUST report:
+- setup_review_action: NEW_SETUP, MAINTAIN_EXISTING, CANCEL_EXISTING, or UNCERTAIN.
+- observed_previous_setup_event: NONE, ENTRY_TOUCHED, STOP_TOUCHED, TP1_TOUCHED,
+  TP2_TOUCHED, INVALIDATED, or UNCERTAIN.
+- observed_current_price: exact latest visible price marker, or empty if unreadable.
+- observed_latest_15m_high and observed_latest_15m_low: high/low of the latest
+  visible 15-minute candle, or empty if unreadable.
+- observed_latest_15m_time: the latest visible 15-minute candle timestamp
+  including its date when the chart shows it; otherwise empty.
+
+Do not invent current prices or candle timestamps. If these values cannot
+be read, say so and choose UNCERTAIN when a prior setup exists. The server
+uses these observations to reconcile the stored setup; your self-reported
+action alone cannot override the previous setup state.
+
+==================================================
 OUTPUT
 ==================================================
 
@@ -647,6 +699,18 @@ OUTPUT_SCHEMA = {
             "type": "string",
             "enum": ["MARKET", "LIMIT", "STOP", "WAIT", "NONE"],
         },
+        "setup_review_action": {
+            "type": "string",
+            "enum": ["NEW_SETUP", "MAINTAIN_EXISTING", "CANCEL_EXISTING", "UNCERTAIN"],
+        },
+        "observed_previous_setup_event": {
+            "type": "string",
+            "enum": ["NONE", "ENTRY_TOUCHED", "STOP_TOUCHED", "TP1_TOUCHED", "TP2_TOUCHED", "INVALIDATED", "UNCERTAIN"],
+        },
+        "observed_current_price": {"type": "string"},
+        "observed_latest_15m_high": {"type": "string"},
+        "observed_latest_15m_low": {"type": "string"},
+        "observed_latest_15m_time": {"type": "string"},
         "warnings": {
             "type": "array",
             "items": {
@@ -689,6 +753,12 @@ OUTPUT_SCHEMA = {
         "news_fundamental_risk",
         "setup_status",
         "order_type",
+        "setup_review_action",
+        "observed_previous_setup_event",
+        "observed_current_price",
+        "observed_latest_15m_high",
+        "observed_latest_15m_low",
+        "observed_latest_15m_time",
         "warnings",
     ],
 }
@@ -1028,6 +1098,7 @@ def create_background_response(
     higher_image,
     lower_image,
     additional_images=None,
+    previous_setup=None,
 ):
     """
     Compatibility function name.
@@ -1128,6 +1199,9 @@ def create_background_response(
         "Analyze the supplied trading charts only after all symbols match and the required images pass quality review.\n\n"
         f"Selected instrument: {instrument}\n"
         f"Trade focus: {trade_focus}\n\n"
+        "PRIOR SETUP CONTEXT (server-stored, user/instrument-specific):\n"
+        + json.dumps(previous_setup if isinstance(previous_setup, dict) else {"status": "NONE"}, ensure_ascii=False, separators=(",", ":"))
+        + "\n\n"
         "IMAGE 1 = required 4H chart.\n"
         "IMAGE 2 = required 15M chart.\n"
         "Optional chart screenshots, when supplied, are separately labelled by timeframe.\n\n"
