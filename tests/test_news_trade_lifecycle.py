@@ -293,6 +293,47 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         save.assert_called_once()
 
 
+    def test_pre_news_bias_can_never_qualify_as_a_trade(self):
+        result = news.qualify_signal({
+            "stage": "PRE_NEWS",
+            "signal": "BUY",
+            "confidence": 99,
+            "verified_factors": ["PRICE_STRUCTURE", "TREND_ALIGNMENT", "MOMENTUM"],
+            "severe_conflict": False,
+        })
+        self.assertFalse(result["setup_qualified"])
+        self.assertEqual(result["confirmed_factors"], [])
+
+    def test_llm_claims_do_not_count_without_server_verified_factors(self):
+        result = news.qualify_signal({
+            "stage": "POST_NEWS",
+            "signal": "BUY",
+            "confidence": 95,
+            "confirmed_factors": ["PRICE_STRUCTURE", "MOMENTUM", "EVENT_REACTION"],
+            "verified_factors": [],
+            "severe_conflict": False,
+        })
+        self.assertFalse(result["setup_qualified"])
+        self.assertEqual(result["qualification_score"], 0)
+
+    def test_extended_m1_history_aggregates_into_closed_m5_and_m15_trends(self):
+        start = self.event_at - timedelta(minutes=500)
+        rows = []
+        for i in range(500):
+            price = 1.1000 + i * 0.00001
+            rows.append({
+                "time": start + timedelta(minutes=i),
+                "open": price - 0.000005,
+                "high": price + 0.00002,
+                "low": price - 0.00002,
+                "close": price,
+            })
+        context = news.multi_timeframe_context(rows)
+        self.assertGreaterEqual(context["m5_bars"], 90)
+        self.assertGreaterEqual(context["m15_bars"], 30)
+        self.assertEqual(context["m5_trend"], "BUY")
+        self.assertEqual(context["m15_trend"], "BUY")
+
     def test_pending_order_type_matches_bias_and_entry_side(self):
         self.assertEqual(news._order_type("BUY", 1.102, 1.101), "BUY_STOP")
         self.assertEqual(news._order_type("BUY", 1.100, 1.101), "BUY_LIMIT")
