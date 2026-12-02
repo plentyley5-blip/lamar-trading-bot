@@ -1473,6 +1473,10 @@ def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_ass
     stored = _load_setup(user_id, event_key, symbol)
     if stored and stored.get("setup_status") != "GENERATING":
         stored = _ensure_saved_ai_zones(user_id, event, symbol, rows, stored)
+    if stored:
+        stored, stop_message = _monitor_published_setup(stored, rows)
+        if stop_message:
+            return _setup_response(stored, "POST_NEWS", message=stop_message)
     if now < signal_time:
         if stored and stored.get("setup_status") not in ("GENERATING",):
             return _setup_response(stored, "PRE_NEWS", message="The pre-news signal has already been generated and stored.")
@@ -1484,7 +1488,7 @@ def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_ass
             "setup_status": "WAITING_FOR_T_MINUS_5", "order_type": "NONE",
             "seconds_until_signal": max(0, int((signal_time-now).total_seconds())),
             "event_at": _iso(event_dt),
-            "warning": "Live AI chart-zone review is available before T-5. The directional news signal and any trade levels remain scheduled for T-5.",
+            "warning": "Live chart-zone review is available before T-5. T-5 provides an informational outlook only; executable levels are withheld until post-release confirmation.",
             "current_price": fmt(rows[-1]["close"]), "market_data_age_seconds": market_age,
             "key_zones": zone_snapshot.get("key_zones", []),
             "key_zones_status": zone_snapshot.get("key_zones_status", "NOT_ANALYSED"),
@@ -1533,7 +1537,7 @@ def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_ass
         if stored:
             return _setup_response(
                 stored, "LIVE_REACTION",
-                message="The first five minutes after release are reserved for price-reaction review. Any pending order is placed and managed by you manually in MT5.",
+                message="The first five minutes after release are reserved for price-reaction review. No trade plan is issued during this period; wait for fresh M1/M5/M15 confirmation.",
                 validation={"status": "WAITING_FOR_INITIAL_REACTION"},
             )
         return {
@@ -1549,17 +1553,17 @@ def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_ass
             "instrument": symbol, "stage": "POST_NEWS", "signal": "UPCOMING",
             "confidence": 0, "setup_status": "PRE_NEWS_SETUP_MISSED",
             "headline": "NO PRE-NEWS SETUP",
-            "warning": "No original pre-news setup exists for this event/instrument. Post-news is confirmation-only and will not create a new trade.",
+            "warning": "No pre-news outlook was stored for this event/instrument. The system will not invent a late signal or trade plan.",
             "event_at": _iso(event_dt),
         }
     if stored.get("setup_status") == "GENERATING":
         return _setup_response(stored, "POST_NEWS", message="The original pre-news setup is still being prepared. No post-news replacement is allowed.")
     if stored.get("setup_status") == "GENERATION_FAILED":
         return _setup_response(stored, "POST_NEWS", message="The pre-news model did not complete successfully. No late post-news trade will be invented.")
-    if stored.get("setup_status") == "DIRECTIONAL_BIAS_ONLY":
-        return _setup_response(stored, "POST_NEWS", message="The pre-news bias was recorded, but no executable pending-order levels passed validation. Post-news cannot create new levels.")
     if stored.get("setup_status") in ("CONFIRMED", "INVALIDATED", "EXPIRED"):
-        return _setup_response(stored, "POST_NEWS", message="This original pre-news setup has already reached its final state.")
+        return _setup_response(stored, "POST_NEWS", message="This post-release setup has reached its current final state.")
+    # DIRECTIONAL_BIAS_ONLY is deliberately eligible for a new, independent
+    # post-release decision. Its pre-news direction is not an execution signal.
     return _validate_post_news(user_id, event, symbol, rows, event_dt, stored, precomputed_assessment, shared_geo)
 
 
@@ -1589,7 +1593,9 @@ class handler(BaseHTTPRequestHandler):
             currency=str(event.get("currency") or "").upper()
             if symbol not in RELATED.get(currency,set()):
                 raise ValueError("This instrument is not related to the selected event currency.")
-            rows,age=validate_candles(payload.get("candles"),payload.get("market_data_updated_at"),payload.get("market_data_stale",False))
+            # The server fetches its own longer market history. Client candles are
+            # display data only and are not trusted for a trade decision.
+            rows,age=load_news_assessment_candles(symbol)
             output=assess_news_lifecycle(user,event,symbol,rows,age)
             output.setdefault("market_data_age_seconds", age)
             output.setdefault("current_price", fmt(rows[-1]["close"]))
