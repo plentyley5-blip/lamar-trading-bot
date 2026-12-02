@@ -169,11 +169,12 @@ class ChartTradeLifecycleTests(unittest.TestCase):
             previous, fresh_upload, USER_ID, INSTRUMENT, "job-2"
         )
         self.assertEqual(state["setup_id"], previous["setup_id"])
-        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["signal"], "WAIT")
+        self.assertEqual(result["previous_direction"], "BUY")
         self.assertEqual(result["entry"], "1.0800")
         self.assertEqual(result["stop_loss"], "1.0770")
         self.assertEqual(result["trade_lifecycle_status"], "PENDING")
-        self.assertEqual(result["order_type"], "LIMIT")
+        self.assertEqual(result["order_type"], "WAIT")
         self.assertTrue(any("same or an older" in x for x in result["warnings"]))
 
     def test_pending_entry_touch_transitions_to_triggered_without_new_order(self):
@@ -189,7 +190,8 @@ class ChartTradeLifecycleTests(unittest.TestCase):
         )
         self.assertEqual(state["status"], "TRIGGERED")
         self.assertEqual(result["trade_lifecycle_status"], "TRIGGERED")
-        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["signal"], "WAIT")
+        self.assertEqual(result["previous_direction"], "BUY")
         self.assertEqual(result["order_type"], "WAIT")
         self.assertTrue(any("does NOT prove your broker filled" in x for x in result["warnings"]))
 
@@ -290,10 +292,11 @@ class ChartTradeLifecycleTests(unittest.TestCase):
             previous, newer, USER_ID, INSTRUMENT, "job-2"
         )
         self.assertEqual(state["status"], "TRIGGERED")
-        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["signal"], "WAIT")
+        self.assertEqual(result["previous_direction"], "BUY")
         self.assertEqual(result["entry"], "1.0800")
         self.assertEqual(result["order_type"], "WAIT")
-        self.assertTrue(any("Do not reverse" in x for x in result["warnings"]))
+        self.assertTrue(any("Confirm in MT5" in x for x in result["warnings"]))
 
     def test_stopped_same_direction_reentry_near_old_stop_is_blocked(self):
         previous = pending_setup()
