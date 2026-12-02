@@ -110,18 +110,29 @@ def _clear_new_trade(result, message, status="NO TRADE"):
 
 
 def _valid_candidate(result):
+    # A fresh setup requires an explicit NEW_SETUP review decision. An
+    # ambiguous or maintain/cancel response must never create a new order.
+    if str(result.get("setup_review_action", "")).upper() != "NEW_SETUP":
+        return False
     direction = str(result.get("signal", "")).upper()
     if direction not in {"BUY", "SELL"}:
         return False
     if str(result.get("setup_status", "")).upper() not in {"READY", "WAITING", "LATE ENTRY"}:
         return False
-    if str(result.get("order_type", "")).upper() not in {"MARKET", "LIMIT", "STOP"}:
+    order_type = str(result.get("order_type", "")).upper()
+    if order_type not in {"MARKET", "LIMIT", "STOP"}:
         return False
     entry = _number(result.get("entry"))
     stop = _number(result.get("stop_loss"))
     tp1 = _number(result.get("take_profit_1"))
     tp2 = _number(result.get("take_profit_2"))
-    if entry is None or stop is None or tp1 is None:
+    current = _number(result.get("observed_current_price"))
+    high = _number(result.get("observed_latest_15m_high"))
+    low = _number(result.get("observed_latest_15m_low"))
+    candle_time = _chart_time(result.get("observed_latest_15m_time"))
+    if (entry is None or stop is None or tp1 is None or current is None
+            or high is None or low is None or high < low
+            or not low <= current <= high or candle_time is None):
         return False
     if direction == "BUY":
         if not stop < entry < tp1:
@@ -133,6 +144,19 @@ def _valid_candidate(result):
             return False
         if tp2 is not None and tp2 >= tp1:
             return False
+    # Do not create a pending order that is already on the triggered side or
+    # has already been touched inside the latest visible M15 candle.
+    if order_type != "MARKET":
+        if direction == "BUY":
+            if order_type == "LIMIT" and (current <= entry or low <= entry):
+                return False
+            if order_type == "STOP" and (current >= entry or high >= entry):
+                return False
+        else:
+            if order_type == "LIMIT" and (current >= entry or high >= entry):
+                return False
+            if order_type == "STOP" and (current <= entry or low <= entry):
+                return False
     return True
 
 
