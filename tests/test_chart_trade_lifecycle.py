@@ -303,12 +303,12 @@ class ChartTradeLifecycleTests(unittest.TestCase):
         })
         newer = analysis(
             signal="BUY",
-            entry="1.0771",
+            entry="1.0772",
             stop_loss="1.0740",
             take_profit_1="1.0830",
             observed_current_price="1.0780",
             observed_latest_15m_high="1.0790",
-            observed_latest_15m_low="1.0770",
+            observed_latest_15m_low="1.0775",
             observed_latest_15m_time="2026-12-02T12:45:00Z",
         )
         result, state = apply_setup_lifecycle(
@@ -327,6 +327,7 @@ class ChartTradeLifecycleTests(unittest.TestCase):
         })
         newer = analysis(
             signal="SELL",
+            order_type="STOP",
             entry="1.0750",
             stop_loss="1.0780",
             take_profit_1="1.0690",
