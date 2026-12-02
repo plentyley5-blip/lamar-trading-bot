@@ -1,0 +1,111 @@
+import io
+import json
+import unittest
+from unittest.mock import patch
+
+from handlers import analysis_setup_action as endpoint
+
+
+USER = "11111111-1111-1111-1111-111111111111"
+
+
+class DummyHandler:
+    def __init__(self, body):
+        raw = json.dumps(body).encode("utf-8")
+        self.headers = {
+            "Content-Length": str(len(raw)),
+            "Authorization": "Bearer valid-token",
+        }
+        self.rfile = io.BytesIO(raw)
+        self.wfile = io.BytesIO()
+        self.status = None
+        self.response_headers = []
+
+    def send_response(self, status):
+        self.status = status
+
+    def send_header(self, key, value):
+        self.response_headers.append((key, value))
+
+    def end_headers(self):
+        pass
+
+
+def invoke(body, existing_state):
+    handler = DummyHandler(body)
+    rows = [{
+        "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "setup_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+        "user_id": USER,
+        "instrument": "EURUSD",
+        "status": existing_state,
+        "revision": 2,
+        "updated_at": "2026-12-02T09:00:00+00:00",
+        "metadata": {},
+    }]
+
+    def fake_db(method, path, payload=None):
+        if method == "GET":
+            return rows
+        if method == "PATCH":
+            rows[0].update(payload)
+            return [dict(rows[0])]
+        raise AssertionError("Unexpected database method")
+
+    with (
+        patch.object(endpoint, "extract_bearer_token", return_value="valid-token"),
+        patch.object(endpoint, "verify_access_token", return_value={"id": USER}),
+        patch.object(endpoint, "_db_request", side_effect=fake_db),
+    ):
+        endpoint.handler.do_POST(handler)
+    return handler, json.loads(handler.wfile.getvalue().decode("utf-8")), rows[0]
+
+
+class ChartSetupActionTests(unittest.TestCase):
+    def test_cancel_pending_requires_pending_state_and_marks_cancelled(self):
+        handler, response, row = invoke(
+            {"instrument": "EURUSD", "action": "CANCEL_PENDING"},
+            "PENDING",
+        )
+        self.assertEqual(handler.status, 200)
+        self.assertEqual(response["setup_status"], "CANCELLED")
+        self.assertEqual(row["status"], "CANCELLED")
+        self.assertEqual(row["revision"], 3)
+
+    def test_dismiss_untaken_market_recommendation(self):
+        handler, response, row = invoke(
+            {"instrument": "EURUSD", "action": "DISMISS_RECOMMENDATION"},
+            "RECOMMENDED",
+        )
+        self.assertEqual(handler.status, 200)
+        self.assertEqual(response["setup_status"], "CANCELLED")
+        self.assertEqual(row["metadata"]["user_confirmation"]["action"], "DISMISS_RECOMMENDATION")
+
+    def test_close_confirmation_marks_triggered_position_closed(self):
+        handler, response, row = invoke(
+            {"instrument": "EURUSD", "action": "CONFIRM_CLOSED"},
+            "TRIGGERED",
+        )
+        self.assertEqual(handler.status, 200)
+        self.assertEqual(response["setup_status"], "CLOSED")
+        self.assertEqual(row["status"], "CLOSED")
+
+    def test_close_confirmation_does_not_close_a_pending_order(self):
+        handler, response, row = invoke(
+            {"instrument": "EURUSD", "action": "CONFIRM_CLOSED"},
+            "PENDING",
+        )
+        self.assertEqual(handler.status, 409)
+        self.assertEqual(row["status"], "PENDING")
+        self.assertIn("not recorded as an active/reached position", response["error"])
+
+    def test_dismiss_action_does_not_clear_pending_order(self):
+        handler, response, row = invoke(
+            {"instrument": "EURUSD", "action": "DISMISS_RECOMMENDATION"},
+            "PENDING",
+        )
+        self.assertEqual(handler.status, 409)
+        self.assertEqual(row["status"], "PENDING")
+
+if __name__ == "__main__":
+    unittest.main()
