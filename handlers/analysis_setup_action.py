@@ -64,7 +64,7 @@ class handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length).decode("utf-8"))
             instrument = validate_instrument(body.get("instrument"))
             action = str(body.get("action", "")).strip().upper()
-            if action not in {"CANCEL_PENDING", "CONFIRM_CLOSED"}:
+            if action not in {"CANCEL_PENDING", "CONFIRM_CLOSED", "DISMISS_RECOMMENDATION"}:
                 json_response(self, 400, {"error": "Unsupported chart setup action."})
                 return
 
@@ -87,6 +87,12 @@ class handler(BaseHTTPRequestHandler):
                     return
                 next_state = "CANCELLED"
                 confirmation = "User confirmed that the pending order was cancelled in MT5."
+            elif action == "DISMISS_RECOMMENDATION":
+                if state != "RECOMMENDED":
+                    json_response(self, 409, {"error": "Only an untaken market recommendation can be dismissed."})
+                    return
+                next_state = "CANCELLED"
+                confirmation = "User confirmed that this market recommendation was not taken."
             else:
                 if state not in {"RECOMMENDED", "TRIGGERED", "TARGET1_REACHED", "TARGET2_REACHED"}:
                     json_response(self, 409, {"error": "This setup is not recorded as an active/reached position."})
