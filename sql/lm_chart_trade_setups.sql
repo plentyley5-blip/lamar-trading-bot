@@ -323,9 +323,23 @@ begin
             updated_at = now()
         where id = v_row.id
         returning * into v_row;
-        v_message := case when v_new_order = 'MARKET'
-            then 'MARKET SETUP SAVED FOR THIS ANALYSIS. Broker execution/fill is not connected; verify MT5. Re-uploading will not create a duplicate position.'
-            else 'NEW PENDING PLAN SAVED. This is a suggested level, not a broker order. Re-uploading the chart will preserve this plan until it expires or price-level evidence changes its state.'
+        v_message := case
+            when v_previous_status = 'STOP_ZONE_TRADED_UNVERIFIED' then
+                'A fresh plan was saved after the stop-zone cooldown. FIRST verify in MT5 that the previous position is closed and any old pending order is cancelled. ' ||
+                case when v_new_order = 'MARKET'
+                    then 'This is a market recommendation, not a broker execution.'
+                    else 'This is a new suggested pending level, not a broker order.'
+                end
+            when v_previous_status in ('PENDING','ENTRY_ZONE_REACHED_UNVERIFIED') then
+                'The previous setup expired. Cancel any old pending order and verify no position remains in MT5 before using this new recommendation. ' ||
+                case when v_new_order = 'MARKET'
+                    then 'This is a market recommendation, not a broker execution.'
+                    else 'This is a new suggested pending level, not a broker order.'
+                end
+            when v_new_order = 'MARKET' then
+                'MARKET SETUP SAVED FOR THIS ANALYSIS. Broker execution/fill is not connected; verify MT5. Re-uploading will not create a duplicate position.'
+            else
+                'NEW PENDING PLAN SAVED. This is a suggested level, not a broker order. Re-uploading the chart will preserve this plan until it expires or price-level evidence changes its state.'
         end;
         v_result := jsonb_set(v_analysis, '{plan_lifecycle_status}', to_jsonb(v_row.status), true);
         v_result := jsonb_set(v_result, '{plan_message}', to_jsonb(v_message), true);
