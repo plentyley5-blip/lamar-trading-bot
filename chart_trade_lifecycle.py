@@ -164,6 +164,10 @@ def _new_state(result, user_id, instrument, job_nonce):
             "confidence": int(result.get("confidence") or 0),
             "trade_idea": str(result.get("trade_idea") or "")[:500],
             "invalidation": str(result.get("invalidation") or "")[:300],
+            "display_entry": str(result.get("entry") or "")[:100],
+            "display_stop_loss": str(result.get("stop_loss") or "")[:100],
+            "display_take_profit_1": str(result.get("take_profit_1") or "")[:100],
+            "display_take_profit_2": str(result.get("take_profit_2") or "")[:100],
         },
     }
 
@@ -181,10 +185,13 @@ def _existing_fields(result, previous, status, message, *, pending=False):
         "take_profit_2": previous.get("take_profit_2"),
     }
     result["signal"] = str(previous.get("direction") or "NO TRADE")
-    result["entry"] = str(previous.get("entry") or "")
-    result["stop_loss"] = str(previous.get("stop_loss") or "")
-    result["take_profit_1"] = str(previous.get("take_profit_1") or "")
-    result["take_profit_2"] = str(previous.get("take_profit_2") or "")
+    metadata = previous.get("metadata") if isinstance(previous.get("metadata"), dict) else {}
+    result["entry"] = str(metadata.get("display_entry") or previous.get("entry") or "")
+    result["stop_loss"] = str(metadata.get("display_stop_loss") or previous.get("stop_loss") or "")
+    result["take_profit_1"] = str(metadata.get("display_take_profit_1") or previous.get("take_profit_1") or "")
+    result["take_profit_2"] = str(metadata.get("display_take_profit_2") or previous.get("take_profit_2") or "")
+    if metadata.get("trade_idea"):
+        result["trade_idea"] = str(metadata.get("trade_idea"))
     result["setup_status"] = "WAITING"
     result["order_type"] = str(previous.get("order_type") or "WAIT") if pending else "WAIT"
     _add_warning(result, message)
@@ -234,6 +241,11 @@ def _bar_touches(previous, result):
         )
     else:
         return None
+    observed = str(result.get("observed_previous_setup_event") or "UNCERTAIN").upper()
+    stop_hit = stop_hit or observed == "STOP_TOUCHED"
+    tp2_hit = tp2_hit or observed == "TP2_TOUCHED"
+    tp1_hit = tp1_hit or observed == "TP1_TOUCHED"
+    entry_hit = entry_hit or observed == "ENTRY_TOUCHED"
     return {
         "stop_hit": bool(stop_hit),
         "tp2_hit": bool(tp2_hit),
@@ -309,8 +321,17 @@ def apply_setup_lifecycle(previous, result, user_id, instrument, job_nonce):
             new_state["status"] = "STOPPED"
             message = (
                 "PREVIOUS SETUP STOP LEVEL TRADED. The original idea is stopped/invalidated; "
-                "do not re-enter the same direction at the old stop area. Verify the actual broker order/position in MT5."
-            )
+                "do not re-enter the same direction at the old stop area. Previous entry {} / stop {}. "
+                "Verify the actual broker order/position in MT5."
+            ).format(previous.get("entry"), previous.get("stop_loss"))
+            result["previous_setup"] = {
+                "setup_id": previous.get("setup_id"),
+                "direction": previous.get("direction"),
+                "entry": previous.get("entry"),
+                "stop_loss": previous.get("stop_loss"),
+                "take_profit_1": previous.get("take_profit_1"),
+                "take_profit_2": previous.get("take_profit_2"),
+            }
             return _clear_new_trade(result, message, "STOPPED"), new_state
 
         if touches["tp2_hit"]:
@@ -338,16 +359,32 @@ def apply_setup_lifecycle(previous, result, user_id, instrument, job_nonce):
             return _existing_fields(result, new_state, "TRIGGERED", message), new_state
 
         candidate_direction = str(result.get("signal") or "").upper()
-        if action == "CANCEL_EXISTING" or (
+        conflict = (
             candidate_direction in {"BUY", "SELL"}
             and candidate_direction != str(previous.get("direction") or "").upper()
-        ):
+        )
+        if status == "PENDING" and (action == "CANCEL_EXISTING" or conflict):
             new_state["status"] = "CANCEL_REQUIRED"
             message = (
-                "CONFLICT WITH EXISTING SETUP. Do not take the new opposite signal. Cancel the previous pending order in MT5 first; "
-                "LM Analyzer will not issue a replacement while that order may still be active."
+                "CONFLICT WITH EXISTING PENDING ORDER. Do not take the new opposite signal. "
+                "Cancel the previous pending order in MT5 first. LM Analyzer will not issue a replacement while it may still be active."
             )
+            result["previous_setup"] = {
+                "setup_id": previous.get("setup_id"),
+                "direction": previous.get("direction"),
+                "entry": previous.get("entry"),
+                "stop_loss": previous.get("stop_loss"),
+                "take_profit_1": previous.get("take_profit_1"),
+                "take_profit_2": previous.get("take_profit_2"),
+            }
             return _clear_new_trade(result, message, "CANCEL_REQUIRED"), new_state
+
+        if status != "PENDING" and (action == "CANCEL_EXISTING" or conflict):
+            message = (
+                "EXISTING ENTRY WAS ALREADY REACHED. Do not reverse or create another trade from this upload. "
+                "Manage/close the original position in MT5 first; screenshot analysis cannot verify broker fill or closure."
+            )
+            return _existing_fields(result, new_state, status, message), new_state
 
         message = (
             "EXISTING SETUP MAINTAINED. The AI has not been allowed to replace its original entry, stop or targets. "
