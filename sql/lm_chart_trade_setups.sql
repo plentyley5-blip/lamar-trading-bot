@@ -156,15 +156,34 @@ begin
     v_stop := v_row.stop_price;
     v_tp1 := v_row.take_profit_1_price;
 
-    -- Expire stale pending/reached plans according to the selected horizon.
-    if v_row.status in ('PENDING','ENTRY_ZONE_REACHED_UNVERIFIED')
+    -- Expired manual orders require explicit user reconciliation in MT5.
+    if v_row.status in ('PENDING','RECOMMENDED')
        and v_row.expires_at is not null and v_row.expires_at <= now() then
-        v_row.status := 'EXPIRED';
-        v_row.cooldown_until := null;
+        v_row.status := 'CANCEL_REQUIRED';
         update public.lm_chart_trade_setups
-           set status = 'EXPIRED', updated_at = now()
+           set status = 'CANCEL_REQUIRED', updated_at = now()
          where id = v_row.id;
-        v_message := 'The previous chart plan expired. Cancel any pending order manually in your broker before considering another setup.';
+        v_message := 'THE PREVIOUS SETUP EXPIRED. Check MT5, cancel any old pending order and verify no position remains. Confirm that check in LM Analyzer before another setup can be issued.';
+        v_result := jsonb_set(v_analysis, '{signal}', to_jsonb('NO TRADE'::text), true);
+        v_result := jsonb_set(v_result, '{setup_status}', to_jsonb('NO_SETUP'::text), true);
+        v_result := jsonb_set(v_result, '{order_type}', to_jsonb('NONE'::text), true);
+        v_result := jsonb_set(v_result, '{entry}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{stop_loss}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{take_profit_1}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{take_profit_2}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{risk_reward}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{entry_price}', to_jsonb(0), true);
+        v_result := jsonb_set(v_result, '{stop_price}', to_jsonb(0), true);
+        v_result := jsonb_set(v_result, '{take_profit_1_price}', to_jsonb(0), true);
+        v_result := jsonb_set(v_result, '{take_profit_2_price}', to_jsonb(0), true);
+        v_result := jsonb_set(v_result, '{plan_lifecycle_status}', to_jsonb('CANCEL_REQUIRED'), true);
+        v_result := jsonb_set(v_result, '{plan_message}', to_jsonb(v_message), true);
+        v_result := jsonb_set(v_result, '{warnings}',
+            coalesce(v_result->'warnings','[]'::jsonb) || jsonb_build_array(v_message), true);
+        update public.lm_chart_trade_setups
+           set result_payload = v_result, updated_at = now()
+         where id = v_row.id;
+        return jsonb_build_object('decision','EXPIRED_RECONCILIATION_REQUIRED','status','CANCEL_REQUIRED','analysis',v_result,'message',v_message);
     end if;
 
     -- Advance the saved plan using the newest visible chart price. These are
@@ -201,6 +220,49 @@ begin
             v_row.cooldown_until := now() + v_cooldown;
             v_message := 'The latest chart price is through the saved stop level. This is NOT confirmation that your broker stopped out the position. Verify MT5; no replacement or opposite setup is issued during the cooldown.';
         end if;
+    end if;
+
+    if v_row.status = 'RECOMMENDED' then
+        v_result := coalesce(v_row.result_payload, v_analysis);
+        v_result := jsonb_set(v_result, '{signal}', to_jsonb(v_row.signal), true);
+        v_result := jsonb_set(v_result, '{setup_status}', to_jsonb('WAITING'::text), true);
+        v_result := jsonb_set(v_result, '{order_type}', to_jsonb('WAIT'::text), true);
+        v_result := jsonb_set(v_result, '{entry}', to_jsonb(coalesce(v_row.entry,'')), true);
+        v_result := jsonb_set(v_result, '{stop_loss}', to_jsonb(coalesce(v_row.stop_loss,'')), true);
+        v_result := jsonb_set(v_result, '{take_profit_1}', to_jsonb(coalesce(v_row.take_profit_1,'')), true);
+        v_result := jsonb_set(v_result, '{take_profit_2}', to_jsonb(coalesce(v_row.take_profit_2,'')), true);
+        v_message := 'EXISTING MARKET RECOMMENDATION PRESERVED. Confirm whether you placed it in MT5 or did not take it. Re-uploading cannot create a second recommendation or reverse its direction.';
+        v_result := jsonb_set(v_result, '{plan_lifecycle_status}', to_jsonb('RECOMMENDED'), true);
+        v_result := jsonb_set(v_result, '{plan_message}', to_jsonb(v_message), true);
+        v_result := jsonb_set(v_result, '{warnings}',
+            coalesce(v_result->'warnings','[]'::jsonb) || jsonb_build_array(v_message), true);
+        update public.lm_chart_trade_setups
+           set result_payload = v_result,
+               last_analysis_created_at = coalesce(p_job_created_at, last_analysis_created_at),
+               updated_at = now()
+         where id = v_row.id;
+        return jsonb_build_object('decision','PRESERVED_EXISTING_RECOMMENDATION','status','RECOMMENDED','analysis',v_result,'message',v_message);
+    end if;
+
+    if v_row.status = 'CANCEL_REQUIRED' then
+        v_message := 'TRADE TRACKING BLOCKED. Check MT5 and confirm that no old pending order or open position remains before another setup can be created.';
+        v_result := jsonb_set(v_analysis, '{signal}', to_jsonb('NO TRADE'::text), true);
+        v_result := jsonb_set(v_result, '{setup_status}', to_jsonb('NO_SETUP'::text), true);
+        v_result := jsonb_set(v_result, '{order_type}', to_jsonb('NONE'::text), true);
+        v_result := jsonb_set(v_result, '{entry}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{stop_loss}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{take_profit_1}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{take_profit_2}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{risk_reward}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{entry_price}', to_jsonb(0), true);
+        v_result := jsonb_set(v_result, '{stop_price}', to_jsonb(0), true);
+        v_result := jsonb_set(v_result, '{take_profit_1_price}', to_jsonb(0), true);
+        v_result := jsonb_set(v_result, '{take_profit_2_price}', to_jsonb(0), true);
+        v_result := jsonb_set(v_result, '{plan_lifecycle_status}', to_jsonb('CANCEL_REQUIRED'), true);
+        v_result := jsonb_set(v_result, '{plan_message}', to_jsonb(v_message), true);
+        v_result := jsonb_set(v_result, '{warnings}',
+            coalesce(v_result->'warnings','[]'::jsonb) || jsonb_build_array(v_message), true);
+        return jsonb_build_object('decision','USER_RECONCILIATION_REQUIRED','status','CANCEL_REQUIRED','analysis',v_result,'message',v_message);
     end if;
 
     if v_row.status in ('PENDING','ENTRY_ZONE_REACHED_UNVERIFIED') then
@@ -346,7 +408,7 @@ begin
             else now() + interval '7 days'
         end;
         update public.lm_chart_trade_setups set
-            status = case when v_new_order = 'MARKET' then 'ENTRY_ZONE_REACHED_UNVERIFIED' else 'PENDING' end,
+            status = case when v_new_order = 'MARKET' then 'RECOMMENDED' else 'PENDING' end,
             signal = v_new_signal,
             order_type = v_new_order,
             entry = coalesce(v_analysis->>'entry',''),
@@ -363,11 +425,13 @@ begin
             last_analysis_created_at = coalesce(p_job_created_at, now()),
             expires_at = v_expires_at,
             cooldown_until = null,
-            entry_zone_reached_at = case when v_new_order = 'MARKET' then now() else null end,
+            entry_zone_reached_at = null,
             updated_at = now()
         where id = v_row.id
         returning * into v_row;
         v_message := case
+            when v_new_order = 'MARKET' then
+                'MARKET RECOMMENDATION SAVED — NOT EXECUTED. Confirm whether you placed it in MT5 or did not take it; no broker fill is assumed.'
             when v_previous_status = 'STOP_ZONE_TRADED_UNVERIFIED' then
                 'A fresh plan was saved after the stop-zone cooldown. FIRST verify in MT5 that the previous position is closed and any old pending order is cancelled. ' ||
                 case when v_new_order = 'MARKET'
