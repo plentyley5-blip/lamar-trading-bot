@@ -381,6 +381,27 @@ def apply_setup_lifecycle(previous, result, user_id, instrument, job_nonce):
             }
             return _clear_new_trade(result, message, new_state["status"]), new_state
 
+        # If this was still a pending order, determine whether the planned
+        # entry was reached before treating a target touch as a completed trade.
+        # When entry and target are both inside one M15 candle, the broker state
+        # is ambiguous, so require a manual MT5 check rather than calling TP hit.
+        if status in {"PENDING", "CANCEL_REQUIRED"} and touches["entry_hit"]:
+            new_state["status"] = "TRIGGERED"
+            message = (
+                "PREVIOUS ENTRY LEVEL REACHED. This only confirms that the chart price touched the planned entry; "
+                "it does NOT prove your broker filled the order. Check MT5 for an active position or pending order. "
+                "No second entry was issued."
+            )
+            return _existing_fields(result, new_state, "TRIGGERED", message), new_state
+
+        if status in {"PENDING", "CANCEL_REQUIRED"} and not touches["entry_hit"] and (touches["tp1_hit"] or touches["tp2_hit"]):
+            new_state["status"] = "CANCEL_REQUIRED"
+            message = (
+                "PENDING ENTRY MISSED. Price already reached the planned target area without reaching the entry. "
+                "Cancel the old pending order in MT5 (or confirm that it was never placed). Do not chase the move."
+            )
+            return _clear_new_trade(result, message, "CANCEL_REQUIRED"), new_state
+
         if touches["tp2_hit"]:
             new_state["status"] = "TARGET2_REACHED"
             message = (
@@ -396,14 +417,6 @@ def apply_setup_lifecycle(previous, result, user_id, instrument, job_nonce):
                 "not a new entry. Manage the existing position in MT5; no duplicate order was issued."
             )
             return _existing_fields(result, new_state, "TARGET1_REACHED", message), new_state
-
-        if status in {"PENDING", "CANCEL_REQUIRED"} and touches["entry_hit"]:
-            new_state["status"] = "TRIGGERED"
-            message = (
-                "PREVIOUS ENTRY LEVEL REACHED. This only confirms that the chart price touched the planned entry; "
-                "it does NOT prove your broker filled the order. Check MT5 before taking any further action. No second entry was issued."
-            )
-            return _existing_fields(result, new_state, "TRIGGERED", message), new_state
 
         candidate_direction = str(result.get("signal") or "").upper()
         conflict = (
