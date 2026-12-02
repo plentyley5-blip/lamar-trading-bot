@@ -141,9 +141,10 @@ begin
         v_stop_touched :=
             (v_row.signal = 'BUY' and v_row.stop_price is not null and v_price <= v_row.stop_price)
             or (v_row.signal = 'SELL' and v_row.stop_price is not null and v_price >= v_row.stop_price);
-        v_target_touched :=
-            (v_row.signal = 'BUY' and v_row.take_profit_1_price is not null and v_price >= v_row.take_profit_1_price)
-            or (v_row.signal = 'SELL' and v_row.take_profit_1_price is not null and v_price <= v_row.take_profit_1_price);
+        -- We intentionally do not infer TP1 completion from a single latest
+        -- price. Price may have touched TP1 earlier and then reversed; the
+        -- chart upload does not provide broker fill/close sequencing.
+        v_target_touched := false;
         if v_stop_touched then
             v_row.status := 'STOP_ZONE_TRADED_UNVERIFIED';
             v_cooldown := case p_trade_focus
@@ -152,16 +153,7 @@ begin
                 else interval '4 hours'
             end;
             v_row.cooldown_until := now() + v_cooldown;
-            v_message := 'The chart price traded through the saved stop level. This is NOT confirmation that your broker stopped out the position. Verify MT5; no replacement or opposite setup is issued during the cooldown.';
-        elsif v_target_touched then
-            v_row.status := 'TARGET_ZONE_REACHED_UNVERIFIED';
-            v_cooldown := case p_trade_focus
-                when 'SCALP' then interval '15 minutes'
-                when 'DAY TRADE' then interval '30 minutes'
-                else interval '1 hour'
-            end;
-            v_row.cooldown_until := now() + v_cooldown;
-            v_message := 'The chart price reached the saved TP1 area. This is NOT confirmation of a broker close. Verify MT5 before considering another setup.';
+            v_message := 'The latest chart price is through the saved stop level. This is NOT confirmation that your broker stopped out the position. Verify MT5; no replacement or opposite setup is issued during the cooldown.';
         end if;
     end if;
 
@@ -219,6 +211,10 @@ begin
         v_result := jsonb_set(v_result, '{take_profit_1}', to_jsonb(''::text), true);
         v_result := jsonb_set(v_result, '{take_profit_2}', to_jsonb(''::text), true);
         v_result := jsonb_set(v_result, '{risk_reward}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{entry_price}', to_jsonb(0), true);
+        v_result := jsonb_set(v_result, '{stop_price}', to_jsonb(0), true);
+        v_result := jsonb_set(v_result, '{take_profit_1_price}', to_jsonb(0), true);
+        v_result := jsonb_set(v_result, '{take_profit_2_price}', to_jsonb(0), true);
         v_result := jsonb_set(v_result, '{plan_lifecycle_status}', to_jsonb(v_row.status), true);
         v_result := jsonb_set(v_result, '{plan_message}', to_jsonb(v_message), true);
         v_result := jsonb_set(v_result, '{warnings}',
@@ -253,6 +249,10 @@ begin
             v_result := jsonb_set(v_result, '{take_profit_1}', to_jsonb(''::text), true);
             v_result := jsonb_set(v_result, '{take_profit_2}', to_jsonb(''::text), true);
             v_result := jsonb_set(v_result, '{risk_reward}', to_jsonb(''::text), true);
+            v_result := jsonb_set(v_result, '{entry_price}', to_jsonb(0), true);
+            v_result := jsonb_set(v_result, '{stop_price}', to_jsonb(0), true);
+            v_result := jsonb_set(v_result, '{take_profit_1_price}', to_jsonb(0), true);
+            v_result := jsonb_set(v_result, '{take_profit_2_price}', to_jsonb(0), true);
             v_result := jsonb_set(v_result, '{plan_lifecycle_status}', to_jsonb('COOLDOWN_BLOCKED'), true);
             v_result := jsonb_set(v_result, '{plan_message}', to_jsonb(v_message), true);
             v_result := jsonb_set(v_result, '{warnings}',
