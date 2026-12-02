@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from handlers import (
-    analysis_history, analysis_submit, analysis_status, analysis_worker, market_candles,
+    analysis_history, analysis_submit, analysis_status, analysis_worker, analysis_setup_action, market_candles,
     analyze, auth, community, delete_account, health, market_quotes,
     news, news_signal, news_worker, live_market, live_market_worker, payment, relworx, register_device, send_notification,
     subscription_access, subscription_status, support_chat, mt5_trader,
@@ -22,6 +22,7 @@ HANDLERS = {
         "analysis_submit": analysis_submit,
         "analysis_status": analysis_status,
         "analysis_worker": analysis_worker,
+        "analysis_setup_action": analysis_setup_action,
         "analyze": analyze,
         "auth": auth,
         "community": community,

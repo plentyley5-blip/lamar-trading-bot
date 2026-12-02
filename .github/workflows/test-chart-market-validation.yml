@@ -1,0 +1,33 @@
+name: LM Chart Market Validation Tests
+
+on:
+  push:
+    branches:
+      - fix/chart-analysis-ai-market-validation
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  chart-market-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/chart-analysis-ai-market-validation
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: python -m pip install pglast
+      - name: Compile chart-analysis pipeline
+        run: python -m py_compile analysis_common.py handlers/analysis_worker.py handlers/market_candles.py handlers/chart_market_validation.py handlers/chart_trade_plan.py handlers/analysis_submit.py handlers/analysis_setup_action.py api/router.py
+      - name: Run chart decision tests
+        run: python -m unittest discover -s tests -p "test_chart_analysis_decisions.py" -v
+      - name: Run lifecycle tests
+        run: python -m unittest discover -s tests -p "test_chart_trade_plan.py" -v
+      - name: Run independent market validation tests
+        run: python -m unittest discover -s tests -p "test_chart_market_validation.py" -v
+      - name: Parse lifecycle SQL
+        run: python -c "from pglast import parse_sql; parse_sql(open('sql/lm_chart_trade_setups.sql', encoding='utf-8').read()); print('SQL syntax OK')"

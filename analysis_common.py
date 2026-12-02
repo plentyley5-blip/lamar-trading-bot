@@ -1,5 +1,6 @@
 import base64
 import json
+import math
 import os
 import random
 import urllib.error
@@ -303,10 +304,53 @@ valid entry area and confirmation is complete. If current price or the
 pending level cannot be read, do not claim READY and do not fabricate a
 numeric entry. Compare all pending levels with the latest visible price.
 
-For every pending order, state the order type, exact entry/zone, stop,
+For every pending order, state the order type, one exact numeric entry trigger, stop,
 targets, trigger condition, and cancellation/invalidation condition. Warn
 that a pending order is not active until triggered and that price must be
 checked again before placement.
+
+==================================================
+RE-UPLOAD, EXISTING SETUP AND ORDER-LIFECYCLE SAFETY
+==================================================
+
+The application may provide an EXISTING LM ANALYZER SETUP record. It is a
+persisted record from this user's previous analysis for this same instrument
+and trade focus. Treat it as the current plan, not as a suggestion to copy.
+
+- Read the latest visible market price from the right edge of the 15M chart.
+  Return it as observed_current_price. If the price digits cannot be read
+  confidently, return 0 and do not create a new executable pending order.
+- Return entry_price, stop_price, take_profit_1_price and take_profit_2_price
+  as exact numeric prices matching the displayed text fields. Use 0 when a
+  level is unavailable. Do not return a range as the entry trigger; choose one
+  exact trigger price inside a defensible zone.
+- Never claim an order was placed, filled, triggered, closed, or stopped out.
+  LM Analyzer receives chart screenshots, not broker order/fill data. It may
+  say a chart price reached an entry/stop/target level, but must label this as
+  price-level evidence, not a verified MT5 execution.
+- If an existing plan is PENDING and its invalidation has not been reached,
+  do not invent a second entry, move its stop, change its target, or reverse
+  BUY to SELL / SELL to BUY just because another method now disagrees. Keep
+  the original plan unchanged and explain that a re-upload does not create a
+  replacement order.
+- Only treat an existing plan as invalidated when the latest chart clearly
+  shows price traded through its stated structural stop/invalidation level.
+  A wick touching a boundary is not a completed-candle close confirmation.
+- If the existing plan's entry zone has been reached, do not issue another
+  pending order. State that the entry area may have been reached and the user
+  must verify whether their broker actually filled it.
+- If the existing stop or target level has been traded, state that the price
+  reached that level; do not claim the user's broker position was stopped out
+  or took profit. Do not immediately create a fresh order next to the old stop.
+- Do not flip direction while a prior setup is pending, its entry may have
+  triggered, or the broker position status is unverified. The backend controls
+  plan continuity; your role is to assess the latest chart evidence honestly.
+- A pending order can remain valid while price is away from its entry zone.
+  Do not call it triggered because price is approaching it, and do not mark
+  it missed solely because price did not return yet.
+- When a prior plan has expired or been invalidated, a new setup requires a
+  genuinely new structure/confirmation and a materially distinct entry. Do
+  not reuse the previous entry or place a new limit at/next to the old stop.
 
 ==================================================
 BUY
@@ -582,6 +626,26 @@ OUTPUT_SCHEMA = {
             "type": "string",
         },
 
+        "observed_current_price": {
+            "type": "number",
+            "minimum": 0,
+        },
+        "entry_price": {
+            "type": "number",
+            "minimum": 0,
+        },
+        "stop_price": {
+            "type": "number",
+            "minimum": 0,
+        },
+        "take_profit_1_price": {
+            "type": "number",
+            "minimum": 0,
+        },
+        "take_profit_2_price": {
+            "type": "number",
+            "minimum": 0,
+        },
         "entry": {
             "type": "string",
         },
@@ -675,6 +739,11 @@ OUTPUT_SCHEMA = {
         "trade_idea",
         "higher_timeframe_context",
         "lower_timeframe_confirmation",
+        "observed_current_price",
+        "entry_price",
+        "stop_price",
+        "take_profit_1_price",
+        "take_profit_2_price",
         "entry",
         "stop_loss",
         "take_profit_1",
@@ -1028,6 +1097,8 @@ def create_background_response(
     higher_image,
     lower_image,
     additional_images=None,
+    active_plan_context=None,
+    market_context=None,
 ):
     """
     Compatibility function name.
@@ -1128,6 +1199,19 @@ def create_background_response(
         "Analyze the supplied trading charts only after all symbols match and the required images pass quality review.\n\n"
         f"Selected instrument: {instrument}\n"
         f"Trade focus: {trade_focus}\n\n"
+        "PERSISTED PLAN CONTEXT (read-only; do not invent broker fills):\n"
+        + json.dumps(active_plan_context or {"status": "NONE"}, ensure_ascii=False, separators=(",", ":"))
+        + "\n\n"
+        "INDEPENDENT MARKET DATA — use this as a numerical cross-check, not as a broker fill/quote claim:\n"
+        + json.dumps(market_context or {"status": "UNAVAILABLE"}, ensure_ascii=False, separators=(",", ":"))
+        + "\n"
+        "The market data contains completed 4H and 15M OHLC candles from Twelve Data when status=READY. "
+        "Use only the supplied closed candles; do not invent candle values, volume, live bid/ask, spread, or a broker fill. "
+        "Treat reference_price as the latest completed 15M candle close, not a guaranteed executable quote. "
+        "Compare the screenshot's latest price to this reference. If the screenshot appears materially stale or inconsistent, return NO TRADE and explain why. "
+        "Use the independently calculated ATR and recent swing points to challenge stop distance and structural invalidation. "
+        "Do not create a pending limit/stop solely because price might return; require a nearby, structurally defensible level and a realistic distance relative to ATR. "
+        "If market data status is not READY, do not propose an executable market or pending order; return NO TRADE and state the data limitation.\n\n"
         "IMAGE 1 = required 4H chart.\n"
         "IMAGE 2 = required 15M chart.\n"
         "Optional chart screenshots, when supplied, are separately labelled by timeframe.\n\n"
@@ -1664,6 +1748,18 @@ def parse_completed_response(
         order_type = "NONE"
 
     warnings = _clean_string_list(result.get("warnings"))
+    def _safe_price(value):
+        try:
+            number = float(value)
+            return number if math.isfinite(number) and number > 0 else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+
+    observed_current_price = _safe_price(result.get("observed_current_price"))
+    entry_price = _safe_price(result.get("entry_price"))
+    stop_price = _safe_price(result.get("stop_price"))
+    tp1_price = _safe_price(result.get("take_profit_1_price"))
+    tp2_price = _safe_price(result.get("take_profit_2_price"))
     if chart_quality_status == "UNUSABLE":
         details = "; ".join(chart_quality_issues) or "The required screenshot(s) are not clear enough to read candles and price levels reliably."
         warning = (
@@ -1726,23 +1822,65 @@ def parse_completed_response(
         if late_warning not in warnings:
             warnings.append(late_warning)
 
+    pending_order_requested = order_type in {"LIMIT", "STOP"}
     pending_fields_ready = bool(
         _clean_string(result.get("entry"))
         and _clean_string(result.get("stop_loss"))
         and _clean_string(result.get("take_profit_1"))
+        and observed_current_price > 0
+        and entry_price > 0
+        and stop_price > 0
+        and tp1_price > 0
     )
-    if order_type in {"LIMIT", "STOP"} and not pending_fields_ready:
+    if order_type in {"LIMIT", "STOP"} and observed_current_price > 0 and entry_price > 0:
+        entry_already_crossed = (
+            (signal == "BUY" and order_type == "LIMIT" and observed_current_price <= entry_price)
+            or (signal == "SELL" and order_type == "LIMIT" and observed_current_price >= entry_price)
+            or (signal == "BUY" and order_type == "STOP" and observed_current_price >= entry_price)
+            or (signal == "SELL" and order_type == "STOP" and observed_current_price <= entry_price)
+        )
+        if entry_already_crossed:
+            signal = "NO TRADE"
+            setup_status = "NO_SETUP"
+            order_type = "NONE"
+            result["entry"] = ""
+            result["stop_loss"] = ""
+            result["take_profit_1"] = ""
+            result["take_profit_2"] = ""
+            result["risk_reward"] = ""
+            entry_price = stop_price = tp1_price = tp2_price = 0.0
+            crossed_warning = (
+                "PENDING ENTRY ALREADY CROSSED — NO NEW ORDER: the latest visible chart price "
+                "has already reached or crossed the proposed entry trigger. Do not place this "
+                "old level or chase price; wait for a separate, structurally confirmed setup."
+            )
+            if crossed_warning not in warnings:
+                warnings.append(crossed_warning)
+    if signal in {"BUY", "SELL"} and setup_status == "READY" and order_type == "MARKET" and observed_current_price <= 0:
+        setup_status = "WAITING"
+        order_type = "WAIT"
+        warnings.append(
+            "MARKET ENTRY WITHHELD: the latest visible market price could not be verified from the screenshot."
+        )
+    if pending_order_requested and not pending_fields_ready:
         order_type = "WAIT"
         if setup_status == "LATE ENTRY":
             signal = "NO TRADE"
             setup_status = "NO_SETUP"
             order_type = "NONE"
         missing_level_warning = (
-            "PENDING ORDER WITHHELD: a defensible entry, stop-loss and TP1 were not all supplied. "
-            "Do not place an order from incomplete levels."
+            "PENDING ORDER WITHHELD: a readable latest price and complete exact entry, stop-loss "
+            "and TP1 values were not all supplied. The displayed levels have been cleared; do not place an order."
         )
         if missing_level_warning not in warnings:
             warnings.append(missing_level_warning)
+        if observed_current_price <= 0 or entry_price <= 0 or stop_price <= 0 or tp1_price <= 0:
+            result["entry"] = ""
+            result["stop_loss"] = ""
+            result["take_profit_1"] = ""
+            result["take_profit_2"] = ""
+            result["risk_reward"] = ""
+            entry_price = stop_price = tp1_price = tp2_price = 0.0
 
     if order_type in {"LIMIT", "STOP"}:
         pending_warning = (
@@ -1830,6 +1968,12 @@ def parse_completed_response(
                     "lower_timeframe_confirmation"
                 )
             ),
+
+        "observed_current_price": observed_current_price,
+        "entry_price": entry_price,
+        "stop_price": stop_price,
+        "take_profit_1_price": tp1_price,
+        "take_profit_2_price": tp2_price,
 
         "entry":
             _clean_string(
@@ -1931,5 +2075,9 @@ def parse_completed_response(
         result["take_profit_1"] = ""
         result["take_profit_2"] = ""
         result["risk_reward"] = ""
+        result["entry_price"] = 0.0
+        result["stop_price"] = 0.0
+        result["take_profit_1_price"] = 0.0
+        result["take_profit_2_price"] = 0.0
 
     return result

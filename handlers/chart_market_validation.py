@@ -1,0 +1,514 @@
+"""Market-data context and deterministic validation for screenshot chart analysis.
+
+Twelve Data OHLC is reference data, not the user's broker quote. This module
+uses completed candles only, records source timestamps, and refuses to treat
+stale provider data as fresh. It never claims an order was filled.
+"""
+import math
+import os
+from datetime import datetime, timedelta, timezone
+
+from handlers.market_candles import SYMBOLS, _candles
+from service_cache import (
+    SharedCacheError,
+    claim_provider_credits,
+    claim_shared_cache_refresh,
+    read_shared_cache,
+    release_shared_cache_refresh,
+    write_shared_cache,
+)
+
+_INTERVAL_SECONDS = {"15min": 15 * 60, "4h": 4 * 60 * 60}
+_MAX_CANDLES = 30
+_CACHE_FRESH_SECONDS = 55
+_MAX_AGE_SECONDS = {"15min": 40 * 60, "4h": 5 * 60 * 60}
+
+
+def _parse_time(value):
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def _number(value):
+    try:
+        parsed = float(value)
+        return parsed if math.isfinite(parsed) else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _load_interval(symbol, interval):
+    cache_key = "market_candles_{}_{}".format(symbol, interval)
+    cached = None
+    try:
+        cached = read_shared_cache(cache_key)
+    except SharedCacheError:
+        cached = None
+
+    payload = cached.get("payload") if isinstance(cached, dict) else None
+    cache_stamp = _parse_time(cached.get("updated_at")) if isinstance(cached, dict) else None
+    cache_age = (datetime.now(timezone.utc) - cache_stamp).total_seconds() if cache_stamp else float("inf")
+    if isinstance(payload, dict) and isinstance(payload.get("candles"), list) and cache_age <= _CACHE_FRESH_SECONDS:
+        return payload
+
+    if not SYMBOLS.get(symbol):
+        raise ValueError("No verified Twelve Data symbol is configured for this instrument.")
+
+    owns_refresh = False
+    try:
+        owns_refresh = claim_shared_cache_refresh(cache_key, lock_seconds=25)
+    except SharedCacheError:
+        owns_refresh = False
+
+    if owns_refresh:
+        try:
+            granted = claim_provider_credits(1, credit_limit=8, window_seconds=60)
+            if granted >= 1:
+                fresh = _candles(symbol, interval, os.environ.get("TWELVE_DATA_API_KEY", "").strip())
+                write_shared_cache(cache_key, fresh)
+                return fresh
+        except Exception:
+            # Stale cache is only a fallback. Age checks below decide whether
+            # it may be used; an upstream outage never makes stale data fresh.
+            pass
+        finally:
+            release_shared_cache_refresh(cache_key)
+
+    if isinstance(payload, dict) and isinstance(payload.get("candles"), list):
+        return payload
+    raise RuntimeError("No recent market candle data is available.")
+
+
+def _true_ranges(candles):
+    ranges = []
+    previous_close = None
+    for bar in candles:
+        high, low, close = bar["high"], bar["low"], bar["close"]
+        values = [high - low]
+        if previous_close is not None:
+            values.extend((abs(high - previous_close), abs(low - previous_close)))
+        ranges.append(max(values))
+        previous_close = close
+    return ranges
+
+
+def _ema(values, period):
+    if not values:
+        return 0.0
+    alpha = 2.0 / (period + 1.0)
+    current = values[0]
+    output = [current]
+    for value in values[1:]:
+        current = alpha * value + (1.0 - alpha) * current
+        output.append(current)
+    return output
+
+
+def _pivots(candles, lookback=24):
+    recent = candles[-lookback:]
+    highs, lows = [], []
+    for index in range(1, len(recent) - 1):
+        bar = recent[index]
+        if bar["high"] > recent[index - 1]["high"] and bar["high"] >= recent[index + 1]["high"]:
+            highs.append({"price": bar["high"], "time": bar["time"]})
+        if bar["low"] < recent[index - 1]["low"] and bar["low"] <= recent[index + 1]["low"]:
+            lows.append({"price": bar["low"], "time": bar["time"]})
+    return (highs[-3:], lows[-3:])
+
+
+def _trend(candles):
+    closes = [bar["close"] for bar in candles]
+    if len(closes) < 24:
+        return "RANGE"
+    averages = _ema(closes, 20)
+    highs, lows = _pivots(candles)
+    higher_highs = len(highs) >= 2 and highs[-1]["price"] > highs[-2]["price"]
+    higher_lows = len(lows) >= 2 and lows[-1]["price"] > lows[-2]["price"]
+    lower_highs = len(highs) >= 2 and highs[-1]["price"] < highs[-2]["price"]
+    lower_lows = len(lows) >= 2 and lows[-1]["price"] < lows[-2]["price"]
+    ema_rising = averages[-1] > averages[-5]
+    ema_falling = averages[-1] < averages[-5]
+    if (higher_highs and higher_lows) or (closes[-1] > averages[-1] and ema_rising):
+        return "BULLISH"
+    if (lower_highs and lower_lows) or (closes[-1] < averages[-1] and ema_falling):
+        return "BEARISH"
+    return "RANGE"
+
+
+def _timeframe_context(symbol, interval, now):
+    payload = _load_interval(symbol, interval)
+    raw = payload.get("candles")
+    if not isinstance(raw, list):
+        raise RuntimeError("The provider returned an invalid candle series.")
+
+    bars = []
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        stamp = _parse_time(row.get("time"))
+        opening = _number(row.get("open"))
+        high = _number(row.get("high"))
+        low = _number(row.get("low"))
+        close = _number(row.get("close"))
+        if stamp is None or None in (opening, high, low, close):
+            continue
+        if min(opening, high, low, close) <= 0 or high < max(opening, close, low) or low > min(opening, close, high):
+            continue
+        # Do not use an in-progress candle as confirmed evidence.
+        if stamp + timedelta(seconds=_INTERVAL_SECONDS[interval]) > now:
+            continue
+        bars.append({
+            "time": stamp,
+            "open": opening,
+            "high": high,
+            "low": low,
+            "close": close,
+        })
+
+    bars.sort(key=lambda item: item["time"])
+    unique = {}
+    for bar in bars:
+        unique[bar["time"]] = bar
+    bars = list(unique.values())[-100:]
+    if len(bars) < 30:
+        raise RuntimeError("Not enough completed {} candles to validate a setup.".format(interval))
+
+    newest = bars[-1]
+    age = max(0.0, (now - newest["time"]).total_seconds())
+    if age > _MAX_AGE_SECONDS[interval]:
+        raise RuntimeError("The latest completed {} candle is stale.".format(interval))
+
+    ranges = _true_ranges(bars)
+    atr = sum(ranges[-14:]) / min(14, len(ranges))
+    highs, lows = _pivots(bars)
+    return {
+        "as_of": newest["time"].isoformat().replace("+00:00", "Z"),
+        "age_seconds": int(age),
+        "close": newest["close"],
+        "atr14": atr,
+        "trend": _trend(bars),
+        "recent_swing_high": highs[-1] if highs else None,
+        "recent_swing_low": lows[-1] if lows else None,
+        "candles": [
+            {
+                "time": bar["time"].isoformat().replace("+00:00", "Z"),
+                "open": round(bar["open"], 10),
+                "high": round(bar["high"], 10),
+                "low": round(bar["low"], 10),
+                "close": round(bar["close"], 10),
+            }
+            for bar in bars[-_MAX_CANDLES:]
+        ],
+    }
+
+
+def build_chart_market_context(instrument, trade_focus=None):
+    """Return independently sourced 4H/15M context or a transparent failure state."""
+    symbol = str(instrument or "").strip().upper()
+    if not SYMBOLS.get(symbol):
+        return {
+            "status": "UNSUPPORTED",
+            "provider": "Twelve Data",
+            "message": "No verified Twelve Data symbol is configured for this instrument.",
+        }
+    if not os.environ.get("TWELVE_DATA_API_KEY", "").strip():
+        return {
+            "status": "UNAVAILABLE",
+            "provider": "Twelve Data",
+            "message": "Live market-data credentials are not configured.",
+        }
+    now = datetime.now(timezone.utc)
+    try:
+        context_4h = _timeframe_context(symbol, "4h", now)
+        context_15m = _timeframe_context(symbol, "15min", now)
+        return {
+            "status": "READY",
+            "provider": "Twelve Data",
+            "price_basis": "latest completed 15M candle close; not a broker bid/ask quote",
+            "instrument": symbol,
+            "as_of": context_15m["as_of"],
+            "reference_price": context_15m["close"],
+            "timeframes": {"4H": context_4h, "15M": context_15m},
+        }
+    except (ValueError, RuntimeError, SharedCacheError) as exc:
+        return {
+            "status": "UNAVAILABLE",
+            "provider": "Twelve Data",
+            "instrument": symbol,
+            "message": str(exc)[:220],
+        }
+    except Exception as exc:
+        print("chart market context failed:", type(exc).__name__)
+        return {
+            "status": "UNAVAILABLE",
+            "provider": "Twelve Data",
+            "instrument": symbol,
+            "message": "The market-data reference could not be verified.",
+        }
+
+
+def _clear_levels(result):
+    result.update({
+        "entry": "",
+        "stop_loss": "",
+        "take_profit_1": "",
+        "take_profit_2": "",
+        "risk_reward": "",
+        "entry_price": 0.0,
+        "stop_price": 0.0,
+        "take_profit_1_price": 0.0,
+        "take_profit_2_price": 0.0,
+    })
+
+
+def _reject(result, reason, status="REJECTED"):
+    result["signal"] = "NO TRADE"
+    result["setup_status"] = "NO_SETUP"
+    result["order_type"] = "NONE"
+    _clear_levels(result)
+    warnings = result.get("warnings")
+    if not isinstance(warnings, list):
+        warnings = []
+    warning = "INDEPENDENT MARKET VALIDATION — {}: {}".format(status, reason)
+    if warning not in warnings:
+        warnings.append(warning)
+    result["warnings"] = warnings
+    result["market_validation_status"] = status
+    result["market_validation_reasons"] = [reason]
+    result["explanation"] = (str(result.get("explanation") or "").strip() + " " + reason).strip()
+    return result
+
+
+def _price(value):
+    parsed = _number(value)
+    return parsed if parsed is not None and parsed > 0 else None
+
+
+def _validate_screenshot_only(result, market_context):
+    """Conservative fallback for instruments absent from the configured OHLC feed.
+
+    This mode checks arithmetic and order geometry only. It explicitly does
+    not claim independent trend, ATR, spread or broker-price verification.
+    """
+    signal = str(result.get("signal") or "").upper()
+    setup = str(result.get("setup_status") or "").upper()
+    order_type = str(result.get("order_type") or "").upper()
+    result["market_data_status"] = "UNSUPPORTED"
+    result["market_validation_status"] = "SCREENSHOT_ONLY"
+    result["market_validation_reasons"] = [
+        "No independent Twelve Data symbol is configured; only exact chart levels and order geometry were checked."
+    ]
+    if signal not in {"BUY", "SELL"} or setup not in {"READY", "WAITING", "LATE ENTRY"} or order_type not in {"MARKET", "LIMIT", "STOP"}:
+        return result
+
+    current = _price(result.get("observed_current_price"))
+    entry = _price(result.get("entry_price"))
+    stop = _price(result.get("stop_price"))
+    target = _price(result.get("take_profit_1_price"))
+    target2 = _price(result.get("take_profit_2_price"))
+    if None in (current, entry, stop, target):
+        return _reject(result, "This instrument has no independent candle feed and the screenshot does not provide complete exact numeric levels. No trade is issued.", "SCREENSHOT_ONLY_INCOMPLETE")
+
+    if signal == "BUY" and not (stop < entry < target):
+        return _reject(result, "BUY levels are invalid: require SL below entry and TP1 above entry.", "INVALID_LEVEL_GEOMETRY")
+    if signal == "SELL" and not (target < entry < stop):
+        return _reject(result, "SELL levels are invalid: require TP1 below entry and SL above entry.", "INVALID_LEVEL_GEOMETRY")
+    if target2 is not None and not (target2 > target if signal == "BUY" else target2 < target):
+        return _reject(result, "TP2 must be farther in the trade direction than TP1.", "INVALID_TARGET_SEQUENCE")
+
+    risk = abs(entry - stop)
+    ratio = abs(target - entry) / risk if risk > 0 else 0.0
+    if ratio < 1.25:
+        return _reject(result, "TP1 offers less than 1.25 reward-to-risk based on the exact proposed prices.", "POOR_RISK_REWARD")
+
+    distance = abs(entry - current)
+    if order_type == "MARKET" and distance > 0.30 * risk:
+        result["setup_status"] = "WAITING"
+        result["order_type"] = "WAIT"
+        result["market_validation_status"] = "SCREENSHOT_ONLY_ENTRY_TOO_FAR"
+        result["market_validation_reasons"] = ["Screenshot reference price is too far from the proposed market entry relative to stop risk."]
+    elif order_type in {"LIMIT", "STOP"}:
+        correct_side = (
+            (signal == "BUY" and order_type == "LIMIT" and entry < current)
+            or (signal == "SELL" and order_type == "LIMIT" and entry > current)
+            or (signal == "BUY" and order_type == "STOP" and entry > current)
+            or (signal == "SELL" and order_type == "STOP" and entry < current)
+        )
+        if not correct_side:
+            return _reject(result, "Pending entry is already crossed or positioned on the wrong side of the screenshot reference price.", "ENTRY_ALREADY_CROSSED")
+        if distance > 2.0 * risk:
+            result["setup_status"] = "WAITING"
+            result["order_type"] = "WAIT"
+            result["market_validation_status"] = "SCREENSHOT_ONLY_ENTRY_TOO_FAR"
+            result["market_validation_reasons"] = ["Pending entry is more than twice the proposed stop risk away from the screenshot reference price; no return to that level is assumed."]
+
+    warnings = result.get("warnings")
+    if not isinstance(warnings, list):
+        warnings = []
+    warning = "LIMITED MARKET VERIFICATION: this instrument has no configured Twelve Data candle feed. Levels were checked arithmetically against the uploaded screenshot only; trend, volatility and live broker price were not independently verified."
+    if warning not in warnings:
+        warnings.append(warning)
+    result["warnings"] = warnings
+    result["risk_reward"] = "1:{}".format(round(ratio, 2))
+    return result
+
+
+def validate_chart_analysis(result, market_context, trade_focus):
+    """Hard-check trade geometry, recency, volatility and independently observed trend."""
+    if not isinstance(result, dict):
+        raise ValueError("A parsed chart analysis is required.")
+    if not isinstance(market_context, dict):
+        return _reject(result, "Market reference data was not supplied.", "UNAVAILABLE")
+
+    data_status = str(market_context.get("status") or "").upper()
+    result["market_data_provider"] = str(market_context.get("provider") or "Unavailable")
+    result["market_data_as_of"] = str(market_context.get("as_of") or "")
+    result["market_data_status"] = data_status
+
+    # Unsupported symbols keep a conservative screenshot-only path so that
+    # existing instruments do not disappear from the Analyzer. A configured
+    # symbol with stale/unavailable provider data fails closed.
+    if data_status == "UNSUPPORTED":
+        return _validate_screenshot_only(result, market_context)
+    if data_status != "READY":
+        message = str(market_context.get("message") or "No fresh independent market reference is available.")
+        return _reject(result, message + " Refresh the market feed and analyse again; no actionable trade is issued.", "UNAVAILABLE")
+
+    frames = market_context.get("timeframes") or {}
+    frame_4h = frames.get("4H") or {}
+    frame_15m = frames.get("15M") or {}
+    current = _price(market_context.get("reference_price"))
+    atr_15m = _price(frame_15m.get("atr14"))
+    atr_4h = _price(frame_4h.get("atr14"))
+    if current is None or atr_15m is None or atr_4h is None:
+        return _reject(result, "The independent candle feed did not contain valid price and volatility measurements.", "INVALID_DATA")
+
+    result["market_reference_price"] = current
+    result["market_atr_15m"] = atr_15m
+    result["market_atr_4h"] = atr_4h
+    result["market_trend_4h"] = str(frame_4h.get("trend") or "RANGE")
+    result["market_trend_15m"] = str(frame_15m.get("trend") or "RANGE")
+
+    signal = str(result.get("signal") or "").upper()
+    setup = str(result.get("setup_status") or "").upper()
+    order_type = str(result.get("order_type") or "").upper()
+    if signal not in {"BUY", "SELL"} or setup not in {"READY", "WAITING", "LATE ENTRY"}:
+        result["market_validation_status"] = "NOT_ACTIONABLE"
+        result["market_validation_reasons"] = []
+        return result
+    if order_type not in {"MARKET", "LIMIT", "STOP"}:
+        result["market_validation_status"] = "WAITING"
+        result["market_validation_reasons"] = ["The AI did not propose a fully specified executable order."]
+        return result
+
+    # If the visible chart's stated current price is materially different from
+    # the independent completed-candle reference, the upload may be old or
+    # the wrong market feed may be selected.
+    screenshot_price = _price(result.get("observed_current_price"))
+    price_tolerance = max(0.75 * atr_15m, current * 0.0008)
+    if screenshot_price is None or abs(screenshot_price - current) > price_tolerance:
+        return _reject(
+            result,
+            "The price read from the uploaded chart does not agree with the latest completed 15M provider candle. Refresh both charts and upload them again.",
+            "PRICE_MISMATCH",
+        )
+
+    trend_4h = str(frame_4h.get("trend") or "RANGE").upper()
+    trend_15m = str(frame_15m.get("trend") or "RANGE").upper()
+    if trade_focus in {"SCALP", "DAY TRADE"}:
+        execution_atr = atr_15m
+        swing = frame_15m
+        max_pending_distance = 1.5 * atr_15m
+        max_stop_distance = 3.0 * atr_15m
+        min_stop_distance = 0.20 * atr_15m
+        expected_trend = "BULLISH" if signal == "BUY" else "BEARISH"
+        opposite_trend = "BEARISH" if signal == "BUY" else "BULLISH"
+        if trend_15m != expected_trend:
+            return _reject(result, "Independent 15M candle structure does not confirm the proposed direction.", "TREND_CONFLICT")
+        if trend_4h == opposite_trend:
+            return _reject(result, "The 4H structure materially opposes the proposed direction.", "HIGHER_TIMEFRAME_CONFLICT")
+    else:
+        execution_atr = atr_4h
+        swing = frame_4h
+        max_pending_distance = 1.5 * atr_4h
+        max_stop_distance = 3.0 * atr_4h
+        min_stop_distance = 0.20 * atr_4h
+        expected_trend = "BULLISH" if signal == "BUY" else "BEARISH"
+        if trend_4h != expected_trend:
+            return _reject(result, "Independent 4H structure does not confirm the proposed swing direction.", "TREND_CONFLICT")
+
+    entry = _price(result.get("entry_price"))
+    stop = _price(result.get("stop_price"))
+    target = _price(result.get("take_profit_1_price"))
+    target2 = _price(result.get("take_profit_2_price"))
+    if None in (entry, stop, target):
+        return _reject(result, "The proposed entry, stop and TP1 must all be exact numeric prices.", "MISSING_LEVELS")
+
+    if signal == "BUY" and not (stop < entry < target):
+        return _reject(result, "BUY levels are invalid: require SL below entry and TP1 above entry.", "INVALID_LEVEL_GEOMETRY")
+    if signal == "SELL" and not (target < entry < stop):
+        return _reject(result, "SELL levels are invalid: require TP1 below entry and SL above entry.", "INVALID_LEVEL_GEOMETRY")
+    if target2 is not None and not (target2 > target if signal == "BUY" else target2 < target):
+        return _reject(result, "TP2 must be farther in the trade direction than TP1.", "INVALID_TARGET_SEQUENCE")
+
+    risk = abs(entry - stop)
+    reward = abs(target - entry)
+    ratio = reward / risk if risk > 0 else 0
+    if risk < min_stop_distance or risk > max_stop_distance:
+        return _reject(result, "The stop distance is not proportionate to independently measured ATR for this trade horizon.", "VOLATILITY_RISK")
+    if ratio < 1.25:
+        return _reject(result, "TP1 offers less than 1.25 reward-to-risk based on the exact proposed prices.", "POOR_RISK_REWARD")
+
+    if signal == "BUY":
+        swing_low = _price((swing.get("recent_swing_low") or {}).get("price"))
+        if swing_low is not None and stop >= swing_low:
+            return _reject(result, "BUY stop loss is not below the latest confirmed execution-timeframe swing low.", "STRUCTURAL_STOP")
+    else:
+        swing_high = _price((swing.get("recent_swing_high") or {}).get("price"))
+        if swing_high is not None and stop <= swing_high:
+            return _reject(result, "SELL stop loss is not above the latest confirmed execution-timeframe swing high.", "STRUCTURAL_STOP")
+
+    distance = abs(entry - current)
+    if order_type == "MARKET":
+        market_tolerance = (0.35 if trade_focus != "SWING" else 0.75) * execution_atr
+        if distance > market_tolerance:
+            result["setup_status"] = "WAITING"
+            result["order_type"] = "WAIT"
+            result["market_validation_status"] = "ENTRY_TOO_FAR"
+            result["market_validation_reasons"] = ["Current price is too far from the proposed market entry; do not chase it."]
+            result.setdefault("warnings", []).append("MARKET ENTRY WITHHELD: price has moved too far from the proposed entry. Wait for a new confirmation.")
+            return result
+    elif order_type in {"LIMIT", "STOP"}:
+        correct_side = (
+            (signal == "BUY" and order_type == "LIMIT" and entry < current)
+            or (signal == "SELL" and order_type == "LIMIT" and entry > current)
+            or (signal == "BUY" and order_type == "STOP" and entry > current)
+            or (signal == "SELL" and order_type == "STOP" and entry < current)
+        )
+        if not correct_side:
+            return _reject(result, "The pending-order entry is already crossed or is on the wrong side of the independent reference price.", "ENTRY_ALREADY_CROSSED")
+        if distance > max_pending_distance:
+            result["setup_status"] = "WAITING"
+            result["order_type"] = "WAIT"
+            result["market_validation_status"] = "ENTRY_TOO_FAR"
+            result["market_validation_reasons"] = ["The pending entry is too far away relative to current ATR; a return to that level is not a defensible assumption."]
+            result.setdefault("warnings", []).append("PENDING ORDER WITHHELD: entry is too far from current price relative to recent volatility. Wait for a new setup.")
+            return result
+
+    result["observed_current_price"] = current
+    result["risk_reward"] = "1:{}".format(round(ratio, 2))
+    result["market_validation_status"] = "PASSED"
+    result["market_validation_reasons"] = [
+        "Reference price and timestamps verified against completed Twelve Data candles.",
+        "4H/15M directional structure checked independently.",
+        "Entry geometry, ATR-scaled stop distance and reward-to-risk checked.",
+    ]
+    return result

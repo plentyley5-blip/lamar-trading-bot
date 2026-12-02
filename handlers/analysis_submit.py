@@ -31,6 +31,7 @@ from api.user_security import (
     is_owner_user,
     verify_access_token,
 )
+from handlers.chart_trade_plan import load_chart_plan_context
 
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
@@ -521,6 +522,43 @@ class handler(BaseHTTPRequestHandler):
             # Use the project's existing validators and supported instrument list.
             validate_instrument(instrument)
             validate_focus(trade_focus)
+
+            # Reconcile old/manual MT5 activity before the first new recommendation
+            # for this instrument. This check is before quota accounting, so blocked
+            # submissions do not consume an analysis allowance.
+            plan_context = load_chart_plan_context(user_id, instrument, trade_focus)
+            plan_status = str(plan_context.get("status", "UNINITIALIZED")).upper()
+            if plan_status == "UNINITIALIZED":
+                json_response(self, 409, {
+                    "error": "Before analysing this instrument, check MT5 for older LM Analyzer pending orders or open positions, then confirm that MT5 is clear in the trade-tracking card above.",
+                    "reason": "chart_setup_reconciliation_required",
+                    "instrument": instrument,
+                })
+                return
+            if plan_status == "CANCEL_REQUIRED":
+                json_response(self, 409, {
+                    "error": "The previous setup expired. Check MT5, cancel any old pending order and verify no position remains, then confirm it in the trade-tracking card before requesting another analysis.",
+                    "reason": "chart_setup_cancel_confirmation_required",
+                    "instrument": instrument,
+                })
+                return
+            if plan_status in {"STOP_ZONE_TRADED_UNVERIFIED", "TARGET_ZONE_REACHED_UNVERIFIED"}:
+                json_response(self, 409, {
+                    "error": "The chart traded through an exit level. Check MT5 and confirm that no pending order or open position remains in the trade-tracking card before starting another analysis.",
+                    "reason": "chart_setup_exit_confirmation_required",
+                    "instrument": instrument,
+                })
+                return
+            if plan_status == "COOLDOWN":
+                cooldown = str(plan_context.get("cooldown_until") or "")
+                json_response(self, 429, {
+                    "error": "A short safety cooldown is active after the previous stop-level event. Verify MT5 is clear and wait until the cooldown expires before analysing this instrument again.",
+                    "reason": "chart_setup_cooldown",
+                    "cooldown_until": cooldown,
+                    "instrument": instrument,
+                })
+                return
+
             validate_image_data_url(higher_image, "higher_timeframe_image")
             validate_image_data_url(lower_image, "lower_timeframe_image")
 
