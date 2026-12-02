@@ -249,8 +249,14 @@ def _notify_lifecycle(job, assessed):
                 "LM Analyzer does not execute trades. Entry {} | SL {} | TP1 {} | TP2 {}"
             ).format(entry, stop, tp1, tp2)
         else:
-            title = "{} PRE-NEWS SETUP INVALIDATED".format(instrument)
-            body = "The post-news reaction contradicted the original setup. Cancel any pending order you placed manually. No reverse trade has been created."
+            title = "{} NEWS PLAN INVALIDATED".format(instrument)
+            confirmation_status = str(result.get("confirmation_status", ""))
+            if confirmation_status == "STOP_LEVEL_TRADED":
+                body = "Price traded through the published stop level. The old plan has been withdrawn; do not reuse its levels."
+            elif confirmation_status == "LEGACY_PRE_NEWS_PLAN_INVALIDATED":
+                body = "The old pre-release order levels have been withdrawn. Cancel any pending order you placed manually and wait for a fresh post-release setup."
+            else:
+                body = "Post-release validation invalidated the plan. Cancel any pending order you placed manually; no reverse trade has been issued."
         geo = result.get("geopolitical_intelligence") or {}
         if geo.get("used_as_confirmation") and geo.get("summary"):
             body += " | Geo context: " + str(geo["summary"])[:110]
