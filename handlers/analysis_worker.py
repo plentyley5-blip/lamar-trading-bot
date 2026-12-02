@@ -19,6 +19,11 @@ from api.user_security import (
     release_analysis_slot,
 )
 
+from chart_trade_lifecycle import (
+    apply_setup_lifecycle,
+    state_payload_for_storage,
+)
+
 try:
     from api.lm_push import notify_user_ids
 except Exception:
@@ -97,6 +102,7 @@ def supabase_request(
     path,
     payload=None,
     timeout=30,
+    extra_headers=None,
 ):
     if not SUPABASE_URL:
         raise RuntimeError(
@@ -118,6 +124,8 @@ def supabase_request(
         "Accept":
             "application/json",
     }
+    if extra_headers:
+        headers.update(extra_headers)
 
     data = None
 
@@ -217,6 +225,76 @@ def patch_job(
         values,
         timeout=30,
     )
+
+
+def load_chart_trade_setup(user_id, instrument):
+    uid = urllib.parse.quote(str(user_id), safe="")
+    symbol = urllib.parse.quote(str(instrument).upper(), safe="")
+    query = (
+        "/rest/v1/lm_chart_trade_setups?user_id=eq." + uid
+        + "&instrument=eq." + symbol
+        + "&select=*"
+        + "&limit=1"
+    )
+    rows = supabase_request("GET", query, timeout=15)
+    if not isinstance(rows, list):
+        raise RuntimeError("Chart trade continuity storage returned an invalid response.")
+    return rows[0] if rows else None
+
+
+def save_chart_trade_setup(previous, state):
+    """Save with compare-and-swap so concurrent uploads cannot overwrite a newer setup."""
+    payload = state_payload_for_storage(state)
+    payload["updated_at"] = __import__("datetime").datetime.now(
+        __import__("datetime").timezone.utc
+    ).isoformat()
+
+    if previous and previous.get("id"):
+        query = urllib.parse.urlencode({
+            "id": "eq." + str(previous["id"]),
+            "updated_at": "eq." + str(previous.get("updated_at", "")),
+            "select": "id",
+        })
+        rows = supabase_request(
+            "PATCH",
+            "/rest/v1/lm_chart_trade_setups?" + query,
+            payload,
+            timeout=20,
+            extra_headers={"Prefer": "return=representation"},
+        )
+        return isinstance(rows, list) and bool(rows)
+
+    query = "/rest/v1/lm_chart_trade_setups?on_conflict=user_id,instrument"
+    rows = supabase_request(
+        "POST",
+        query,
+        payload,
+        timeout=20,
+        extra_headers={"Prefer": "resolution=ignore-duplicates,return=representation"},
+    )
+    return isinstance(rows, list) and bool(rows)
+
+
+def _ai_prior_setup_context(row):
+    if not isinstance(row, dict):
+        return {"status": "NONE"}
+    return {
+        "status": str(row.get("status", "")),
+        "direction": str(row.get("direction", "")),
+        "trade_focus": str(row.get("trade_focus", "")),
+        "order_type": str(row.get("order_type", "")),
+        "entry": row.get("entry"),
+        "stop_loss": row.get("stop_loss"),
+        "take_profit_1": row.get("take_profit_1"),
+        "take_profit_2": row.get("take_profit_2"),
+        "last_chart_bar_time": str(row.get("last_chart_bar_time") or ""),
+        "last_observed_current_price": row.get("last_observed_current_price"),
+        "revision": int(row.get("revision") or 1),
+        "instruction": (
+            "This prior setup takes priority. Do not create a duplicate or reverse trade. "
+            "Only report a new setup after the prior one is terminal and a materially distinct setup is visible."
+        ),
+    }
 
 
 def encode_result(result):
@@ -513,6 +591,12 @@ class handler(BaseHTTPRequestHandler):
             # -----------------------------------------
             # AI
             # -----------------------------------------
+            # Load the user's last setup for this instrument BEFORE asking the AI.
+            # The AI must reconcile existing recommendations instead of inventing a
+            # fresh order on every screenshot upload.
+            previous_setup = load_chart_trade_setup(user_id, instrument)
+            previous_context = _ai_prior_setup_context(previous_setup)
+
             raw_response = (
                 create_background_response(
                     instrument=instrument,
@@ -520,6 +604,7 @@ class handler(BaseHTTPRequestHandler):
                     higher_image=h4_image,
                     lower_image=m15_image,
                     additional_images=additional_images,
+                    previous_setup=previous_context,
                 )
             )
 
@@ -542,6 +627,24 @@ class handler(BaseHTTPRequestHandler):
                 raise RuntimeError(
                     "The analysis returned an invalid result."
                 )
+
+            # Reconcile the new analysis with the previous stored setup.
+            # If another worker updated the same instrument concurrently, the
+            # compare-and-swap below fails closed rather than publishing a duplicate.
+            original_result = dict(result)
+            result, next_setup_state = apply_setup_lifecycle(
+                previous_setup,
+                result,
+                user_id,
+                instrument,
+                job_nonce,
+            )
+            if next_setup_state is not None and next_setup_state != previous_setup:
+                if not save_chart_trade_setup(previous_setup, next_setup_state):
+                    raise RuntimeError(
+                        "Another chart analysis updated this instrument's trade setup at the same time. "
+                        "No second order was issued; reopen the latest result."
+                    )
 
             # -----------------------------------------
             # SAVE
