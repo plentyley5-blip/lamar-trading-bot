@@ -1832,6 +1832,12 @@ def parse_completed_response(
             signal = "NO TRADE"
             setup_status = "NO_SETUP"
             order_type = "NONE"
+            result["entry"] = ""
+            result["stop_loss"] = ""
+            result["take_profit_1"] = ""
+            result["take_profit_2"] = ""
+            result["risk_reward"] = ""
+            entry_price = stop_price = tp1_price = tp2_price = 0.0
             crossed_warning = (
                 "PENDING ENTRY ALREADY CROSSED — NO NEW ORDER: the latest visible chart price "
                 "has already reached or crossed the proposed entry trigger. Do not place this "
@@ -2058,5 +2064,9 @@ def parse_completed_response(
         result["take_profit_1"] = ""
         result["take_profit_2"] = ""
         result["risk_reward"] = ""
+        result["entry_price"] = 0.0
+        result["stop_price"] = 0.0
+        result["take_profit_1_price"] = 0.0
+        result["take_profit_2_price"] = 0.0
 
     return result
