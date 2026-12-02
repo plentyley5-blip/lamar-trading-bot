@@ -105,6 +105,9 @@ begin
 
     v_previous_status := v_row.status;
     v_price := nullif(v_analysis->>'observed_current_price','')::numeric;
+    if v_price <= 0 then
+        v_price := null;
+    end if;
     v_entry := v_row.entry_price;
     v_stop := v_row.stop_price;
     v_tp1 := v_row.take_profit_1_price;
