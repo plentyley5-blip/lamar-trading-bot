@@ -215,7 +215,12 @@ def _existing_fields(result, previous, status, message, *, pending=False):
         "take_profit_1": previous.get("take_profit_1"),
         "take_profit_2": previous.get("take_profit_2"),
     }
-    result["signal"] = str(previous.get("direction") or "NO TRADE")
+    # The result card is an action surface. Display WAIT so a maintained
+    # recommendation is never mistaken for a fresh order to place again.
+    # The original direction and levels remain visible in previous_setup and
+    # in the persistent Current Trade Setup panel.
+    result["signal"] = "WAIT"
+    result["previous_direction"] = str(previous.get("direction") or "")
     metadata = previous.get("metadata") if isinstance(previous.get("metadata"), dict) else {}
     result["entry"] = str(metadata.get("display_entry") or previous.get("entry") or "")
     result["stop_loss"] = str(metadata.get("display_stop_loss") or previous.get("stop_loss") or "")
@@ -224,7 +229,7 @@ def _existing_fields(result, previous, status, message, *, pending=False):
     if metadata.get("trade_idea"):
         result["trade_idea"] = str(metadata.get("trade_idea"))
     result["setup_status"] = "WAITING"
-    result["order_type"] = str(previous.get("order_type") or "WAIT") if pending else "WAIT"
+    result["order_type"] = "WAIT"
     _add_warning(result, message)
     return result
 
