@@ -35,10 +35,33 @@ def analysis(**overrides):
     return result
 
 
+def clean_baseline():
+    return {
+        "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "setup_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+        "user_id": USER_ID,
+        "instrument": INSTRUMENT,
+        "trade_focus": "DAY TRADE",
+        "status": "CLEAR",
+        "direction": "NONE",
+        "order_type": "NONE",
+        "entry": None,
+        "stop_loss": None,
+        "take_profit_1": None,
+        "take_profit_2": None,
+        "expires_at": None,
+        "last_chart_bar_time": "",
+        "last_job_nonce": "user-confirmed-clean",
+        "revision": 1,
+        "metadata": {"clean_baseline": True},
+        "updated_at": "2026-12-02T09:00:00+00:00",
+    }
+
+
 def pending_setup(result=None):
     result = result or analysis()
     _, state = apply_setup_lifecycle(
-        None, result, USER_ID, INSTRUMENT, "job-1"
+        clean_baseline(), result, USER_ID, INSTRUMENT, "job-1"
     )
     return state
 
@@ -105,15 +128,14 @@ class ChartTradeLifecycleTests(unittest.TestCase):
         self.assertEqual(result["signal"], "NO TRADE")
         self.assertEqual(result["trade_lifecycle_status"], "CLEAR")
 
-    def test_first_valid_setup_is_recorded_once(self):
+    def test_first_valid_setup_is_blocked_until_legacy_mt5_reconciliation(self):
         result, state = apply_setup_lifecycle(
             None, analysis(), USER_ID, INSTRUMENT, "job-1"
         )
-        self.assertIsNotNone(state)
-        self.assertEqual(state["status"], "PENDING")
-        self.assertEqual(state["direction"], "BUY")
-        self.assertEqual(result["trade_lifecycle_status"], "PENDING")
-        self.assertTrue(any("tracks this recommendation" in x for x in result["warnings"]))
+        self.assertIsNone(state)
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["trade_lifecycle_status"], "RECONCILIATION_REQUIRED")
+        self.assertTrue(any("TRADE TRACKING NOT INITIALISED" in x for x in result["warnings"]))
 
     def test_new_pending_setup_has_trade_focus_expiry(self):
         state = pending_setup()
@@ -190,10 +212,11 @@ class ChartTradeLifecycleTests(unittest.TestCase):
     def test_uncertain_ai_review_cannot_create_a_new_setup(self):
         candidate = analysis(setup_review_action="UNCERTAIN")
         result, state = apply_setup_lifecycle(
-            None, candidate, USER_ID, INSTRUMENT, "job-uncertain"
+            clean_baseline(), candidate, USER_ID, INSTRUMENT, "job-uncertain"
         )
-        self.assertIsNone(state)
-        self.assertEqual(result["trade_lifecycle_status"], "NO_ACTIVE_SETUP")
+        self.assertEqual(state["status"], "CLEAR")
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["trade_lifecycle_status"], "CLEAR")
 
     def test_pending_entry_already_touched_in_latest_m15_bar_is_not_created(self):
         candidate = analysis(
@@ -203,18 +226,20 @@ class ChartTradeLifecycleTests(unittest.TestCase):
             observed_latest_15m_low="1.0790",
         )
         result, state = apply_setup_lifecycle(
-            None, candidate, USER_ID, INSTRUMENT, "job-stale-entry"
+            clean_baseline(), candidate, USER_ID, INSTRUMENT, "job-stale-entry"
         )
-        self.assertIsNone(state)
-        self.assertEqual(result["trade_lifecycle_status"], "NO_ACTIVE_SETUP")
+        self.assertEqual(state["status"], "CLEAR")
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["trade_lifecycle_status"], "CLEAR")
 
     def test_candidate_without_current_m15_evidence_is_rejected(self):
         candidate = analysis(observed_current_price="", observed_latest_15m_time="")
         result, state = apply_setup_lifecycle(
-            None, candidate, USER_ID, INSTRUMENT, "job-no-price"
+            clean_baseline(), candidate, USER_ID, INSTRUMENT, "job-no-price"
         )
-        self.assertIsNone(state)
-        self.assertEqual(result["trade_lifecycle_status"], "NO_ACTIVE_SETUP")
+        self.assertEqual(state["status"], "CLEAR")
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["trade_lifecycle_status"], "CLEAR")
 
     def test_same_chart_cannot_create_a_second_setup_or_change_direction(self):
         previous = pending_setup()
