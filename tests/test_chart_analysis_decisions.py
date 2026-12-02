@@ -64,7 +64,7 @@ class ChartAnalysisDecisionTests(unittest.TestCase):
             trade_focus=focus,
         )
 
-    def test_schema_requires_quality_patterns_crt_and_horizon(self):
+    def test_schema_requires_quality_patterns_crt_horizon_and_market_prices(self):
         required = set(OUTPUT_SCHEMA["required"])
         self.assertTrue({
             "chart_quality_status",
@@ -72,6 +72,11 @@ class ChartAnalysisDecisionTests(unittest.TestCase):
             "chart_patterns",
             "crt_analysis",
             "trade_horizon",
+            "observed_current_price",
+            "entry_price",
+            "stop_price",
+            "take_profit_1_price",
+            "take_profit_2_price",
         }.issubset(required))
 
     def test_unusable_screenshot_blocks_trade_and_explains_retake(self):
@@ -153,6 +158,9 @@ class ChartAnalysisDecisionTests(unittest.TestCase):
         self.assertEqual(result["signal"], "BUY")
         self.assertEqual(result["setup_status"], "WAITING")
         self.assertEqual(result["order_type"], "WAIT")
+        self.assertEqual(result["entry"], "")
+        self.assertEqual(result["stop_loss"], "")
+        self.assertEqual(result["entry_price"], 0.0)
         self.assertTrue(any("PENDING ORDER WITHHELD" in item for item in result["warnings"]))
 
     def test_sell_limit_must_be_above_current_price(self):
@@ -211,6 +219,8 @@ class ChartAnalysisDecisionTests(unittest.TestCase):
         self.assertEqual(result["setup_status"], "NO_SETUP")
         self.assertEqual(result["order_type"], "NONE")
         self.assertEqual(result["entry"], "")
+        self.assertEqual(result["entry_price"], 0.0)
+        self.assertEqual(result["stop_price"], 0.0)
 
 
 if __name__ == "__main__":
