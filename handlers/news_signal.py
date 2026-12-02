@@ -76,17 +76,23 @@ def qualify_signal(assessment):
     score = sum(CONFLUENCE_WEIGHTS[x] for x in confirmed)
     anchor = bool({"PRICE_STRUCTURE", "MOMENTUM"}.intersection(confirmed))
     severe_conflict = bool(assessment.get("severe_conflict", False))
+    stage = str(assessment.get("stage", "")).upper()
+    # A news trade must prove that price actually reacted after the release;
+    # pre-release forecasts and chart-only alignment cannot satisfy this gate.
+    event_reaction_verified = stage != "POST_NEWS" or "EVENT_REACTION" in confirmed
     qualified = (
         assessment.get("signal") in ("BUY", "SELL")
         and int(assessment.get("confidence", 0)) >= MIN_SIGNAL_CONFIDENCE
         and len(confirmed) >= MIN_CONFIRMED_FACTORS
         and anchor
         and score >= MIN_CONFLUENCE_SCORE
+        and event_reaction_verified
         and not severe_conflict
     )
     return {
         "confirmed_factors": confirmed,
         "qualification_score": score,
+        "event_reaction_verified": event_reaction_verified,
         "setup_qualified": qualified,
     }
 
@@ -207,6 +213,9 @@ def load_news_assessment_candles(symbol):
         )
         if len(rows) < 350:
             raise RuntimeError("The market provider returned too little history for M5/M15 validation.")
+        candle_delay = (datetime.now(TZ) - rows[-1]["time"]).total_seconds()
+        if candle_delay > 120:
+            raise RuntimeError("The latest one-minute candle is too old for a post-news trade. No signal can be issued.")
         write_shared_cache(cache_key, snapshot)
         return rows, age
     except Exception:
