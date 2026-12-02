@@ -298,8 +298,11 @@ def apply_setup_lifecycle(previous, result, user_id, instrument, job_nonce):
 
     if not previous:
         if not _valid_candidate(result):
-            result["trade_lifecycle_status"] = "NO_ACTIVE_SETUP"
-            return result, None
+            return _clear_new_trade(
+                result,
+                "NO TRADE. The analysis did not pass the server-side setup, price and pending-entry checks. Wait for a fresh, readable chart.",
+                "NO_ACTIVE_SETUP",
+            ), None
         state = _new_state(result, user_id, instrument, job_nonce)
         result["trade_lifecycle_status"] = state["status"]
         result["trade_lifecycle_setup_id"] = state["setup_id"]
@@ -509,9 +512,11 @@ def apply_setup_lifecycle(previous, result, user_id, instrument, job_nonce):
             )
             return _clear_new_trade(result, message, status), dict(previous)
         if not _valid_candidate(result):
-            result["trade_lifecycle_status"] = status
-            _add_warning(result, "The previous setup is no longer active. No new trade currently meets all entry/stop/target checks.")
-            return result, dict(previous)
+            return _clear_new_trade(
+                result,
+                "NO TRADE. The previous setup is closed, and this upload does not contain a fresh, distinct entry that passes the price and risk checks.",
+                status,
+            ), dict(previous)
         old_direction = str(previous.get("direction") or "").upper()
         new_direction = str(result.get("signal") or "").upper()
         if new_direction == old_direction and _retired_zone_is_repeated(previous, result):
