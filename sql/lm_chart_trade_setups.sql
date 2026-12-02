@@ -45,6 +45,19 @@ alter table public.lm_chart_trade_setups
 alter table public.lm_chart_trade_setups
     add column if not exists last_stop_price numeric(24,10);
 
+alter table public.lm_chart_trade_setups
+    drop constraint if exists lm_chart_trade_setups_status_check;
+alter table public.lm_chart_trade_setups
+    add constraint lm_chart_trade_setups_status_check check (status in (
+        'NONE','CLEAR','RECOMMENDED','PENDING','ENTRY_ZONE_REACHED_UNVERIFIED',
+        'STOP_ZONE_TRADED_UNVERIFIED','TARGET_ZONE_REACHED_UNVERIFIED',
+        'EXPIRED','CANCEL_REQUIRED'
+    ));
+alter table public.lm_chart_trade_setups
+    drop constraint if exists lm_chart_trade_setups_scope_unique;
+alter table public.lm_chart_trade_setups
+    add constraint lm_chart_trade_setups_scope_unique unique (user_id, instrument);
+
 alter table public.lm_chart_trade_setups enable row level security;
 revoke all on table public.lm_chart_trade_setups from anon, authenticated, public;
 grant select, insert, update, delete on table public.lm_chart_trade_setups to service_role;
