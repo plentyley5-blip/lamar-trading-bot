@@ -94,11 +94,11 @@ class handler(BaseHTTPRequestHandler):
                 next_state = "CANCELLED"
                 confirmation = "User confirmed that this market recommendation was not taken."
             else:
-                if state not in {"RECOMMENDED", "TRIGGERED", "TARGET1_REACHED", "TARGET2_REACHED"}:
+                if state not in {"RECOMMENDED", "TRIGGERED", "TARGET1_REACHED", "TARGET2_REACHED", "STOP_CONFIRM_REQUIRED"}:
                     json_response(self, 409, {"error": "This setup is not recorded as an active/reached position."})
                     return
                 next_state = "CLOSED"
-                confirmation = "User confirmed that the position was closed in MT5."
+                confirmation = ("User confirmed that no active position remains in MT5." if state == "STOP_CONFIRM_REQUIRED" else "User confirmed that the position was closed in MT5.")
 
             metadata = current.get("metadata") if isinstance(current.get("metadata"), dict) else {}
             metadata = dict(metadata)
