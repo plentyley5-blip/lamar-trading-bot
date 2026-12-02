@@ -357,6 +357,13 @@ def apply_setup_lifecycle(previous, result, user_id, instrument, job_nonce):
             "revision": int(previous.get("revision") or 1) + 1,
         })
 
+        if status == "STOP_CONFIRM_REQUIRED":
+            message = (
+                "STOP LEVEL WAS PREVIOUSLY TRADED. Confirm in MT5 that no pending order and no open position remain. "
+                "LM Analyzer will not issue a new direction until you explicitly confirm the broker account is flat."
+            )
+            return _clear_new_trade(result, message, "STOP_CONFIRM_REQUIRED"), new_state
+
         if touches["stop_hit"]:
             # A screenshot candle can cross both a pending entry and its stop.
             # OHLC does not reveal the broker execution sequence. Always require
@@ -364,8 +371,7 @@ def apply_setup_lifecycle(previous, result, user_id, instrument, job_nonce):
             # remains before releasing this instrument for a new setup.
             new_state["status"] = "STOP_CONFIRM_REQUIRED"
             status_message = (
-                "The chart traded through the stop level. Check MT5 for both pending orders and open positions, "
-                "then confirm that none remain."
+                "The chart traded through the stop level. Confirm in MT5 that no pending order and no open position remain."
             )
             message = (
                 "PREVIOUS SETUP STOP LEVEL TRADED. {} Previous entry {} / stop {}. "
