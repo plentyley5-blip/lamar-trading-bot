@@ -148,8 +148,9 @@ class ChartTradeLifecycleTests(unittest.TestCase):
             previous, newer, USER_ID, INSTRUMENT, "job-3"
         )
         self.assertEqual(state["status"], "STOP_CONFIRM_REQUIRED")
-        self.assertEqual(result["signal"], "BUY")
-        self.assertEqual(result["order_type"], "WAIT")
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["order_type"], "NONE")
+        self.assertTrue(any("Confirm in MT5" in x for x in result["warnings"]))
 
     def test_active_triggered_buy_cannot_flip_to_sell(self):
         previous = pending_setup()
@@ -193,15 +194,15 @@ class ChartTradeLifecycleTests(unittest.TestCase):
         result, state = apply_setup_lifecycle(
             previous, newer, USER_ID, INSTRUMENT, "job-3"
         )
-        self.assertEqual(state["status"], "STOPPED")
+        self.assertEqual(state["status"], "CLOSED")
         self.assertEqual(result["signal"], "NO TRADE")
         self.assertEqual(result["trade_lifecycle_status"], "REENTRY_BLOCKED")
         self.assertTrue(any("RE-ENTRY BLOCKED" in x for x in result["warnings"]))
 
-    def test_distinct_opposite_setup_can_follow_a_stopped_trade(self):
+    def test_distinct_opposite_setup_can_follow_a_confirmed_closed_trade(self):
         previous = pending_setup()
         previous.update({
-            "status": "STOPPED",
+            "status": "CLOSED",
             "last_chart_bar_time": "2026-12-02T12:30:00Z",
         })
         newer = analysis(
