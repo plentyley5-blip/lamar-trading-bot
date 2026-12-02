@@ -15,12 +15,10 @@ from api.lm_push import notify_user_ids
 from api.user_security import get_supabase_service_key, get_supabase_url, get_owner_email
 from handlers.news import fetch as fetch_calendar
 from handlers.news_signal import (
-    RELATED, TZ, parse_event_dt, verify_event, validate_candles,
+    RELATED, TZ, parse_event_dt, verify_event, load_news_assessment_candles,
     ai_assess, assess_news_lifecycle
 )
 from handlers.geopolitical_context import get_geopolitical_context
-from handlers.market_candles import _candles
-from service_cache import claim_provider_credits
 
 LOCAL = ZoneInfo("Africa/Kampala")
 PRE_MINUTES = 5
@@ -174,13 +172,9 @@ def _assess(job):
     if not user_ids:
         return {"results": [], "market_data_age_seconds": None, "reason": "no_active_subscribers"}
 
-    api_key = os.environ.get("TWELVE_DATA_API_KEY", "").strip()
-    if claim_provider_credits(1, credit_limit=8, window_seconds=60) < 1:
-        raise RuntimeError("The shared market-data credit allowance is temporarily used. Retry next cycle.")
-    candle_data = _candles(symbol, "1min", api_key)
-    rows, age = validate_candles(
-        candle_data.get("candles"), candle_data.get("updated_at"), False
-    )
+    # Interactive requests and scheduled alerts share the same server-side
+    # extended M1 sample and M5/M15 evidence checks.
+    rows, age = load_news_assessment_candles(symbol)
 
     # One identical evidence review is shared across users for this exact
     # event/instrument/stage; each user still receives a separate immutable DB setup.
@@ -251,7 +245,7 @@ def _notify_lifecycle(job, assessed):
         elif kind == "POST_NEWS_CONFIRMED":
             title = "{} {} · NEWS CONFIRMED".format(instrument, signal)
             body = (
-                "Post-news evidence confirmed the original pre-news direction. Keep managing the original setup manually in MT5; "
+                "Fresh post-news evidence qualified this direction. Verify the current broker price and spread before placing the manual order; "
                 "LM Analyzer does not execute trades. Entry {} | SL {} | TP1 {} | TP2 {}"
             ).format(entry, stop, tp1, tp2)
         else:
