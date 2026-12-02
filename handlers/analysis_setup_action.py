@@ -1,0 +1,132 @@
+"""Explicit user confirmation for cancelling/closing a tracked chart setup.
+
+The chart AI cannot inspect a broker account. This endpoint lets the signed-in
+user confirm that they manually cancelled a pending order or closed an active
+position in MT5 before LM Analyzer starts tracking a fresh setup.
+"""
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler
+from datetime import datetime, timezone
+
+from analysis_common import json_response, validate_instrument
+from api.user_security import (
+    extract_bearer_token,
+    get_supabase_service_key,
+    get_supabase_url,
+    verify_access_token,
+)
+
+
+def _db_request(method, path, payload=None):
+    base = get_supabase_url().rstrip("/")
+    key = get_supabase_service_key()
+    headers = {
+        "apikey": key,
+        "Authorization": "Bearer " + key,
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    if method == "PATCH":
+        headers["Prefer"] = "return=representation"
+    data = None if payload is None else json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            raw = response.read().decode("utf-8", errors="replace")
+            return json.loads(raw) if raw else None
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:400]
+        print("Chart setup action storage error:", exc.code, detail)
+        raise RuntimeError("The saved chart setup could not be updated.") from exc
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        raise RuntimeError("Chart setup storage is temporarily unavailable.") from exc
+
+
+class handler(BaseHTTPRequestHandler):
+    def do_OPTIONS(self):
+        json_response(self, 204, {})
+
+    def do_POST(self):
+        try:
+            user = verify_access_token(extract_bearer_token(self))
+            user_id = str(user.get("id", "")).strip() if isinstance(user, dict) else ""
+            if not user_id:
+                json_response(self, 401, {"error": "A valid signed-in account is required."})
+                return
+
+            length = int(self.headers.get("Content-Length", "0"))
+            if length <= 0 or length > 8000:
+                json_response(self, 400, {"error": "Invalid setup action request."})
+                return
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            instrument = validate_instrument(body.get("instrument"))
+            action = str(body.get("action", "")).strip().upper()
+            if action not in {"CANCEL_PENDING", "CONFIRM_CLOSED"}:
+                json_response(self, 400, {"error": "Unsupported chart setup action."})
+                return
+
+            query = urllib.parse.urlencode({
+                "user_id": "eq." + user_id,
+                "instrument": "eq." + instrument,
+                "select": "*",
+                "limit": "1",
+            })
+            rows = _db_request("GET", "/rest/v1/lm_chart_trade_setups?" + query)
+            if not isinstance(rows, list) or not rows:
+                json_response(self, 404, {"error": "No tracked setup exists for this instrument."})
+                return
+            current = rows[0]
+            state = str(current.get("status", "")).upper()
+
+            if action == "CANCEL_PENDING":
+                if state not in {"PENDING", "CANCEL_REQUIRED"}:
+                    json_response(self, 409, {"error": "This setup is not a pending order. Use the close confirmation only after closing an active position in MT5."})
+                    return
+                next_state = "CANCELLED"
+                confirmation = "User confirmed that the pending order was cancelled in MT5."
+            else:
+                if state not in {"RECOMMENDED", "TRIGGERED", "TARGET1_REACHED", "TARGET2_REACHED"}:
+                    json_response(self, 409, {"error": "This setup is not recorded as an active/reached position."})
+                    return
+                next_state = "CLOSED"
+                confirmation = "User confirmed that the position was closed in MT5."
+
+            metadata = current.get("metadata") if isinstance(current.get("metadata"), dict) else {}
+            metadata = dict(metadata)
+            metadata["user_confirmation"] = {
+                "action": action,
+                "confirmed_at": datetime.now(timezone.utc).isoformat(),
+            }
+            patch_query = urllib.parse.urlencode({
+                "id": "eq." + str(current.get("id", "")),
+                "updated_at": "eq." + str(current.get("updated_at", "")),
+                "select": "id,status,revision",
+            })
+            updated = _db_request("PATCH", "/rest/v1/lm_chart_trade_setups?" + patch_query, {
+                "status": next_state,
+                "metadata": metadata,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "revision": int(current.get("revision") or 1) + 1,
+            })
+            if not isinstance(updated, list) or not updated:
+                json_response(self, 409, {"error": "This setup changed during confirmation. Refresh it and try again."})
+                return
+
+            json_response(self, 200, {
+                "status": "confirmed",
+                "instrument": instrument,
+                "setup_status": next_state,
+                "message": confirmation + " LM Analyzer can now evaluate a distinct new setup on a newer chart.",
+            })
+        except ValueError as exc:
+            json_response(self, 400, {"error": str(exc)})
+        except RuntimeError as exc:
+            json_response(self, 503, {"error": str(exc)})
+        except Exception:
+            json_response(self, 500, {"error": "The chart setup action could not be completed."})
+
+    def log_message(self, *_args):
+        return
