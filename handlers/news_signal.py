@@ -1193,11 +1193,11 @@ def _setup_response(row, stage, *, message="", validation=None):
         "key_zones": data.get("key_zones", []),
         "key_zones_status": data.get("key_zones_status", "AVAILABLE" if data.get("key_zones") else "NOT_ANALYSED"),
         "setup_status": row.get("setup_status", "GENERATING"),
-        "order_type": row.get("order_type") or "NONE",
-        "entry": str(row.get("entry") or ""),
-        "stop_loss": str(row.get("stop_loss") or ""),
-        "take_profit_1": str(row.get("take_profit_1") or ""),
-        "take_profit_2": str(row.get("take_profit_2") or ""),
+        "order_type": (row.get("order_type") or "NONE") if row.get("setup_status") == "CONFIRMED" else "NONE",
+        "entry": str(row.get("entry") or "") if row.get("setup_status") == "CONFIRMED" else "",
+        "stop_loss": str(row.get("stop_loss") or "") if row.get("setup_status") == "CONFIRMED" else "",
+        "take_profit_1": str(row.get("take_profit_1") or "") if row.get("setup_status") == "CONFIRMED" else "",
+        "take_profit_2": str(row.get("take_profit_2") or "") if row.get("setup_status") == "CONFIRMED" else "",
         "current_price": str(data.get("current_price", "")),
         "headline": headline,
         "setup_id": row.get("id", ""),
@@ -1437,30 +1437,48 @@ def _monitor_published_setup(row, rows):
     except (TypeError, ValueError):
         return row, ""
     post_bars = [bar for bar in rows if bar["time"] > generated_at]
-    if not post_bars:
-        return row, ""
+    setup_payload = dict(_setup_payload_from_row(row))
+    setup_payload["current_price"] = fmt(rows[-1]["close"])
+    setup_payload["last_market_check_at"] = _iso(_now())
+    row = dict(row, setup_payload=setup_payload)
     stop_touched = (
         any(bar["low"] <= stop for bar in post_bars) if signal == "BUY"
         else any(bar["high"] >= stop for bar in post_bars)
-    )
-    if not stop_touched:
-        return row, ""
-    validation = dict(confirm)
-    validation.update({
-        "status": "STOP_LEVEL_TRADED",
-        "stop_level_traded_at": post_bars[-1]["time"].isoformat(),
-        "message": "A completed M1 candle traded through the plan's stop level. The old plan is invalidated.",
-    })
-    saved = _patch_setup(row, {
-        "setup_status": "INVALIDATED",
-        "confirmation_status": "STOP_LEVEL_TRADED",
-        "confirmation_payload": validation,
-        "execution_status": "NOT_QUEUED",
-    })
-    return saved, (
-        "STOP LEVEL TRADED — this plan is invalidated. Do not place the old order or reuse its Entry/SL/TP. "
-        "The market has already traded through the protective level."
-    )
+    ) if post_bars else False
+    if stop_touched:
+        validation = dict(confirm)
+        validation.update({
+            "status": "STOP_LEVEL_TRADED",
+            "stop_level_traded_at": next(
+                bar["time"].isoformat() for bar in post_bars
+                if (bar["low"] <= stop if signal == "BUY" else bar["high"] >= stop)
+            ),
+            "message": "A completed M1 candle traded through the plan's stop level. The old plan is invalidated.",
+        })
+        saved = _patch_setup(row, {
+            "setup_status": "INVALIDATED",
+            "confirmation_status": "STOP_LEVEL_TRADED",
+            "confirmation_payload": validation,
+            "setup_payload": setup_payload,
+            "execution_status": "NOT_QUEUED",
+        })
+        return saved, (
+            "STOP LEVEL TRADED — this plan is invalidated. Do not place the old order or reuse its Entry/SL/TP. "
+            "The market has already traded through the protective level."
+        )
+    expiry = parse_candle_time(row.get("expires_at"))
+    if expiry and _now() > expiry:
+        validation = dict(confirm)
+        validation.update({"status": "PLAN_WINDOW_EXPIRED", "message": "The manual entry window has expired."})
+        saved = _patch_setup(row, {
+            "setup_status": "EXPIRED",
+            "confirmation_status": "PLAN_WINDOW_EXPIRED",
+            "confirmation_payload": validation,
+            "setup_payload": setup_payload,
+            "execution_status": "NOT_QUEUED",
+        })
+        return saved, "This post-news plan has expired. Do not use its old levels; manage any open position directly in MT5."
+    return row, ""
 
 def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_assessment=None, shared_geo=None):
     user_id = str(user["id"])
