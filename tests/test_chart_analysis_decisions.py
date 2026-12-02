@@ -104,8 +104,12 @@ class ChartAnalysisDecisionTests(unittest.TestCase):
             signal="SELL",
             setup_status="LATE ENTRY",
             order_type="LIMIT",
+            observed_current_price=1.0700,
+            entry_price=1.0800,
             entry="Sell limit 1.0800",
+            stop_price=1.0830,
             stop_loss="1.0830",
+            take_profit_1_price=1.0740,
             take_profit_1="1.0740",
         ))
         self.assertEqual(result["signal"], "SELL")
@@ -174,6 +178,8 @@ class ChartAnalysisDecisionTests(unittest.TestCase):
         result = self.parse(self.make_result(
             setup_status="WAITING",
             order_type="STOP",
+            observed_current_price=1.0790,
+            entry_price=1.0810,
             entry="Buy stop 1.0810",
             stop_loss="",
             take_profit_1="1.0860",
