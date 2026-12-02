@@ -350,6 +350,24 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         self.assertFalse(result["setup_qualified"])
         self.assertEqual(result["confirmed_factors"], [])
 
+    def test_post_news_requires_verified_event_reaction(self):
+        without_reaction = news.qualify_signal({
+            "stage": "POST_NEWS",
+            "signal": "BUY",
+            "confidence": 90,
+            "verified_factors": ["PRICE_STRUCTURE", "TREND_ALIGNMENT"],
+            "severe_conflict": False,
+        })
+        with_reaction = news.qualify_signal({
+            "stage": "POST_NEWS",
+            "signal": "BUY",
+            "confidence": 90,
+            "verified_factors": ["PRICE_STRUCTURE", "TREND_ALIGNMENT", "EVENT_REACTION"],
+            "severe_conflict": False,
+        })
+        self.assertFalse(without_reaction["setup_qualified"])
+        self.assertTrue(with_reaction["setup_qualified"])
+
     def test_llm_claims_do_not_count_without_server_verified_factors(self):
         result = news.qualify_signal({
             "stage": "POST_NEWS",
