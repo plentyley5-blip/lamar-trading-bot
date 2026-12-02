@@ -53,6 +53,56 @@ class ChartTradeLifecycleTests(unittest.TestCase):
         self.assertEqual(result["trade_lifecycle_status"], "PENDING")
         self.assertTrue(any("tracks this recommendation" in x for x in result["warnings"]))
 
+    def test_new_pending_setup_has_trade_focus_expiry(self):
+        state = pending_setup()
+        expiry = datetime.fromisoformat(state["expires_at"])
+        minutes = (expiry - datetime.now(expiry.tzinfo)).total_seconds() / 60
+        self.assertGreater(minutes, 235)
+        self.assertLess(minutes, 245)
+        self.assertEqual(state["trade_focus"], "DAY TRADE")
+
+    def test_expired_pending_setup_requires_broker_cancellation(self):
+        previous = pending_setup()
+        previous["expires_at"] = (datetime.now().astimezone() - timedelta(minutes=5)).isoformat()
+        result, state = apply_setup_lifecycle(
+            previous, analysis(), USER_ID, INSTRUMENT, "job-expired"
+        )
+        self.assertEqual(state["status"], "CANCEL_REQUIRED")
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["trade_lifecycle_status"], "CANCEL_REQUIRED")
+        self.assertTrue(any("PENDING SETUP EXPIRED" in x for x in result["warnings"]))
+
+    def test_pending_order_is_cancel_required_when_target_is_reached_before_entry(self):
+        previous = pending_setup()
+        newer = analysis(
+            observed_current_price="1.0865",
+            observed_latest_15m_high="1.0870",
+            observed_latest_15m_low="1.0820",
+            observed_latest_15m_time="2026-12-02T12:30:00Z",
+        )
+        result, state = apply_setup_lifecycle(
+            previous, newer, USER_ID, INSTRUMENT, "job-missed"
+        )
+        self.assertEqual(state["status"], "CANCEL_REQUIRED")
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertTrue(any("PENDING ENTRY MISSED" in x for x in result["warnings"]))
+
+    def test_entry_and_target_in_same_m15_bar_require_broker_check_not_tp_claim(self):
+        previous = pending_setup()
+        newer = analysis(
+            observed_current_price="1.0865",
+            observed_latest_15m_high="1.0870",
+            observed_latest_15m_low="1.0790",
+            observed_latest_15m_time="2026-12-02T12:30:00Z",
+        )
+        result, state = apply_setup_lifecycle(
+            previous, newer, USER_ID, INSTRUMENT, "job-ambiguous"
+        )
+        self.assertEqual(state["status"], "TRIGGERED")
+        self.assertEqual(result["trade_lifecycle_status"], "TRIGGERED")
+        self.assertEqual(result["order_type"], "WAIT")
+        self.assertTrue(any("does NOT prove your broker filled" in x for x in result["warnings"]))
+
     def test_same_chart_cannot_create_a_second_setup_or_change_direction(self):
         previous = pending_setup()
         fresh_upload = analysis(
