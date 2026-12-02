@@ -63,6 +63,33 @@ def invoke(body, existing_state):
     return handler, json.loads(handler.wfile.getvalue().decode("utf-8")), rows[0]
 
 
+def invoke_initial_clean(existing_rows):
+    handler = DummyHandler({"instrument": "EURUSD", "action": "INITIALIZE_CLEAN"})
+    rows = existing_rows
+
+    def fake_db(method, path, payload=None):
+        if method == "GET":
+            return rows
+        if method == "POST":
+            created = dict(payload or {})
+            created.update({
+                "id": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+                "updated_at": "2026-12-02T09:10:00+00:00",
+            })
+            rows.append(created)
+            return [created]
+        raise AssertionError("Unexpected database method")
+
+    with (
+        patch.object(endpoint, "extract_bearer_token", return_value="valid-token"),
+        patch.object(endpoint, "verify_access_token", return_value={"id": USER}),
+        patch.object(endpoint, "_db_request", side_effect=fake_db),
+    ):
+        endpoint.handler.do_POST(handler)
+    response = json.loads(handler.wfile.getvalue().decode("utf-8"))
+    return handler, response, rows
+
+
 def invoke_get(existing_rows):
     handler = DummyHandler({})
     rows = existing_rows
@@ -115,6 +142,27 @@ class ChartSetupActionTests(unittest.TestCase):
         self.assertEqual(response["setup"]["status"], "CANCEL_REQUIRED")
         self.assertEqual(row["status"], "CANCEL_REQUIRED")
         self.assertEqual(row["revision"], 3)
+
+    def test_initialise_clean_requires_user_confirmation_and_creates_baseline(self):
+        handler, response, rows = invoke_initial_clean([])
+        self.assertEqual(handler.status, 200)
+        self.assertEqual(response["setup_status"], "CLEAR")
+        self.assertEqual(rows[0]["status"], "CLEAR")
+        self.assertEqual(rows[0]["direction"], "NONE")
+        self.assertEqual(rows[0]["order_type"], "NONE")
+        self.assertTrue(rows[0]["metadata"]["clean_baseline"])
+
+    def test_initialise_clean_does_not_overwrite_an_existing_setup(self):
+        existing = [{
+            "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "user_id": USER,
+            "instrument": "EURUSD",
+            "status": "PENDING",
+        }]
+        handler, response, rows = invoke_initial_clean(existing)
+        self.assertEqual(handler.status, 409)
+        self.assertEqual(rows[0]["status"], "PENDING")
+        self.assertIn("tracked setup already exists", response["error"])
 
     def test_cancel_pending_requires_pending_state_and_marks_cancelled(self):
         handler, response, row = invoke(
