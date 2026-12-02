@@ -102,6 +102,16 @@ def load_chart_setup_for_ui(user_id, instrument):
         return None
     row = rows[0] if isinstance(rows[0], dict) else {}
     status = str(row.get("status", "NONE")).upper()
+    if status == "PENDING" and row.get("expires_at"):
+        try:
+            from datetime import datetime, timezone
+            expiry = datetime.fromisoformat(str(row["expires_at"]).replace("Z", "+00:00"))
+            if expiry.tzinfo is None:
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            if expiry <= datetime.now(timezone.utc):
+                status = "CANCEL_REQUIRED"
+        except (TypeError, ValueError):
+            status = "CANCEL_REQUIRED"
     status_map = {
         "ENTRY_ZONE_REACHED_UNVERIFIED": "TRIGGERED",
         "STOP_ZONE_TRADED_UNVERIFIED": "STOP_CONFIRM_REQUIRED",
