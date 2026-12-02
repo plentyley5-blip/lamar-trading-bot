@@ -108,6 +108,7 @@ begin
         return jsonb_build_object(
             'decision', 'STALE_ANALYSIS_IGNORED',
             'status', v_row.status,
+            'setup_id', v_row.id,
             'analysis', v_row.result_payload,
             'message', 'A newer analysis has already updated this instrument plan.'
         );
@@ -132,7 +133,7 @@ begin
         v_result := jsonb_set(v_result, '{plan_message}', to_jsonb(v_message), true);
         v_result := jsonb_set(v_result, '{warnings}',
             coalesce(v_result->'warnings','[]'::jsonb) || jsonb_build_array(v_message), true);
-        return jsonb_build_object('decision','LEGACY_RECONCILIATION_REQUIRED','status','UNINITIALIZED','analysis',v_result,'message',v_message);
+        return jsonb_build_object('decision','LEGACY_RECONCILIATION_REQUIRED','status','UNINITIALIZED','setup_id',v_row.id,'analysis',v_result,'message',v_message);
     end if;
     if v_row.cooldown_until is not null and v_row.cooldown_until > now() and v_row.status = 'CLEAR' then
         v_result := jsonb_set(v_analysis, '{signal}', to_jsonb('NO TRADE'::text), true);
@@ -152,7 +153,7 @@ begin
         v_result := jsonb_set(v_result, '{plan_message}', to_jsonb(v_message), true);
         v_result := jsonb_set(v_result, '{warnings}',
             coalesce(v_result->'warnings','[]'::jsonb) || jsonb_build_array(v_message), true);
-        return jsonb_build_object('decision','COOLDOWN_BLOCKED','status','CLEAR','analysis',v_result,'message',v_message);
+        return jsonb_build_object('decision','COOLDOWN_BLOCKED','status','CLEAR','setup_id',v_row.id,'analysis',v_result,'message',v_message);
     end if;
     v_price := nullif(v_analysis->>'observed_current_price','')::numeric;
     if v_price <= 0 then
@@ -189,7 +190,7 @@ begin
         update public.lm_chart_trade_setups
            set result_payload = v_result, updated_at = now()
          where id = v_row.id;
-        return jsonb_build_object('decision','EXPIRED_RECONCILIATION_REQUIRED','status','CANCEL_REQUIRED','analysis',v_result,'message',v_message);
+        return jsonb_build_object('decision','EXPIRED_RECONCILIATION_REQUIRED','status','CANCEL_REQUIRED','setup_id',v_row.id,'analysis',v_result,'message',v_message);
     end if;
 
     -- Advance the saved plan using the newest visible chart price. These are
@@ -247,7 +248,7 @@ begin
                last_analysis_created_at = coalesce(p_job_created_at, last_analysis_created_at),
                updated_at = now()
          where id = v_row.id;
-        return jsonb_build_object('decision','PRESERVED_EXISTING_RECOMMENDATION','status','RECOMMENDED','analysis',v_result,'message',v_message);
+        return jsonb_build_object('decision','PRESERVED_EXISTING_RECOMMENDATION','status','RECOMMENDED','setup_id',v_row.id,'analysis',v_result,'message',v_message);
     end if;
 
     if v_row.status = 'CANCEL_REQUIRED' then
@@ -268,7 +269,7 @@ begin
         v_result := jsonb_set(v_result, '{plan_message}', to_jsonb(v_message), true);
         v_result := jsonb_set(v_result, '{warnings}',
             coalesce(v_result->'warnings','[]'::jsonb) || jsonb_build_array(v_message), true);
-        return jsonb_build_object('decision','USER_RECONCILIATION_REQUIRED','status','CANCEL_REQUIRED','analysis',v_result,'message',v_message);
+        return jsonb_build_object('decision','USER_RECONCILIATION_REQUIRED','status','CANCEL_REQUIRED','setup_id',v_row.id,'analysis',v_result,'message',v_message);
     end if;
 
     if v_row.status in ('PENDING','ENTRY_ZONE_REACHED_UNVERIFIED') then
@@ -315,7 +316,7 @@ begin
         update public.lm_chart_trade_setups
            set result_payload = v_result, updated_at = now()
          where id = v_row.id;
-        return jsonb_build_object('decision','PRESERVED_EXISTING_PLAN','status',v_row.status,'analysis',v_result,'message',v_message);
+        return jsonb_build_object('decision','PRESERVED_EXISTING_PLAN','status',v_row.status,'setup_id',v_row.id,'analysis',v_result,'message',v_message);
     end if;
 
     if v_row.status in ('STOP_ZONE_TRADED_UNVERIFIED','TARGET_ZONE_REACHED_UNVERIFIED') then
@@ -353,7 +354,7 @@ begin
                last_analysis_created_at = v_row.last_analysis_created_at,
                updated_at = now()
          where id = v_row.id;
-        return jsonb_build_object('decision','COOLDOWN_BLOCKED','status',v_row.status,'analysis',v_result,'message',v_message);
+        return jsonb_build_object('decision','COOLDOWN_BLOCKED','status',v_row.status,'setup_id',v_row.id,'analysis',v_result,'message',v_message);
     end if;
 
     -- After cooldown, a replacement must be materially away from the previous
@@ -385,7 +386,7 @@ begin
             v_result := jsonb_set(v_result, '{plan_message}', to_jsonb(v_message), true);
             v_result := jsonb_set(v_result, '{warnings}',
                 coalesce(v_result->'warnings','[]'::jsonb) || jsonb_build_array(v_message), true);
-            return jsonb_build_object('decision','REENTRY_TOO_CLOSE_TO_OLD_STOP','status',v_row.status,'analysis',v_result,'message',v_message);
+            return jsonb_build_object('decision','REENTRY_TOO_CLOSE_TO_OLD_STOP','status',v_row.status,'setup_id',v_row.id,'analysis',v_result,'message',v_message);
         end if;
     end if;
 
@@ -463,7 +464,7 @@ begin
         v_result := jsonb_set(v_result, '{warnings}',
             coalesce(v_analysis->'warnings','[]'::jsonb) || jsonb_build_array(v_message), true);
         update public.lm_chart_trade_setups set result_payload = v_result where id = v_row.id;
-        return jsonb_build_object('decision','NEW_PLAN_SAVED','status',v_row.status,'analysis',v_result,'message',v_message);
+        return jsonb_build_object('decision','NEW_PLAN_SAVED','status',v_row.status,'setup_id',v_row.id,'analysis',v_result,'message',v_message);
     end if;
 
     v_result := v_analysis;
@@ -472,7 +473,7 @@ begin
             coalesce(v_result->'warnings','[]'::jsonb) || jsonb_build_array(v_message), true);
     end if;
     v_result := jsonb_set(v_result, '{plan_lifecycle_status}', to_jsonb(coalesce(v_row.status,'NONE')), true);
-    return jsonb_build_object('decision','NO_PLAN_SAVED','status',coalesce(v_row.status,'NONE'),'analysis',v_result,'message',v_message);
+    return jsonb_build_object('decision','NO_PLAN_SAVED','status',coalesce(v_row.status,'NONE'),'setup_id',v_row.id,'analysis',v_result,'message',v_message);
 end;
 $$;
 
