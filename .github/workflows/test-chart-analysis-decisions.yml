@@ -31,6 +31,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install backend dependencies
+        run: python -m pip install -r requirements.txt
       - name: Compile chart analysis modules
         run: python -m py_compile analysis_common.py chart_trade_lifecycle.py handlers/analysis_worker.py handlers/analysis_setup_action.py api/router.py
       - name: Import chart analysis router
