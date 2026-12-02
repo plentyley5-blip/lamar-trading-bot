@@ -475,7 +475,7 @@ create or replace function public.lm_chart_trade_setup_action(
 language plpgsql
 security definer
 set search_path = public
-as $
+as $action$
 declare
     v_row public.lm_chart_trade_setups%rowtype;
     v_action text := upper(coalesce(trim(p_action), ''));
@@ -596,7 +596,7 @@ begin
         raise exception 'Unsupported chart setup action';
     end if;
 end;
-$;
+$action$;
 
 revoke all on function public.lm_chart_trade_setup_action(uuid,text,text) from public, anon, authenticated;
 grant execute on function public.lm_chart_trade_setup_action(uuid,text,text) to service_role;
