@@ -181,7 +181,7 @@ class ChartTradeLifecycleTests(unittest.TestCase):
         self.assertEqual(result["entry"], "")
         self.assertTrue(any("Confirm in MT5 that no pending order and no open position remain" in x for x in result["warnings"]))
 
-    def test_cancel_required_pending_order_entry_touch_becomes_triggered(self):
+    def test_cancel_required_pending_order_does_not_assume_later_entry_is_a_fill(self):
         previous = pending_setup()
         previous["status"] = "CANCEL_REQUIRED"
         previous["last_chart_bar_time"] = "2026-12-02T12:15:00Z"
@@ -194,10 +194,10 @@ class ChartTradeLifecycleTests(unittest.TestCase):
         result, state = apply_setup_lifecycle(
             previous, newer, USER_ID, INSTRUMENT, "job-2"
         )
-        self.assertEqual(state["status"], "TRIGGERED")
-        self.assertEqual(result["signal"], "BUY")
-        self.assertEqual(result["order_type"], "WAIT")
-        self.assertTrue(any("does NOT prove your broker filled" in x for x in result["warnings"]))
+        self.assertEqual(state["status"], "CANCEL_REQUIRED")
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["order_type"], "NONE")
+        self.assertTrue(any("Confirm in MT5 that no pending order and no open position remain" in x for x in result["warnings"]))
 
     def test_stop_touch_after_entry_requires_close_confirmation_before_new_setup(self):
         previous = pending_setup()
