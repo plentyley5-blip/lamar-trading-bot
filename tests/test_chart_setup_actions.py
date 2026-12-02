@@ -139,7 +139,7 @@ class ChartSetupActionTests(unittest.TestCase):
         self.assertEqual(handler.status, 200)
         self.assertEqual(response["setup_status"], "CLOSED")
         self.assertEqual(row["status"], "CLOSED")
-        self.assertIn("no active position remains", response["message"])
+        self.assertIn("no active order or position remains", response["message"])
 
     def test_triggered_setup_requires_explicit_broker_flat_confirmation(self):
         handler, response, row = invoke(
