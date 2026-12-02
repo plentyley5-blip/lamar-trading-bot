@@ -11,9 +11,12 @@ on:
       - "analysis_common.py"
       - "chart_trade_lifecycle.py"
       - "handlers/analysis_worker.py"
+      - "handlers/analysis_setup_action.py"
+      - "api/router.py"
       - "sql/lm_chart_trade_setups.sql"
       - "tests/test_chart_analysis_decisions.py"
       - "tests/test_chart_trade_lifecycle.py"
+      - "tests/test_chart_setup_actions.py"
       - ".github/workflows/test-chart-analysis-decisions.yml"
   workflow_dispatch:
 
@@ -29,8 +32,12 @@ jobs:
         with:
           python-version: "3.12"
       - name: Compile chart analysis modules
-        run: python -m py_compile analysis_common.py chart_trade_lifecycle.py handlers/analysis_worker.py
+        run: python -m py_compile analysis_common.py chart_trade_lifecycle.py handlers/analysis_worker.py handlers/analysis_setup_action.py api/router.py
+      - name: Import chart analysis router
+        run: python -c "import api.router"
       - name: Run chart analysis decision tests
         run: python -m unittest discover -s tests -p "test_chart_analysis_decisions.py" -v
       - name: Run trade lifecycle tests
         run: python -m unittest discover -s tests -p "test_chart_trade_lifecycle.py" -v
+      - name: Run chart setup action tests
+        run: python -m unittest discover -s tests -p "test_chart_setup_actions.py" -v
