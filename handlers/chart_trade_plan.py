@@ -55,7 +55,6 @@ def load_chart_plan_context(user_id, instrument, trade_focus):
         ),
         user_id="eq." + str(user_id),
         instrument="eq." + str(instrument).upper(),
-        trade_focus="eq." + str(trade_focus).upper(),
         limit="1",
     )
     rows = _request("GET", path)
@@ -63,7 +62,7 @@ def load_chart_plan_context(user_id, instrument, trade_focus):
         return {"status": "NONE"}
     row = rows[0] if isinstance(rows[0], dict) else {}
     allowed = {
-        "status", "signal", "order_type", "entry", "stop_loss",
+        "trade_focus", "status", "signal", "order_type", "entry", "stop_loss",
         "take_profit_1", "take_profit_2", "entry_price", "stop_price",
         "take_profit_1_price", "take_profit_2_price",
         "observed_current_price", "expires_at", "cooldown_until", "updated_at",
