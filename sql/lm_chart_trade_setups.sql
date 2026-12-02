@@ -5,10 +5,11 @@ create table if not exists public.lm_chart_trade_setups (
     user_id uuid not null references auth.users(id) on delete cascade,
     instrument text not null,
     trade_focus text not null check (trade_focus in ('SCALP','DAY TRADE','SWING')),
+    legacy_reconciled boolean not null default false,
     status text not null default 'NONE' check (status in (
-        'NONE','PENDING','ENTRY_ZONE_REACHED_UNVERIFIED',
+        'NONE','CLEAR','RECOMMENDED','PENDING','ENTRY_ZONE_REACHED_UNVERIFIED',
         'STOP_ZONE_TRADED_UNVERIFIED','TARGET_ZONE_REACHED_UNVERIFIED',
-        'EXPIRED'
+        'EXPIRED','CANCEL_REQUIRED'
     )),
     signal text,
     order_type text,
@@ -34,6 +35,9 @@ create table if not exists public.lm_chart_trade_setups (
 
 create index if not exists lm_chart_trade_setups_user_updated_idx
     on public.lm_chart_trade_setups (user_id, updated_at desc);
+
+alter table public.lm_chart_trade_setups
+    add column if not exists legacy_reconciled boolean not null default false;
 
 alter table public.lm_chart_trade_setups enable row level security;
 revoke all on table public.lm_chart_trade_setups from anon, authenticated, public;
@@ -104,6 +108,46 @@ begin
     end if;
 
     v_previous_status := v_row.status;
+    if not coalesce(v_row.legacy_reconciled, false) then
+        v_result := jsonb_set(v_analysis, '{signal}', to_jsonb('NO TRADE'::text), true);
+        v_result := jsonb_set(v_result, '{setup_status}', to_jsonb('NO_SETUP'::text), true);
+        v_result := jsonb_set(v_result, '{order_type}', to_jsonb('NONE'::text), true);
+        v_result := jsonb_set(v_result, '{entry}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{stop_loss}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{take_profit_1}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{take_profit_2}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{risk_reward}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{entry_price}', to_jsonb(0), true);
+        v_result := jsonb_set(v_result, '{stop_price}', to_jsonb(0), true);
+        v_result := jsonb_set(v_result, '{take_profit_1_price}', to_jsonb(0), true);
+        v_result := jsonb_set(v_result, '{take_profit_2_price}', to_jsonb(0), true);
+        v_message := 'TRADE TRACKING NOT INITIALISED. Check MT5 and confirm that no older LM Analyzer pending order or open position remains before using a new recommendation.';
+        v_result := jsonb_set(v_result, '{plan_lifecycle_status}', to_jsonb('UNINITIALIZED'), true);
+        v_result := jsonb_set(v_result, '{plan_message}', to_jsonb(v_message), true);
+        v_result := jsonb_set(v_result, '{warnings}',
+            coalesce(v_result->'warnings','[]'::jsonb) || jsonb_build_array(v_message), true);
+        return jsonb_build_object('decision','LEGACY_RECONCILIATION_REQUIRED','status','UNINITIALIZED','analysis',v_result,'message',v_message);
+    end if;
+    if v_row.cooldown_until is not null and v_row.cooldown_until > now() and v_row.status = 'CLEAR' then
+        v_result := jsonb_set(v_analysis, '{signal}', to_jsonb('NO TRADE'::text), true);
+        v_result := jsonb_set(v_result, '{setup_status}', to_jsonb('NO_SETUP'::text), true);
+        v_result := jsonb_set(v_result, '{order_type}', to_jsonb('NONE'::text), true);
+        v_result := jsonb_set(v_result, '{entry}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{stop_loss}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{take_profit_1}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{take_profit_2}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{risk_reward}', to_jsonb(''::text), true);
+        v_result := jsonb_set(v_result, '{entry_price}', to_jsonb(0), true);
+        v_result := jsonb_set(v_result, '{stop_price}', to_jsonb(0), true);
+        v_result := jsonb_set(v_result, '{take_profit_1_price}', to_jsonb(0), true);
+        v_result := jsonb_set(v_result, '{take_profit_2_price}', to_jsonb(0), true);
+        v_message := 'COOLDOWN ACTIVE AFTER A STOP-LEVEL EVENT. The previous MT5 position was confirmed inactive, but wait until the displayed cooldown expires before taking a replacement setup.';
+        v_result := jsonb_set(v_result, '{plan_lifecycle_status}', to_jsonb('COOLDOWN'), true);
+        v_result := jsonb_set(v_result, '{plan_message}', to_jsonb(v_message), true);
+        v_result := jsonb_set(v_result, '{warnings}',
+            coalesce(v_result->'warnings','[]'::jsonb) || jsonb_build_array(v_message), true);
+        return jsonb_build_object('decision','COOLDOWN_BLOCKED','status','CLEAR','analysis',v_result,'message',v_message);
+    end if;
     v_price := nullif(v_analysis->>'observed_current_price','')::numeric;
     if v_price <= 0 then
         v_price := null;
