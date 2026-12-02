@@ -126,6 +126,35 @@ class ChartTradeLifecycleTests(unittest.TestCase):
         self.assertEqual(result["order_type"], "WAIT")
         self.assertTrue(any("does NOT prove your broker filled" in x for x in result["warnings"]))
 
+    def test_uncertain_ai_review_cannot_create_a_new_setup(self):
+        candidate = analysis(setup_review_action="UNCERTAIN")
+        result, state = apply_setup_lifecycle(
+            None, candidate, USER_ID, INSTRUMENT, "job-uncertain"
+        )
+        self.assertIsNone(state)
+        self.assertEqual(result["trade_lifecycle_status"], "NO_ACTIVE_SETUP")
+
+    def test_pending_entry_already_touched_in_latest_m15_bar_is_not_created(self):
+        candidate = analysis(
+            order_type="LIMIT",
+            observed_current_price="1.0830",
+            observed_latest_15m_high="1.0840",
+            observed_latest_15m_low="1.0790",
+        )
+        result, state = apply_setup_lifecycle(
+            None, candidate, USER_ID, INSTRUMENT, "job-stale-entry"
+        )
+        self.assertIsNone(state)
+        self.assertEqual(result["trade_lifecycle_status"], "NO_ACTIVE_SETUP")
+
+    def test_candidate_without_current_m15_evidence_is_rejected(self):
+        candidate = analysis(observed_current_price="", observed_latest_15m_time="")
+        result, state = apply_setup_lifecycle(
+            None, candidate, USER_ID, INSTRUMENT, "job-no-price"
+        )
+        self.assertIsNone(state)
+        self.assertEqual(result["trade_lifecycle_status"], "NO_ACTIVE_SETUP")
+
     def test_same_chart_cannot_create_a_second_setup_or_change_direction(self):
         previous = pending_setup()
         fresh_upload = analysis(
