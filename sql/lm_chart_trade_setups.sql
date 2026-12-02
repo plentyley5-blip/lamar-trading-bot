@@ -467,5 +467,139 @@ begin
 end;
 $$;
 
+create or replace function public.lm_chart_trade_setup_action(
+    p_user_id uuid,
+    p_instrument text,
+    p_action text
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $
+declare
+    v_row public.lm_chart_trade_setups%rowtype;
+    v_action text := upper(coalesce(trim(p_action), ''));
+    v_message text := '';
+begin
+    if p_user_id is null or coalesce(trim(p_instrument), '') = '' then
+        raise exception 'A valid user and instrument are required';
+    end if;
+
+    select * into v_row
+      from public.lm_chart_trade_setups
+     where user_id = p_user_id
+       and instrument = upper(trim(p_instrument))
+     for update;
+
+    if v_action = 'INITIALIZE_CLEAN' then
+        if not found then
+            insert into public.lm_chart_trade_setups (
+                user_id, instrument, trade_focus, legacy_reconciled, status
+            ) values (
+                p_user_id, upper(trim(p_instrument)), 'DAY TRADE', true, 'CLEAR'
+            )
+            returning * into v_row;
+        elsif v_row.status = 'CLEAR' and v_row.legacy_reconciled then
+            v_message := 'Trade tracking is already initialised. No active LM Analyzer recommendation is recorded.';
+        elsif v_row.status = 'NONE' or not coalesce(v_row.legacy_reconciled, false) then
+            update public.lm_chart_trade_setups
+               set legacy_reconciled = true,
+                   status = 'CLEAR',
+                   updated_at = now()
+             where id = v_row.id
+            returning * into v_row;
+        else
+            raise exception 'An existing setup is active. Reconcile it first; do not reset active trade tracking.';
+        end if;
+        if v_message = '' then
+            v_message := 'MT5 reconciliation saved. LM Analyzer will now track new recommendations for this instrument. This confirmation does not cancel or close broker orders.';
+        end if;
+        return jsonb_build_object('confirmed', true, 'setup_status', 'CLEAR', 'message', v_message);
+    end if;
+
+    if not found then
+        raise exception 'Initialise trade tracking and check MT5 before using chart recommendations.';
+    end if;
+    if not coalesce(v_row.legacy_reconciled, false) then
+        raise exception 'Check MT5 for old pending orders and open positions, then initialise trade tracking first.';
+    end if;
+
+    if v_action = 'CONFIRM_TAKEN' then
+        if v_row.status <> 'RECOMMENDED' then
+            raise exception 'Only an active market recommendation can be confirmed as taken.';
+        end if;
+        update public.lm_chart_trade_setups
+           set status = 'ENTRY_ZONE_REACHED_UNVERIFIED',
+               entry_zone_reached_at = now(),
+               updated_at = now()
+         where id = v_row.id;
+        v_message := 'You confirmed that you placed this recommendation in MT5. LM Analyzer will not issue a replacement while this setup is active. Broker fill and position state remain unverified.';
+        return jsonb_build_object('confirmed', true, 'setup_status', 'TRIGGERED', 'message', v_message);
+    elsif v_action = 'DISMISS_RECOMMENDATION' then
+        if v_row.status <> 'RECOMMENDED' then
+            raise exception 'There is no unaccepted market recommendation to dismiss.';
+        end if;
+        update public.lm_chart_trade_setups
+           set status = 'CLEAR', signal = null, order_type = null,
+               entry = null, stop_loss = null, take_profit_1 = null, take_profit_2 = null,
+               entry_price = null, stop_price = null, take_profit_1_price = null, take_profit_2_price = null,
+               observed_current_price = null, result_payload = '{}'::jsonb,
+               expires_at = null, entry_zone_reached_at = null,
+               last_analysis_created_at = null, analysis_job_nonce = null,
+               updated_at = now()
+         where id = v_row.id;
+        v_message := 'Recommendation dismissed. No broker order was placed by LM Analyzer. You can request a fresh analysis.';
+        return jsonb_build_object('confirmed', true, 'setup_status', 'CLEAR', 'message', v_message);
+    elsif v_action = 'CANCEL_PENDING' then
+        if v_row.status not in ('PENDING', 'CANCEL_REQUIRED', 'EXPIRED') then
+            raise exception 'There is no pending or expired recommendation awaiting cancellation confirmation.';
+        end if;
+        update public.lm_chart_trade_setups
+           set status = 'CLEAR', signal = null, order_type = null,
+               entry = null, stop_loss = null, take_profit_1 = null, take_profit_2 = null,
+               entry_price = null, stop_price = null, take_profit_1_price = null, take_profit_2_price = null,
+               observed_current_price = null, result_payload = '{}'::jsonb,
+               expires_at = null, entry_zone_reached_at = null,
+               last_analysis_created_at = null, analysis_job_nonce = null,
+               updated_at = now()
+         where id = v_row.id;
+        v_message := 'You confirmed in MT5 that no old pending order or open position remains. Tracking is clear; this action did not cancel anything at the broker.';
+        return jsonb_build_object('confirmed', true, 'setup_status', 'CLEAR', 'message', v_message);
+    elsif v_action = 'CONFIRM_NO_ACTIVE' then
+        if v_row.status not in (
+            'ENTRY_ZONE_REACHED_UNVERIFIED',
+            'STOP_ZONE_TRADED_UNVERIFIED',
+            'TARGET_ZONE_REACHED_UNVERIFIED'
+        ) then
+            raise exception 'Check MT5 and confirm no pending order or open position only for a triggered or exit-review setup.';
+        end if;
+        update public.lm_chart_trade_setups
+           set status = 'CLEAR', signal = null, order_type = null,
+               entry = null, stop_loss = null, take_profit_1 = null, take_profit_2 = null,
+               entry_price = null, stop_price = null, take_profit_1_price = null, take_profit_2_price = null,
+               observed_current_price = null, result_payload = '{}'::jsonb,
+               expires_at = null, entry_zone_reached_at = null,
+               last_analysis_created_at = null, analysis_job_nonce = null,
+               cooldown_until = case
+                   when v_row.status = 'STOP_ZONE_TRADED_UNVERIFIED' then v_row.cooldown_until
+                   else null
+               end,
+               updated_at = now()
+         where id = v_row.id;
+        v_message := case
+            when v_row.status = 'STOP_ZONE_TRADED_UNVERIFIED'
+                then 'You confirmed in MT5 that no position or pending order remains. A short cooldown still applies before a replacement setup can be issued.'
+            else 'You confirmed in MT5 that no position or pending order remains. Tracking is clear; a new analysis can be requested.'
+        end;
+        return jsonb_build_object('confirmed', true, 'setup_status', 'CLEAR', 'message', v_message);
+    else
+        raise exception 'Unsupported chart setup action';
+    end if;
+end;
+$;
+
+revoke all on function public.lm_chart_trade_setup_action(uuid,text,text) from public, anon, authenticated;
+grant execute on function public.lm_chart_trade_setup_action(uuid,text,text) to service_role;
+
 revoke all on function public.lm_reconcile_chart_trade_setup(uuid,text,text,jsonb,text,timestamptz) from public, anon, authenticated;
 grant execute on function public.lm_reconcile_chart_trade_setup(uuid,text,text,jsonb,text,timestamptz) to service_role;
