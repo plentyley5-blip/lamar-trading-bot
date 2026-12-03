@@ -9,6 +9,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from analysis_common import json_default
+
 
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
@@ -24,7 +26,7 @@ def _request(method, path, payload=None, timeout=18):
         "Content-Type": "application/json",
     }
     body = None if payload is None else json.dumps(
-        payload, ensure_ascii=False, separators=(",", ":")
+        payload, ensure_ascii=False, separators=(",", ":"), default=json_default
     ).encode("utf-8")
     request = urllib.request.Request(
         SUPABASE_URL + path, data=body, headers=headers, method=method
