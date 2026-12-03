@@ -514,13 +514,16 @@ If current news cannot be verified, say so.
 CONFIDENCE
 ==================================================
 
-Confidence is confidence in the quality of the chart analysis.
+Confidence is an evidence-strength score for chart-analysis quality, not a win rate.
 
 It is NOT:
 
-- guaranteed win rate
-- guaranteed probability of profit
-- guarantee of success
+- a measured probability of a winning trade
+- a guaranteed win rate or probability of profit
+- a guarantee of success
+
+Until the product has enough verified, broker-recorded outcomes for out-of-sample calibration,
+the backend must cap this uncalibrated score at 85. Never label 95 as 95% likely to win.
 
 ==================================================
 OUTPUT
@@ -1920,7 +1923,13 @@ def parse_completed_response(
             setup_status = "NO_SETUP"
         order_type = "NONE"
 
-    confidence = _safe_int(result.get("confidence", 0))
+    confidence = min(85, max(0, _safe_int(result.get("confidence", 0))))
+    evidence_note = (
+        "EVIDENCE SCORE ONLY — this number is not a measured win rate or probability of profit. "
+        "No audited broker-outcome sample currently supports a 95% success claim."
+    )
+    if evidence_note not in warnings:
+        warnings.append(evidence_note)
     if chart_quality_status == "UNUSABLE":
         confidence = 0
     elif chart_quality_status == "LIMITED":
