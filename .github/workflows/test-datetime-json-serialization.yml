@@ -1,0 +1,25 @@
+name: LM Datetime JSON Serialization Tests
+
+on:
+  push:
+    branches:
+      - fix/datetime-json-serialization
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  datetime-json-serialization:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/datetime-json-serialization
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile chart analysis paths
+        run: python -m py_compile analysis_common.py handlers/analysis_worker.py handlers/chart_trade_plan.py service_cache.py handlers/analysis_submit.py handlers/analysis_setup_action.py
+      - name: Run chart setup lifecycle and serialization tests
+        run: python -m unittest discover -s tests -p "test_chart_trade_plan.py" -v
