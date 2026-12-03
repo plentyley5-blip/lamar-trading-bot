@@ -184,7 +184,7 @@ class ChartMarketValidationTests(unittest.TestCase):
             order_type="LIMIT",
             entry_price=1.1002,
             stop_price=1.0990,
-            take_profit_1_price=1.1020,
+            take_profit_1_price=1.1021,
             take_profit_2_price=1.1030,
         )
         checked = validate_chart_analysis(result, market_context(), "SCALP")
@@ -197,7 +197,7 @@ class ChartMarketValidationTests(unittest.TestCase):
             order_type="LIMIT",
             entry_price=1.0980,
             stop_price=1.0965,
-            take_profit_1_price=1.1000,
+            take_profit_1_price=1.1005,
             take_profit_2_price=1.1020,
         )
         checked = validate_chart_analysis(result, market_context(), "SCALP")
