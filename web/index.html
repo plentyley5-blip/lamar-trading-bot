@@ -618,6 +618,54 @@ button[data-act="refresh-news-signal"]{width:30px!important;height:30px!importan
 .auto-vps-state{margin-top:10px}
 @media(max-width:420px){.auto-broker-row{grid-template-columns:1fr}}
 </style>
+
+<style id="lm-trade-setup-layout-fix">
+/* Keep Trade Setup labels and values in stable, readable columns on narrow screens. */
+.analysis-trade-rows { width:100%; min-width:0; }
+.analysis-trade-row {
+  width:100%;
+  min-width:0;
+  box-sizing:border-box;
+  display:grid !important;
+  grid-template-columns:minmax(76px, 34%) minmax(0, 1fr) 18px !important;
+  align-items:center;
+  column-gap:8px !important;
+  row-gap:0;
+  min-height:48px !important;
+}
+.analysis-trade-row > span {
+  min-width:0;
+  white-space:nowrap !important;
+  word-break:keep-all !important;
+  overflow-wrap:normal !important;
+  hyphens:none !important;
+}
+.analysis-trade-row > strong {
+  display:block;
+  min-width:0;
+  white-space:nowrap !important;
+  word-break:normal !important;
+  overflow-wrap:normal !important;
+  hyphens:none !important;
+  text-align:right;
+  font-size:clamp(10px, 3.2vw, 13px) !important;
+  letter-spacing:-.2px;
+}
+.analysis-trade-row .analysis-copy-button {
+  justify-self:end;
+  flex:0 0 18px;
+}
+@media(max-width:360px) {
+  .analysis-trade-row {
+    grid-template-columns:minmax(72px, 32%) minmax(0, 1fr) 18px !important;
+    column-gap:6px !important;
+    min-height:46px !important;
+  }
+  .analysis-trade-row > span { font-size:11px !important; }
+  .analysis-trade-row > strong { font-size:10px !important; }
+}
+</style>
+
 </head>
 <body><div id="app"><div class="loading"><span class="spinner"></span>Loading LM Analyzer…</div></div>
 <script src="./config.js"></script><script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
