@@ -815,6 +815,18 @@ ALLOWED_FOCUSES = {
 
 
 # ============================================================
+# JSON SERIALIZATION
+# ============================================================
+
+def json_default(value):
+    """Encode date/time objects as ISO-8601 strings for JSON payloads."""
+    isoformat = getattr(value, "isoformat", None)
+    if callable(isoformat):
+        return isoformat()
+    return str(value)
+
+
+# ============================================================
 # JSON RESPONSE
 # ============================================================
 
@@ -828,6 +840,7 @@ def json_response(
         payload,
         ensure_ascii=False,
         separators=(",", ":"),
+        default=json_default,
     ).encode("utf-8")
 
     handler.send_response(status)
@@ -1200,10 +1213,10 @@ def create_background_response(
         f"Selected instrument: {instrument}\n"
         f"Trade focus: {trade_focus}\n\n"
         "PERSISTED PLAN CONTEXT (read-only; do not invent broker fills):\n"
-        + json.dumps(active_plan_context or {"status": "NONE"}, ensure_ascii=False, separators=(",", ":"))
+        + json.dumps(active_plan_context or {"status": "NONE"}, ensure_ascii=False, separators=(",", ":"), default=json_default)
         + "\n\n"
         "INDEPENDENT MARKET DATA — use this as a numerical cross-check, not as a broker fill/quote claim:\n"
-        + json.dumps(market_context or {"status": "UNAVAILABLE"}, ensure_ascii=False, separators=(",", ":"))
+        + json.dumps(market_context or {"status": "UNAVAILABLE"}, ensure_ascii=False, separators=(",", ":"), default=json_default)
         + "\n"
         "The market data contains completed 4H and 15M OHLC candles from Twelve Data when status=READY. "
         "Use only the supplied closed candles; do not invent candle values, volume, live bid/ask, spread, or a broker fill. "
@@ -1269,6 +1282,7 @@ def create_background_response(
     body = json.dumps(
         payload,
         separators=(",", ":"),
+        default=json_default,
     ).encode("utf-8")
 
     request = urllib.request.Request(
