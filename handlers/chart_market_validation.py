@@ -23,6 +23,12 @@ _MAX_CANDLES = 30
 _CACHE_FRESH_SECONDS = 55
 _MAX_AGE_SECONDS = {"15min": 40 * 60, "4h": 5 * 60 * 60}
 
+# Hard floors designed to keep ordinary execution-timeframe noise from
+# consuming the whole stop before the structural idea is actually invalidated.
+_MIN_STOP_ATR = 0.80
+_MIN_STRUCTURE_BUFFER_ATR = 0.15
+_MIN_REWARD_RISK = 1.50
+
 
 def _parse_time(value):
     raw = str(value or "").strip()
@@ -334,7 +340,7 @@ def _validate_screenshot_only(result, market_context):
 
     risk = abs(entry - stop)
     ratio = abs(target - entry) / risk if risk > 0 else 0.0
-    if ratio < 1.25:
+    if ratio < _MIN_REWARD_RISK:
         return _reject(result, "TP1 offers less than 1.25 reward-to-risk based on the exact proposed prices.", "POOR_RISK_REWARD")
 
     distance = abs(entry - current)
@@ -436,7 +442,7 @@ def validate_chart_analysis(result, market_context, trade_focus):
         swing = frame_15m
         max_pending_distance = 1.5 * atr_15m
         max_stop_distance = 3.0 * atr_15m
-        min_stop_distance = 0.20 * atr_15m
+        min_stop_distance = _MIN_STOP_ATR * atr_15m
         expected_trend = "BULLISH" if signal == "BUY" else "BEARISH"
         opposite_trend = "BEARISH" if signal == "BUY" else "BULLISH"
         if trend_15m != expected_trend:
@@ -448,7 +454,7 @@ def validate_chart_analysis(result, market_context, trade_focus):
         swing = frame_4h
         max_pending_distance = 1.5 * atr_4h
         max_stop_distance = 3.0 * atr_4h
-        min_stop_distance = 0.20 * atr_4h
+        min_stop_distance = _MIN_STOP_ATR * atr_4h
         expected_trend = "BULLISH" if signal == "BUY" else "BEARISH"
         if trend_4h != expected_trend:
             return _reject(result, "Independent 4H structure does not confirm the proposed swing direction.", "TREND_CONFLICT")
@@ -470,19 +476,44 @@ def validate_chart_analysis(result, market_context, trade_focus):
     risk = abs(entry - stop)
     reward = abs(target - entry)
     ratio = reward / risk if risk > 0 else 0
-    if risk < min_stop_distance or risk > max_stop_distance:
-        return _reject(result, "The stop distance is not proportionate to independently measured ATR for this trade horizon.", "VOLATILITY_RISK")
-    if ratio < 1.25:
-        return _reject(result, "TP1 offers less than 1.25 reward-to-risk based on the exact proposed prices.", "POOR_RISK_REWARD")
 
+    # A stop must clear a confirmed execution-timeframe pivot by a volatility
+    # buffer, not merely sit one tick beyond the wick. Missing swing evidence
+    # is not treated as permission to guess a structural stop.
+    required_structure_buffer = _MIN_STRUCTURE_BUFFER_ATR * execution_atr
     if signal == "BUY":
         swing_low = _price((swing.get("recent_swing_low") or {}).get("price"))
-        if swing_low is not None and stop >= swing_low:
-            return _reject(result, "BUY stop loss is not below the latest confirmed execution-timeframe swing low.", "STRUCTURAL_STOP")
+        if swing_low is None or stop > swing_low - required_structure_buffer + 1e-9:
+            return _reject(
+                result,
+                "BUY stop loss must sit at least {:.2f} ATR14 below a confirmed execution-timeframe swing low.".format(_MIN_STRUCTURE_BUFFER_ATR),
+                "STRUCTURAL_STOP",
+            )
     else:
         swing_high = _price((swing.get("recent_swing_high") or {}).get("price"))
-        if swing_high is not None and stop <= swing_high:
-            return _reject(result, "SELL stop loss is not above the latest confirmed execution-timeframe swing high.", "STRUCTURAL_STOP")
+        if swing_high is None or stop < swing_high + required_structure_buffer - 1e-9:
+            return _reject(
+                result,
+                "SELL stop loss must sit at least {:.2f} ATR14 above a confirmed execution-timeframe swing high.".format(_MIN_STRUCTURE_BUFFER_ATR),
+                "STRUCTURAL_STOP",
+            )
+
+    if risk < min_stop_distance or risk > max_stop_distance:
+        return _reject(
+            result,
+            "Stop distance is {:.2f} ATR14; it must be between {:.2f} and 3.00 ATR14 for this trade horizon.".format(
+                risk / execution_atr, _MIN_STOP_ATR
+            ),
+            "VOLATILITY_RISK",
+        )
+    if ratio < _MIN_REWARD_RISK:
+        return _reject(
+            result,
+            "TP1 offers {:.2f}R; at least {:.2f}R is required after the structural stop is applied.".format(
+                ratio, _MIN_REWARD_RISK
+            ),
+            "POOR_RISK_REWARD",
+        )
 
     distance = abs(entry - current)
     if order_type == "MARKET":
@@ -517,6 +548,7 @@ def validate_chart_analysis(result, market_context, trade_focus):
     result["market_validation_reasons"] = [
         "Reference price and timestamps verified against completed Twelve Data candles.",
         "4H/15M directional structure checked independently.",
-        "Entry geometry, ATR-scaled stop distance and reward-to-risk checked.",
+        "Stop clears the confirmed execution-timeframe swing by at least 0.15 ATR14.",
+        "Stop distance is at least 0.80 ATR14 and TP1 reward-to-risk is at least 1.50R.",
     ]
     return result

@@ -169,9 +169,9 @@ class ChartMarketValidationTests(unittest.TestCase):
             setup_status="WAITING",
             order_type="LIMIT",
             entry_price=1.0994,
-            stop_price=1.0988,
-            take_profit_1_price=1.1002,
-            take_profit_2_price=1.1010,
+            stop_price=1.0984,
+            take_profit_1_price=1.1012,
+            take_profit_2_price=1.1020,
         )
         checked = validate_chart_analysis(result, market_context(), "SCALP")
         self.assertEqual(checked["signal"], "BUY")
@@ -184,7 +184,7 @@ class ChartMarketValidationTests(unittest.TestCase):
             order_type="LIMIT",
             entry_price=1.1002,
             stop_price=1.0990,
-            take_profit_1_price=1.1020,
+            take_profit_1_price=1.1021,
             take_profit_2_price=1.1030,
         )
         checked = validate_chart_analysis(result, market_context(), "SCALP")
@@ -197,7 +197,7 @@ class ChartMarketValidationTests(unittest.TestCase):
             order_type="LIMIT",
             entry_price=1.0980,
             stop_price=1.0965,
-            take_profit_1_price=1.1000,
+            take_profit_1_price=1.1005,
             take_profit_2_price=1.1020,
         )
         checked = validate_chart_analysis(result, market_context(), "SCALP")
@@ -205,6 +205,49 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(checked["setup_status"], "WAITING")
         self.assertEqual(checked["order_type"], "WAIT")
         self.assertEqual(checked["market_validation_status"], "ENTRY_TOO_FAR")
+
+    def test_xau_style_sub_atr_stop_is_rejected_even_when_rr_looks_good(self):
+        data = market_context()
+        data["reference_price"] = 3765.05151
+        data["timeframes"]["4H"]["close"] = 3765.05151
+        data["timeframes"]["4H"]["atr14"] = 38.95
+        data["timeframes"]["15M"].update({
+            "close": 3765.05151,
+            "atr14": 17.53,
+            "recent_swing_low": {"price": 3750.0},
+        })
+        result = buy_result(
+            observed_current_price=3765.05151,
+            entry_price=3755.0,
+            stop_price=3745.0,
+            take_profit_1_price=3770.0,
+            take_profit_2_price=3780.0,
+        )
+        checked = validate_chart_analysis(result, data, "SCALP")
+        self.assertEqual(checked["signal"], "NO TRADE")
+        self.assertEqual(checked["market_validation_status"], "VOLATILITY_RISK")
+        self.assertEqual(checked["entry"], "")
+        self.assertEqual(checked["stop_loss"], "")
+
+    def test_stop_below_swing_but_inside_required_atr_buffer_is_rejected(self):
+        data = market_context()
+        data["timeframes"]["15M"]["recent_swing_low"] = {"price": 1.0990}
+        result = validate_chart_analysis(
+            buy_result(stop_price=1.0989, stop_loss="1.0989"),
+            data,
+            "SCALP",
+        )
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["market_validation_status"], "STRUCTURAL_STOP")
+
+    def test_stop_with_sufficient_swing_clearance_but_less_than_080_atr_is_rejected(self):
+        result = validate_chart_analysis(
+            buy_result(stop_price=1.0993, stop_loss="1.0993"),
+            market_context(),
+            "SCALP",
+        )
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["market_validation_status"], "VOLATILITY_RISK")
 
     def test_buy_stop_must_be_below_latest_confirmed_swing_low(self):
         result = validate_chart_analysis(
