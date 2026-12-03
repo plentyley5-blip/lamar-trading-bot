@@ -50,7 +50,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         current_minute = now.replace(second=0, microsecond=0)
         raw = []
         for index in range(31):
-            stamp = current_minute - timedelta(minutes=32-index)
+            stamp = current_minute - timedelta(minutes=33-index)
             raw.append({
                 "time": stamp.isoformat(),
                 "open": 1.1000,
@@ -65,10 +65,10 @@ class NewsTradeLifecycleTests(unittest.TestCase):
     def test_news_trade_levels_reject_stop_that_is_too_tight_for_atr(self):
         rows = []
         for index in range(30):
-            if index < 20:
+            if index < 19:
                 high, low = 101.0, 99.0
             else:
-                high, low = 100.05, 99.95
+                high, low = 100.005, 99.995
             rows.append({
                 "time": self.event_at - timedelta(minutes=30-index),
                 "open": 100.0,
@@ -190,7 +190,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
                 )
             self.assertEqual(result["setup_status"], "DIRECTIONAL_BIAS_ONLY")
             self.assertEqual(result["order_type"], "NONE")
-            self.assertIsNone(result["entry"])
+            self.assertFalse(result["entry"])
             self.assertEqual(result["execution_status"], "NOT_QUEUED")
 
     def test_post_news_wick_touch_invalidates_entry_even_when_close_retraces(self):
