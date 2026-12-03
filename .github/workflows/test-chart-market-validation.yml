@@ -4,6 +4,12 @@ on:
   push:
     branches:
       - fix/chart-analysis-ai-market-validation
+      - fix/market-candle-close-time-age
+  pull_request:
+    paths:
+      - handlers/chart_market_validation.py
+      - tests/test_chart_market_validation.py
+      - .github/workflows/test-chart-market-validation.yml
   workflow_dispatch:
 
 permissions:
@@ -14,8 +20,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: fix/chart-analysis-ai-market-validation
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
