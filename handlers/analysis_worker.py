@@ -8,6 +8,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler
 
 from analysis_common import (
+    json_default,
     create_background_response,
     parse_completed_response,
     validate_focus,
@@ -134,6 +135,7 @@ def supabase_request(
         data = json.dumps(
             payload,
             ensure_ascii=False,
+            default=json_default,
         ).encode("utf-8")
 
     request = urllib.request.Request(
@@ -233,6 +235,7 @@ def encode_result(result):
         result,
         ensure_ascii=False,
         separators=(",", ":"),
+        default=json_default,
     ).encode("utf-8")
 
     return (
