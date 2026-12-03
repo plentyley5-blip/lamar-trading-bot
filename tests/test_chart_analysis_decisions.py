@@ -79,6 +79,11 @@ class ChartAnalysisDecisionTests(unittest.TestCase):
             "take_profit_2_price",
         }.issubset(required))
 
+    def test_uncalibrated_chart_confidence_is_capped_at_85(self):
+        result = self.parse(self.make_result(confidence=99))
+        self.assertEqual(result["confidence"], 85)
+        self.assertTrue(any("EVIDENCE SCORE ONLY" in item for item in result["warnings"]))
+
     def test_unusable_screenshot_blocks_trade_and_explains_retake(self):
         result = self.parse(self.make_result(
             chart_quality_status="UNUSABLE",
