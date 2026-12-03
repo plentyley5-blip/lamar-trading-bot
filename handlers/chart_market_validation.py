@@ -182,7 +182,12 @@ def _timeframe_context(symbol, interval, now):
         raise RuntimeError("Not enough completed {} candles to validate a setup.".format(interval))
 
     newest = bars[-1]
-    age = max(0.0, (now - newest["time"]).total_seconds())
+    # Twelve Data timestamps intraday candles by their opening time. The
+    # close-time check above excludes unfinished bars, so calculate staleness
+    # from the close timestamp, not the opening timestamp. Otherwise a fresh
+    # completed 4H candle appears up to four hours older than it really is.
+    candle_close_time = newest["time"] + timedelta(seconds=_INTERVAL_SECONDS[interval])
+    age = max(0.0, (now - candle_close_time).total_seconds())
     if age > _MAX_AGE_SECONDS[interval]:
         raise RuntimeError("The latest completed {} candle is stale.".format(interval))
 
@@ -190,7 +195,10 @@ def _timeframe_context(symbol, interval, now):
     atr = sum(ranges[-14:]) / min(14, len(ranges))
     highs, lows = _pivots(bars)
     return {
-        "as_of": newest["time"].isoformat().replace("+00:00", "Z"),
+        # Report when the candle became complete. Individual candle "time"
+        # values below remain opening timestamps for sequence calculations.
+        "as_of": candle_close_time.isoformat().replace("+00:00", "Z"),
+        "candle_opened_at": newest["time"].isoformat().replace("+00:00", "Z"),
         "age_seconds": int(age),
         "close": newest["close"],
         "atr14": atr,

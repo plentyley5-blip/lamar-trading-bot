@@ -1,6 +1,8 @@
 import unittest
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
-from handlers.chart_market_validation import validate_chart_analysis
+from handlers.chart_market_validation import _timeframe_context, validate_chart_analysis
 
 
 def market_context():
@@ -55,6 +57,33 @@ def buy_result(**overrides):
 
 
 class ChartMarketValidationTests(unittest.TestCase):
+    def test_completed_4h_candle_age_is_measured_from_close_time(self):
+        now = datetime(2026, 12, 3, 13, 20, tzinfo=timezone.utc)
+        latest_open = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
+        candles = []
+        for index in range(31):
+            stamp = latest_open - timedelta(hours=4 * (30 - index))
+            candles.append({
+                "time": stamp.isoformat(),
+                "open": 100.0,
+                "high": 101.0,
+                "low": 99.0,
+                "close": 100.0,
+            })
+
+        # The 12:00 bar is still forming at 13:20 and must be excluded.
+        # The 08:00 bar closed at 12:00, so it is only 80 minutes old.
+        with patch(
+            "handlers.chart_market_validation._load_interval",
+            return_value={"candles": candles},
+        ):
+            context = _timeframe_context("XAUUSD", "4h", now)
+
+        self.assertEqual(context["as_of"], "2026-12-03T12:00:00Z")
+        self.assertEqual(context["candle_opened_at"], "2026-12-03T08:00:00Z")
+        self.assertEqual(context["age_seconds"], 80 * 60)
+        self.assertEqual(context["candles"][-1]["time"], "2026-12-03T08:00:00Z")
+
     def test_missing_market_data_blocks_executable_trade(self):
         result = validate_chart_analysis(buy_result(), {
             "status": "UNAVAILABLE",
