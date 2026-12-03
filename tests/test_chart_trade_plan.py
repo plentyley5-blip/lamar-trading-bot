@@ -1,8 +1,23 @@
+import json
 import unittest
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 from handlers import chart_trade_plan as plans
 
+
+class ChartTradePlanTests(unittest.TestCase):
+    def test_supabase_payload_serializes_datetime_as_iso8601(self):
+        stamp = datetime(2026, 12, 3, 12, 30, tzinfo=timezone.utc)
+        with patch.object(plans, "SUPABASE_URL", "https://supabase.example"), \
+             patch.object(plans, "SUPABASE_SERVICE_ROLE_KEY", "test-key"), \
+             patch("handlers.chart_trade_plan.urllib.request.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = b"{}"
+            plans._request("POST", "/rest/v1/rpc/test", {"created_at": stamp})
+
+        request = urlopen.call_args.args[0]
+        payload = json.loads(request.data.decode("utf-8"))
+        self.assertEqual(payload["created_at"], "2026-12-03T12:30:00+00:00")
 
 class ChartTradePlanTests(unittest.TestCase):
     def test_plan_context_is_scoped_to_one_user_symbol_and_focus(self):
