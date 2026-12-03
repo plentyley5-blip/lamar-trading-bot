@@ -11,6 +11,7 @@ import urllib.request
 from datetime import datetime, timezone
 
 from api.user_security import get_supabase_service_key, get_supabase_url
+from analysis_common import json_default
 
 
 class SharedCacheError(RuntimeError):
@@ -40,7 +41,7 @@ def _request_json(method, url, key, body=None, timeout=8, prefer=None):
     headers = _headers(key, include_content_type=body is not None)
     if prefer:
         headers["Prefer"] = prefer
-    data = None if body is None else json.dumps(body, separators=(",", ":")).encode("utf-8")
+    data = None if body is None else json.dumps(body, separators=(",", ":"), default=json_default).encode("utf-8")
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
