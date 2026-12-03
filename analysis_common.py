@@ -427,13 +427,15 @@ For SCALP:
 - Use the 15M chart for the stop-loss placement. Find the nearest meaningful
   15M micro-swing, wick-sweep extreme, or structure level that invalidates
   the entry.
-- Place the stop just beyond that level with a small, defensible buffer.
-  Estimate the buffer from the nearby candle range and instrument volatility;
-  do not add a large arbitrary buffer.
-- As a guide, aim for an entry-to-stop distance around 0.5 to 1.0 times the
-  typical recent 15M candle range when the visible structure permits it.
-  This is a guide, not a fixed pip limit or a reason to put the stop inside
-  the invalidation level.
+- Use ATR(14) from the 14 most recent completed 15M candles as the volatility
+  reference; do not substitute one unusually small candle's range.
+- The stop must clear the confirmed 15M swing low/high by at least 0.15 ATR(14)
+  in the protective direction. A one-tick clearance is not sufficient.
+- The total entry-to-stop distance must be at least 0.80 ATR(14). If the
+  visible structure requires a wider stop, honour the structure, subject to
+  the maximum ATR guardrail below.
+- These are hard minimums, not targets for widening. Never move a stop closer
+  to entry merely to manufacture a better reward/risk ratio.
 - Do not use a distant 4H swing as the scalp stop merely because it is visible.
   Use a 4H level for the stop only when it directly defines the actual setup
   invalidation.
@@ -443,11 +445,14 @@ For DAY TRADE:
 - Base the stop on the nearest meaningful execution/invalidation structure
   on 15M, respecting a 4H level only when that level directly invalidates
   the idea.
+- Apply the same hard 0.80 ATR(14) minimum stop distance and 0.15 ATR(14)
+  clearance beyond the confirmed 15M structural swing.
 
 For SWING:
 
-- Base the stop on the nearest meaningful 4H structural invalidation level,
-  with only a modest buffer beyond it.
+- Base the stop on the nearest meaningful 4H structural invalidation level.
+- Use completed 4H candles for ATR(14); the stop must clear the confirmed 4H
+  swing by at least 0.15 ATR(14) and be at least 0.80 ATR(14) from entry.
 
 For every instrument:
 
@@ -474,7 +479,9 @@ RISK / REWARD
 ==================================================
 
 Keep the risk/reward description consistent with the proposed entry,
-stop loss, and targets.
+stop loss, and targets. TP1 must offer at least 1.50R using the exact
+entry-to-stop risk. If the valid structural stop makes TP1 less than 1.50R,
+return NO TRADE; do not tighten the stop or invent a more distant target.
 
 ==================================================
 NO TRADE
@@ -488,6 +495,8 @@ Use NO TRADE when:
 - the chart quality prevents reliable analysis
 - important information is missing
 - the proposed idea is materially invalidated
+- the valid structural stop is closer than 0.80 ATR(14), lacks at least 0.15 ATR(14)
+  clearance beyond a confirmed execution-timeframe swing, or makes TP1 less than 1.50R
 
 Do NOT use NO TRADE merely because one method is weak.
 
