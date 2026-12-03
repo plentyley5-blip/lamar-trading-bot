@@ -1,5 +1,5 @@
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from handlers import news_signal as news
@@ -25,6 +25,186 @@ class NewsTradeLifecycleTests(unittest.TestCase):
              "open": 1.1, "high": 1.101, "low": 1.099, "close": 1.1}
             for i in range(30)
         ]
+
+    def test_news_candle_validation_excludes_the_forming_minute(self):
+        now = datetime(2026, 12, 3, 12, 34, 30, tzinfo=news.TZ)
+        current_minute = now.replace(second=0, microsecond=0)
+        raw = []
+        for index in range(31):
+            stamp = current_minute - timedelta(minutes=30-index)
+            raw.append({
+                "time": stamp.isoformat(),
+                "open": 1.1000,
+                "high": 1.1010,
+                "low": 1.0990,
+                "close": 1.1000,
+            })
+        with patch.object(news, "_now", return_value=now):
+            rows, _ = news.validate_candles(raw, now.astimezone(timezone.utc).isoformat())
+        self.assertEqual(len(rows), 30)
+        self.assertEqual(rows[-1]["time"], current_minute - timedelta(minutes=1))
+        self.assertEqual(rows[-1]["close"], 1.1000)
+
+    def test_news_candle_validation_rejects_stale_completed_minute(self):
+        now = datetime(2026, 12, 3, 12, 36, 30, tzinfo=news.TZ)
+        current_minute = now.replace(second=0, microsecond=0)
+        raw = []
+        for index in range(31):
+            stamp = current_minute - timedelta(minutes=32-index)
+            raw.append({
+                "time": stamp.isoformat(),
+                "open": 1.1000,
+                "high": 1.1010,
+                "low": 1.0990,
+                "close": 1.1000,
+            })
+        with patch.object(news, "_now", return_value=now):
+            with self.assertRaisesRegex(ValueError, "latest completed one-minute candle is delayed"):
+                news.validate_candles(raw, now.astimezone(timezone.utc).isoformat())
+
+    def test_news_trade_levels_reject_stop_that_is_too_tight_for_atr(self):
+        rows = []
+        for index in range(30):
+            if index < 20:
+                high, low = 101.0, 99.0
+            else:
+                high, low = 100.05, 99.95
+            rows.append({
+                "time": self.event_at - timedelta(minutes=30-index),
+                "open": 100.0,
+                "high": high,
+                "low": low,
+                "close": 100.0,
+            })
+        self.assertIsNone(news.trade_levels(rows, "BUY"))
+
+    def test_news_trade_levels_reject_stop_that_is_too_wide_for_atr(self):
+        rows = []
+        for index in range(30):
+            high, low = 100.05, 99.95
+            if index == 25:
+                high, low = 110.0, 90.0
+            rows.append({
+                "time": self.event_at - timedelta(minutes=30-index),
+                "open": 100.0,
+                "high": high,
+                "low": low,
+                "close": 100.0,
+            })
+        self.assertIsNone(news.trade_levels(rows, "BUY"))
+
+    def test_news_evidence_score_is_capped_without_calibrated_outcomes(self):
+        self.assertEqual(news.evidence_score(100), 85)
+        self.assertEqual(news.evidence_score(72), 72)
+        self.assertEqual(news.evidence_score("invalid"), 0)
+
+    def test_pre_news_builder_holds_a_valid_plan_until_post_news_confirmation(self):
+        levels = {
+            "entry": "1.1010",
+            "stop_loss": "1.0990",
+            "take_profit_1": "1.1040",
+            "take_profit_2": "1.1060",
+            "entry_reached": False,
+            "late_entry": False,
+            "current_price": "1.1000",
+        }
+        outlook = {
+            "signal": "BUY",
+            "confidence": 99,
+            "setup_qualified": True,
+            "trend_structure": "Bullish structure",
+            "event_bias": "Directional bias — BUY",
+            "reasons": ["Structure supports the bias."],
+            "invalidation": "Close below 1.0990",
+            "key_zones": [],
+            "geopolitical_intelligence": {},
+        }
+        claim = {"id": "claim-1", "generation_token": "token-1"}
+        saved = {}
+
+        def save(_claim, values):
+            saved.update(values)
+            return {
+                "id": "setup-1",
+                "signal": values["signal"],
+                "confidence": values["confidence"],
+                "setup_status": values["setup_status"],
+                "order_type": values["order_type"],
+                "entry": values["entry"],
+                "stop_loss": values["stop_loss"],
+                "take_profit_1": values["take_profit_1"],
+                "take_profit_2": values["take_profit_2"],
+                "setup_payload": values["setup_payload"],
+                "execution_status": values["execution_status"],
+                "expires_at": values["expires_at"],
+            }
+
+        with (
+            patch.object(news, "get_geopolitical_context", return_value={}),
+            patch.object(news, "ai_assess", return_value=outlook),
+            patch.object(news, "trade_levels", return_value=levels),
+            patch.object(news, "_complete_setup", side_effect=save),
+        ):
+            result = news._build_pre_news_setup(
+                self.user["id"], self.event, "EURUSD", self.candles,
+                self.event_at, claim,
+            )
+
+        self.assertEqual(result["setup_status"], "STAGED")
+        self.assertEqual(result["execution_status"], "HELD_FOR_POST_NEWS_CONFIRMATION")
+        self.assertIn("DO NOT PLACE", result["warning"])
+        self.assertIn("POST-NEWS CONFIRMED", result["warning"])
+        self.assertEqual(result["confidence"], 85)
+
+    def test_pre_news_builder_does_not_stage_late_or_already_touched_entries(self):
+        for levels in (
+            {"entry": "1.1010", "stop_loss": "1.0990", "take_profit_1": "1.1040",
+             "take_profit_2": "1.1060", "entry_reached": True, "late_entry": False},
+            {"entry": "1.1010", "stop_loss": "1.0990", "take_profit_1": "1.1040",
+             "take_profit_2": "1.1060", "entry_reached": False, "late_entry": True},
+        ):
+            outlook = {
+                "signal": "BUY", "confidence": 80, "setup_qualified": True,
+                "trend_structure": "Bullish structure", "event_bias": "Directional bias — BUY",
+                "reasons": [], "invalidation": "Close below support",
+                "key_zones": [], "geopolitical_intelligence": {},
+            }
+            saved = {}
+            def save(_claim, values):
+                saved.update(values)
+                return {
+                    "id": "setup-2", "signal": values["signal"], "confidence": values["confidence"],
+                    "setup_status": values["setup_status"], "order_type": values["order_type"],
+                    "setup_payload": values["setup_payload"], "execution_status": values["execution_status"],
+                    "expires_at": values["expires_at"],
+                }
+            with (
+                patch.object(news, "get_geopolitical_context", return_value={}),
+                patch.object(news, "ai_assess", return_value=outlook),
+                patch.object(news, "trade_levels", return_value=levels),
+                patch.object(news, "_complete_setup", side_effect=save),
+            ):
+                result = news._build_pre_news_setup(
+                    self.user["id"], self.event, "EURUSD", self.candles,
+                    self.event_at, {"id": "claim-2", "generation_token": "token-2"},
+                )
+            self.assertEqual(result["setup_status"], "DIRECTIONAL_BIAS_ONLY")
+            self.assertEqual(result["order_type"], "NONE")
+            self.assertIsNone(result["entry"])
+            self.assertEqual(result["execution_status"], "NOT_QUEUED")
+
+    def test_post_news_wick_touch_invalidates_entry_even_when_close_retraces(self):
+        trigger = 1.1010
+        post_event = [{
+            "time": int((self.event_at + timedelta(minutes=1)).timestamp()),
+            "open": 1.1000,
+            "high": 1.1015,
+            "low": 1.0998,
+            "close": 1.1002,
+        }]
+        self.assertTrue(news._entry_was_touched_since(
+            "BUY_STOP", trigger, post_event, self.event_at
+        ))
 
     def test_t_minus_six_returns_countdown_and_separate_zone_review(self):
         with (
