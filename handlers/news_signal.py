@@ -56,7 +56,20 @@ CONFLUENCE_WEIGHTS = {
 MIN_SIGNAL_CONFIDENCE = 55
 MIN_CONFLUENCE_SCORE = 4
 MIN_CONFIRMED_FACTORS = 2
+MAX_UNCALIBRATED_EVIDENCE_SCORE = 85
+MIN_NEWS_STOP_ATR = 0.80
+MAX_NEWS_STOP_ATR = 3.00
 ZONE_ANALYSIS_CACHE_SECONDS = 120
+
+
+def evidence_score(value):
+    """Evidence-strength score only; no outcome-calibrated win probability exists yet."""
+    try:
+        score = int(value)
+    except (TypeError, ValueError, OverflowError):
+        score = 0
+    return max(0, min(MAX_UNCALIBRATED_EVIDENCE_SCORE, score))
+
 
 def qualify_signal(assessment):
     confirmed = sorted({
@@ -106,7 +119,10 @@ def parse_candle_time(value):
     if not raw:
         return None
     try:
-        dt = datetime.fromisoformat(raw.replace("Z","+00:00"))
+        if isinstance(value, (int, float)) or raw.isdigit():
+            dt = datetime.fromtimestamp(float(value), tz=timezone.utc)
+        else:
+            dt = datetime.fromisoformat(raw.replace("Z","+00:00"))
     except ValueError:
         dt = None
         for fmt in ("%Y-%m-%d %H:%M:%S","%Y-%m-%d %H:%M"):
@@ -128,11 +144,13 @@ def validate_candles(raw, updated_at, stale=False):
         stamp = datetime.fromisoformat(str(updated_at or "").replace("Z","+00:00"))
         if stamp.tzinfo is None:
             raise ValueError("Market candle freshness could not be verified.")
-        age = max(0,int((datetime.now(TZ)-stamp.astimezone(TZ)).total_seconds()))
+        now = _now()
+        age = max(0,int((now-stamp.astimezone(TZ)).total_seconds()))
     except (TypeError,ValueError) as exc:
         raise ValueError("Market candle freshness could not be verified.") from exc
     if age > 180:
         raise ValueError("Market candles are delayed. No live news signal can be issued.")
+
     rows = []
     for item in raw:
         if not isinstance(item,dict):
@@ -144,13 +162,23 @@ def validate_candles(raw, updated_at, stale=False):
             continue
         if candle_time is None or not all(math.isfinite(x) and x > 0 for x in (o,h,l,c)) or h < max(o,c,l) or l > min(o,c,h):
             continue
+        # Provider timestamps identify the candle OPEN. Exclude the currently
+        # forming 1-minute bar so a temporary event spike is not treated as a
+        # completed structural confirmation or as a final ATR observation.
+        if candle_time + timedelta(minutes=1) > now:
+            continue
         rows.append({"time":candle_time,"open":o,"high":h,"low":l,"close":c})
+
     rows.sort(key=lambda x:x["time"])
+    unique = {row["time"]: row for row in rows}
+    rows = list(unique.values())
     if len(rows) < 30:
-        raise ValueError("The provider returned insufficient valid candles.")
-    candle_age = (datetime.now(TZ)-rows[-1]["time"]).total_seconds()
-    if candle_age < -180 or candle_age > 180:
-        raise ValueError("The latest market candle is not current. No live news signal can be issued.")
+        raise ValueError("At least 30 completed one-minute candles are required.")
+
+    last_close_time = rows[-1]["time"] + timedelta(minutes=1)
+    candle_age = (now-last_close_time).total_seconds()
+    if candle_age < 0 or candle_age > 120:
+        raise ValueError("The latest completed one-minute candle is delayed. No live news signal can be issued.")
     return rows,age
 
 def atr(rows):
@@ -244,7 +272,7 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
     prompt = (
       "You are LM Analyzer's high-impact Forex news analyst. Analyse the verified calendar event, real 1-minute OHLC candles and supplied recent geopolitical headlines. "
       "Do not assume textbook currency reaction determines direction. Assess actual price response, momentum, volatility and swing structure. "
-      "Return JSON only: signal (BUY, SELL, WAIT), confidence (integer 0-100 evidence-strength score, NOT win probability), "
+      "Return JSON only: signal (BUY, SELL, WAIT), confidence (integer 0-85 evidence-strength score, NOT win probability), "
       "trend_structure, event_bias, key_zones, confirmed_factors, conflicting_factors, severe_conflict, severe_conflict_reason, "
       "geopolitical_relevance (DIRECT, MATERIAL, WEAK, NONE, UNKNOWN), geopolitical_direction (SUPPORTS_BUY, SUPPORTS_SELL, NEUTRAL, CONFLICTING), "
       "geopolitical_confidence (integer 0-100), geopolitical_summary, geopolitical_channel, geopolitical_priced_in "
@@ -274,7 +302,7 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
       "Set severe_conflict true only for a material contradiction that invalidates the proposed direction or makes the setup unsafe; a merely neutral/missing optional filter is NOT severe. "
       "HARD SAFETY: no signal if price data is contradictory/unstable, a safe structural stop cannot be placed, or sensible reward/risk geometry cannot be calculated. "
       "The application independently validates candle freshness and entry/stop/target geometry; do not try to bypass those checks. "
-      "Confidence reflects evidence strength, never win probability. "
+      "Confidence reflects evidence strength, never win probability. Do not exceed 85: no audited broker-outcome sample exists to calibrate a 95% success claim. "
       "DISPLAY RULES: event_bias must explain the directional bias plainly; WAIT means there is no reliable directional edge. "
       "trend_structure must describe observed structure, not predict the event result. "
       "KEY ZONES: analyse the supplied OHLC sample for all plausible swing/reaction areas, then return every defensible distinct non-overlapping zone up to a maximum of TWELVE in key_zones. "
@@ -454,7 +482,7 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
     if signal not in ("BUY","SELL","WAIT"):
         signal="WAIT"
     try:
-        confidence=max(0,min(100,int(result.get("confidence",0))))
+        confidence=evidence_score(result.get("confidence",0))
     except (ValueError,TypeError):
         confidence=0
     reasons=result.get("reasons") if isinstance(result.get("reasons"),list) else []
@@ -613,7 +641,7 @@ def trade_levels(rows,signal):
         reached=price<=entry
         tp1,tp2=entry-risk*1.5,entry-risk*2.5
         late = price<=tp1 or entry-price>volatility*.75
-    if risk<=0 or risk>volatility*8:
+    if risk<=0 or risk<volatility*MIN_NEWS_STOP_ATR or risk>volatility*MAX_NEWS_STOP_ATR:
         return None
     return {"entry":fmt(entry),"stop_loss":fmt(stop),"take_profit_1":fmt(tp1),"take_profit_2":fmt(tp2),
             "entry_reached":reached,"late_entry":late,"current_price":fmt(price)}
@@ -977,7 +1005,9 @@ def _setup_response(row, stage, *, message="", validation=None):
         "event_currency": row.get("event_currency", ""),
         "stage": stage,
         "signal": row.get("signal", "WAIT"),
-        "confidence": int(row.get("confidence") or 0),
+        "confidence": evidence_score(row.get("confidence") or 0),
+        "confidence_note": "Evidence-strength score only; not a measured win rate or probability of profit.",
+
         "trend_structure": data.get("trend_structure", "Pre-news market structure recorded."),
         "event_bias": data.get("event_bias", "Directional pre-news bias recorded."),
         "reasons": data.get("reasons", []),
@@ -1002,6 +1032,31 @@ def _setup_response(row, stage, *, message="", validation=None):
     if validation is not None:
         response["post_news_validation"] = validation
     return response
+
+
+def _entry_was_touched_since(order_type, entry, rows, event_dt):
+    """Return true when any post-release candle wick already touched the trigger."""
+    try:
+        trigger = float(entry)
+    except (TypeError, ValueError, OverflowError):
+        return True
+    order_type = str(order_type or "").upper()
+    for row in rows if isinstance(rows, list) else []:
+        stamp = row.get("time") if isinstance(row, dict) else None
+        if not isinstance(stamp, datetime):
+            stamp = parse_candle_time(stamp)
+        if stamp is None or stamp < event_dt:
+            continue
+        try:
+            high = float(row.get("high"))
+            low = float(row.get("low"))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if order_type in ("BUY_STOP", "SELL_LIMIT") and high >= trigger:
+            return True
+        if order_type in ("SELL_STOP", "BUY_LIMIT") and low <= trigger:
+            return True
+    return False
 
 
 def _entry_already_crossed(order_type, entry, tp1, current_price):
@@ -1031,13 +1086,20 @@ def _build_pre_news_setup(user_id, event, symbol, rows, event_dt, claim, precomp
         "The AI selected a directional pre-news bias. Entry and protective levels did not pass all "
         "server-side qualification checks, so no broker order will be staged."
     )
+    if levels and (levels.get("entry_reached") or levels.get("late_entry")):
+        levels = None
+        warning = (
+            "PRE-NEWS BIAS ONLY: the proposed trigger has already been reached or price has moved too far. "
+            "No pending order is staged. Wait for fresh post-news evidence; do not chase the move."
+        )
     if levels:
         order_type = _order_type(signal, levels["entry"], current_price)
         if order_type in ("BUY_STOP", "BUY_LIMIT", "SELL_STOP", "SELL_LIMIT"):
             status = "STAGED"
             warning = (
-                "Pre-news pending-order plan is ready for manual placement in MT5. "
-                "LM Analyzer does not submit, modify, or cancel broker orders."
+                "PRE-NEWS CONDITIONAL PLAN ONLY — DO NOT PLACE THIS ORDER BEFORE RELEASE. "
+                "Wait for the POST-NEWS CONFIRMED result, then verify the live broker quote, spread and stop distance. "
+                "LM Analyzer never submits or manages broker orders."
             )
         else:
             levels = None
@@ -1053,7 +1115,7 @@ def _build_pre_news_setup(user_id, event, symbol, rows, event_dt, claim, precomp
         "current_price": fmt(current_price),
         "warning": warning,
         "geopolitical_intelligence": outlook.get("geopolitical_intelligence", {}),
-        "headline": ("PRE-NEWS " + signal + " PENDING ORDER") if levels else ("PRE-NEWS " + signal + " BIAS"),
+        "headline": ("PRE-NEWS " + signal + " · HELD FOR POST-NEWS CONFIRMATION") if levels else ("PRE-NEWS " + signal + " BIAS"),
     }
     values = {
         "signal": signal,
@@ -1067,7 +1129,7 @@ def _build_pre_news_setup(user_id, event, symbol, rows, event_dt, claim, precomp
         "setup_payload": payload,
         "pre_news_generated_at": _iso(_now()),
         "expires_at": _iso(event_dt + timedelta(minutes=20)),
-        "execution_status": "MANUAL_ONLY" if levels else "NOT_QUEUED",
+        "execution_status": "HELD_FOR_POST_NEWS_CONFIRMATION" if levels else "NOT_QUEUED",
     }
     saved = _complete_setup(claim, values)
     return _setup_response(saved, "PRE_NEWS", message=warning)
@@ -1111,9 +1173,13 @@ def _validate_post_news(user_id, event, symbol, rows, event_dt, row, precomputed
     current_price = rows[-1]["close"]
     entry_values_exist = all(row.get(key) is not None for key in ("entry", "stop_loss", "take_profit_1", "take_profit_2"))
     if same_direction and has_confluence and entry_values_exist:
-        crossed = _entry_already_crossed(
-            str(row.get("order_type", "")),
-            row["entry"], row["take_profit_1"], current_price
+        original_order_type = str(row.get("order_type", ""))
+        crossed = (
+            _entry_already_crossed(
+                original_order_type,
+                row["entry"], row["take_profit_1"], current_price
+            )
+            or _entry_was_touched_since(original_order_type, row["entry"], rows, event_dt)
         )
         if crossed:
             status = "INVALIDATED"
@@ -1122,7 +1188,7 @@ def _validate_post_news(user_id, event, symbol, rows, event_dt, row, precomputed
             confirmation_status = "ENTRY_ALREADY_PASSED"
         else:
             status = "CONFIRMED"
-            message = "Post-news evidence confirms the original pre-news direction. Keep managing the original setup manually in MT5; LM Analyzer does not send broker orders."
+            message = "POST-NEWS CONFIRMED: the original direction survived the completed release reaction and its trigger was not touched. Only now may you consider the conditional order; recheck broker price, spread and risk manually."
             confirmation_status = "CONFIRMED"
             execution_status = "MANUAL_ONLY"
         validation = {
