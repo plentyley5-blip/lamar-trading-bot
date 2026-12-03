@@ -245,8 +245,8 @@ def _notify_lifecycle(job, assessed):
         if kind == "PRE_NEWS_STAGED":
             title = "{} PRE-NEWS {} · {}".format(instrument, signal, order_type.replace("_", " "))
             body = (
-                "Pre-news setup ready five minutes before release. Place/manage the suggested pending order manually in MT5. "
-                "LM Analyzer does not send broker orders. Entry {} | SL {} | TP1 {} | TP2 {}"
+                "PRE-NEWS CONDITIONAL PLAN ONLY — DO NOT PLACE THIS ORDER YET. Wait for POST-NEWS CONFIRMED after the actual result and completed 1-minute reaction. "
+                "Then recheck live broker price, spread and risk manually. Entry {} | SL {} | TP1 {} | TP2 {}"
             ).format(entry, stop, tp1, tp2)
         elif kind == "POST_NEWS_CONFIRMED":
             title = "{} {} · NEWS CONFIRMED".format(instrument, signal)
