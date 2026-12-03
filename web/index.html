@@ -317,17 +317,17 @@ html[data-appearance="light"] .profile-identity-avatar,html[data-appearance="lig
 .analysis-back-button{display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:7px 14px!important;margin:0 0 25px;border:1px solid rgba(174,191,213,.45)!important;border-radius:999px;font-size:11px!important;font-weight:750;letter-spacing:.15px;box-shadow:none!important}
 .analysis-page-title{margin:0 0 20px;font-size:28px;line-height:1.1;letter-spacing:.1px;font-weight:950;color:#F7F9FC}
 .analysis-decision-card{padding:25px 22px 21px;margin:0 0 15px;border-radius:25px;background:linear-gradient(145deg,rgba(16,34,55,.98),rgba(14,30,49,.98));border:1px solid rgba(130,164,202,.2);box-shadow:0 13px 32px rgba(0,0,0,.17)}
-.analysis-decision-top{display:flex;align-items:center;justify-content:space-between;gap:14px}
-.analysis-decision-copy{min-width:0;flex:1}
+.analysis-decision-top{display:flex;align-items:center;justify-content:flex-start;gap:12px;min-width:0}
+.analysis-decision-copy{min-width:0;flex:1 1 auto}
 .analysis-kicker{font-size:12px;letter-spacing:.45px;font-weight:850;color:#B5C5D8}
-.analysis-signal{font-size:38px;font-weight:950;line-height:1.15;margin:16px 0 9px}
+.analysis-signal{display:block;max-width:100%;font-size:clamp(24px,3.8vw,38px);font-weight:950;line-height:1.08;margin:12px 0 7px;white-space:nowrap;word-break:keep-all;overflow-wrap:normal;hyphens:none}
 .analysis-instrument{font-size:16px;font-weight:900;letter-spacing:.5px;color:#F4F7FC}
-.analysis-confidence-ring{width:126px;height:126px;flex:0 0 126px;border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--green) var(--analysis-score),rgba(72,102,138,.4) 0);position:relative}
+.analysis-confidence-ring{width:clamp(82px,10vw,112px);height:clamp(82px,10vw,112px);flex:0 0 clamp(82px,10vw,112px);border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--green) var(--analysis-score),rgba(72,102,138,.4) 0);position:relative}
 .analysis-confidence-ring:before{content:"";position:absolute;inset:9px;border-radius:50%;background:#102138}
 .analysis-confidence-inner{position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px}
 .analysis-confidence-inner strong{font-size:27px;line-height:1;font-weight:950;color:#F7FAFF}
 .analysis-confidence-inner span{font-size:8px;letter-spacing:.8px;font-weight:900;color:#B4C7DE}
-.analysis-confidence-note{font-size:12px;line-height:1.9;letter-spacing:.25px;color:#BDCBDC;margin:24px 0 19px}
+.analysis-confidence-note{font-size:12px;line-height:1.55;letter-spacing:.1px;color:#BDCBDC;margin:12px 0 12px}
 .analysis-lot-card{padding:19px 17px 18px;border-radius:17px;background:rgba(4,12,25,.82);border:1px solid rgba(90,143,204,.48)}
 .analysis-lot-card .analysis-kicker{color:#79B7FF;font-size:14px}
 .analysis-lot-card h2{font-size:18px;line-height:1.35;margin:18px 0 12px;font-weight:900;color:#F5F8FC}
@@ -347,7 +347,7 @@ html[data-appearance="light"] .profile-identity-avatar,html[data-appearance="lig
 .analysis-copy-button{width:18px;height:24px;padding:0;border:0;background:transparent;color:#7BB8FF;font-size:15px;line-height:1}
 .analysis-detail-copy{padding:8px 0 13px;border-bottom:1px solid rgba(255,255,255,.07)}
 .analysis-detail-copy strong{display:block;color:#E9F1FA;font-size:12px}
-.analysis-detail-copy p,.analysis-detail-paragraph{margin:5px 0 0;color:#BAC9DA;font-size:12px;line-height:1.8;white-space:pre-wrap}
+.analysis-detail-copy p,.analysis-detail-paragraph{margin:5px 0 0;color:#BAC9DA;font-size:12px;line-height:1.55;white-space:pre-line;overflow-wrap:break-word;word-break:normal;hyphens:auto}
 .analysis-accordion-body ul{margin:7px 0 12px;padding-left:19px}
 .analysis-accordion-body li{margin:4px 0}
 .analysis-risk-button{display:flex;align-items:center;justify-content:center;gap:11px;width:100%;min-height:48px;margin:27px 0 10px;padding:10px 16px;border:1px solid rgba(170,190,216,.4);border-radius:999px;background:transparent;color:#F3F6FA;font-size:15px;font-weight:850}
@@ -374,22 +374,33 @@ html[data-appearance="light"] .profile-identity-avatar,html[data-appearance="lig
 .chat-typing{gap:5px;flex-wrap:wrap}
 .chat-typing span{font-size:10px;font-weight:850;letter-spacing:.35px;margin-left:3px;color:#AFC7E4}
 @media(max-width:540px){
- .analysis-back-button{min-height:34px;padding:7px 13px!important;margin-bottom:22px;font-size:11px!important}
- .analysis-page-title{font-size:27px;margin-bottom:19px}
- .analysis-decision-card{padding:23px 18px 19px;border-radius:23px}
- .analysis-signal{font-size:35px}
- .analysis-confidence-ring{width:112px;height:112px;flex-basis:112px}
- .analysis-confidence-ring:before{inset:8px}
- .analysis-confidence-inner strong{font-size:24px}
- .analysis-confidence-inner span{font-size:7px}
+ .analysis-back-button{min-height:34px;padding:7px 13px!important;margin-bottom:18px;font-size:11px!important}
+ .analysis-page-title{font-size:26px;margin-bottom:15px}
+ .analysis-decision-card{padding:18px 12px 16px;border-radius:20px}
+ .analysis-decision-top{gap:9px}
+ .analysis-signal{font-size:clamp(22px,7.2vw,32px);margin:10px 0 6px}
+ .analysis-confidence-ring{width:82px;height:82px;flex-basis:82px}
+ .analysis-confidence-ring:before{inset:7px}
+ .analysis-confidence-inner strong{font-size:20px}
+ .analysis-confidence-inner span{font-size:6px;letter-spacing:.45px}
+ .analysis-confidence-note{font-size:11px;line-height:1.5;margin:10px 0}
  .analysis-lot-card{padding:17px 15px}
  .analysis-lot-card h2{font-size:17px}
- .analysis-accordion summary{min-height:68px;padding:16px;font-size:13px}
- .analysis-accordion-body{padding:0 16px 16px}
- .analysis-trade-row{min-height:61px;grid-template-columns:minmax(90px,1fr) minmax(0,auto) 18px;gap:7px}
+ .analysis-accordion summary{min-height:64px;padding:14px;font-size:13px}
+ .analysis-accordion-body{padding:0 14px 14px}
+ .analysis-trade-row{min-height:58px;grid-template-columns:minmax(90px,1fr) minmax(0,auto) 18px;gap:7px}
  .analysis-trade-row>span,.analysis-trade-row strong{font-size:12px}
  .community-header-actions .community-cta-compact{padding:7px 8px!important;font-size:8px!important}
  .trader-view-all-link{font-size:8px}
+}
+@media(max-width:360px){
+ .analysis-decision-card{padding:16px 10px 14px}
+ .analysis-decision-top{gap:7px}
+ .analysis-signal{font-size:clamp(20px,6.8vw,25px)}
+ .analysis-confidence-ring{width:70px;height:70px;flex-basis:70px}
+ .analysis-confidence-ring:before{inset:6px}
+ .analysis-confidence-inner strong{font-size:17px}
+ .analysis-confidence-inner span{font-size:5.5px}
 }
 
 /* Real interactive control styling */
