@@ -111,8 +111,22 @@ def verify_event(supplied):
     # Do not make a second calendar-provider request here; that could exceed the
     # serverless execution window during upstream fallback.
     parse_event_dt(supplied)
-    return {k: str(supplied.get(k,"")).strip() for k in
-            ("currency","title","date","time","actual","forecast","previous","impact")}
+    event = {k: str(supplied.get(k,"")).strip() for k in
+             ("currency","title","date","time","actual","forecast","previous","impact")}
+    related = []
+    for item in (supplied.get("related_events") or [])[:8]:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("currency", "")).strip().upper() != event["currency"].upper():
+            continue
+        if str(item.get("date", "")).strip() != event["date"] or str(item.get("time", "")).strip() != event["time"]:
+            continue
+        if str(item.get("impact", "")).strip().lower() != "high" or not str(item.get("title", "")).strip():
+            continue
+        related.append({k: str(item.get(k, "")).strip() for k in
+                        ("currency","title","date","time","actual","forecast","previous","impact")})
+    event["related_events"] = related
+    return event
 
 def parse_candle_time(value):
     raw = str(value or "").strip()
@@ -313,7 +327,10 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
       "invalidation must state an observable price/structure condition and, when candles support it, the exact price boundary and direction. "
       "For a ranging market, identify both range boundaries if they are clear. Do not use the vague word 'Invalid' as the whole condition. "
       "For PRE_NEWS, separate directional bias from a conditional setup; a BUY/SELL bias is not permission to enter before release confirmation. "
-      "LIVE_REACTION must be conservative. POST_NEWS judges observed reaction rather than forecast."
+      "LIVE_REACTION must be conservative. POST_NEWS judges observed reaction rather than forecast. "
+      "SIMULTANEOUS RELEASE BUNDLE: when related_events are supplied, assess the primary event together with every same-time high-impact release metric. "
+      "Compare each metric's actual, forecast and previous values as one macro release; explain how they reinforce or conflict. "
+      "Do not treat a missing actual for one metric as an actual of zero, and do not count the same release shock multiple times."
     )
     if stage == "ZONE_ONLY":
       prompt += (
@@ -323,6 +340,7 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
         "If there is no defensible zone, return an empty key_zones array. The only output used by the application from this pass is key_zones."
       )
     data={"event":{k:event.get(k,"") for k in ("currency","title","date","time","actual","forecast","previous","impact")},
+          "related_events":event.get("related_events",[]) if isinstance(event.get("related_events"),list) else [],
           "geopolitical_context":geo_input,
           "instrument":symbol,"stage":stage,"latest_price":rows[-1]["close"],"atr_14_1m":atr(rows),
           "candles_1m":[{"time":x["time"].isoformat(),"open":x["open"],"high":x["high"],"low":x["low"],"close":x["close"]} for x in rows[-60:]]}
@@ -1151,10 +1169,17 @@ def _validate_post_news(user_id, event, symbol, rows, event_dt, row, precomputed
         )
         latest = updated[0] if isinstance(updated, list) and updated else row
         return _setup_response(latest, "POST_NEWS", message="The post-news confirmation window expired. Manage or cancel any order you placed manually; LM Analyzer never sent a broker order.")
-    if not str(event.get("actual", "")).strip():
+    actual_values = [event.get("actual", "")] + [
+        item.get("actual", "") for item in (event.get("related_events") or []) if isinstance(item, dict)
+    ]
+    has_published_actual = any(
+        str(value).strip().lower() not in ("", "-", "—", "n/a", "na", "none", "null")
+        for value in actual_values
+    )
+    if not has_published_actual:
         return _setup_response(
             row, "POST_NEWS",
-            message="Waiting for the published actual result. The original pre-news setup remains unchanged.",
+            message="Waiting for published actual results for this release bundle. The original pre-news setup remains unchanged.",
             validation={"status": "WAITING_FOR_ACTUAL_DATA"},
         )
     geo = shared_geo if isinstance(shared_geo, dict) else get_geopolitical_context(event["currency"])
@@ -1301,9 +1326,10 @@ def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_ass
         }
 
     if signal_time <= now < event_dt:
-        # A short scheduling grace handles polling/cron jitter without allowing
-        # a late setup to be created minutes after the intended T-5 release.
-        if (now - signal_time).total_seconds() > 90 and not stored:
+        # The queue now collapses same-time release metrics into one assessment
+        # per instrument and prioritizes PRE_NEWS jobs. Permit the assessment to
+        # finish later in the five-minute pre-release window, but never after release.
+        if (now - signal_time).total_seconds() > 240 and not stored:
             return {
                 "instrument": symbol, "stage": "PRE_NEWS",
                 "signal": "UPCOMING", "confidence": 0,
