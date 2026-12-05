@@ -260,9 +260,9 @@ class ChartMarketValidationTests(unittest.TestCase):
             setup_status="WAITING",
             order_type="LIMIT",
             entry_price=1.0994,
-            stop_price=1.0984,
-            take_profit_1_price=1.1012,
-            take_profit_2_price=1.1020,
+            stop_price=1.0975,
+            take_profit_1_price=1.1030,
+            take_profit_2_price=1.1040,
         )
         checked = validate_chart_analysis(result, data, "SCALP")
         self.assertEqual(checked["signal"], "BUY")
@@ -303,7 +303,9 @@ class ChartMarketValidationTests(unittest.TestCase):
             bar["close"] = 1.1000
         bars[-1]["high"] = 1.1005
         bars[-1]["close"] = 1.1004
+        data["reference_price"] = 1.1004
         result = buy_result(
+            observed_current_price=1.1004,
             setup_status="WAITING",
             order_type="STOP",
             entry_price=1.1006,
