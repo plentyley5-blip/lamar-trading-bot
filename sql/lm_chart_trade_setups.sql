@@ -183,7 +183,7 @@ begin
         update public.lm_chart_trade_setups
            set status = 'CANCEL_REQUIRED', updated_at = now()
          where id = v_row.id;
-        v_message := 'THE PREVIOUS SETUP EXPIRED. Check MT5, cancel any old pending order and verify no position remains. Confirm that check in LM Analyzer before another setup can be issued.';
+        v_message := 'SETUP VALIDITY EXPIRED. LM Analyzer did not verify that price reached the saved entry before the validity window ended. If you manually placed this pending order in MT5, check its status and cancel it if it is still pending. Do not assume a fill or use a replacement until MT5 is checked.';
         v_result := jsonb_set(v_analysis, '{signal}', to_jsonb('NO TRADE'::text), true);
         v_result := jsonb_set(v_result, '{setup_status}', to_jsonb('NO_SETUP'::text), true);
         v_result := jsonb_set(v_result, '{order_type}', to_jsonb('NONE'::text), true);
@@ -424,9 +424,9 @@ begin
 
     if v_is_new_valid then
         v_expires_at := case p_trade_focus
-            when 'SCALP' then now() + interval '4 hours'
-            when 'DAY TRADE' then now() + interval '24 hours'
-            else now() + interval '7 days'
+            when 'SCALP' then now() + interval '2 hours'
+            when 'DAY TRADE' then now() + interval '8 hours'
+            else now() + interval '5 days'
         end;
         update public.lm_chart_trade_setups set
             status = case when v_new_order = 'MARKET' then 'RECOMMENDED' else 'PENDING' end,

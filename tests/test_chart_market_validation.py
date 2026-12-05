@@ -5,6 +5,30 @@ from unittest.mock import patch
 from handlers.chart_market_validation import _timeframe_context, validate_chart_analysis
 
 
+def _buy_pullback_candles():
+    """Thirty completed bars: bullish advance, local swing low, then active pullback."""
+    bars = []
+    for index in range(30):
+        base = 1.1000 + index * 0.00001
+        bars.append({
+            "time": "2026-12-02T00:00:00Z",
+            "open": base,
+            "high": base + 0.0002,
+            "low": base - 0.0002,
+            "close": base + 0.00005,
+        })
+    bars[-9] = {"time": "2026-12-02T00:00:00Z", "open": 1.1000, "high": 1.1002, "low": 1.0995, "close": 1.1001}
+    bars[-8] = {"time": "2026-12-02T00:00:00Z", "open": 1.1001, "high": 1.1005, "low": 1.0999, "close": 1.1004}
+    bars[-7] = {"time": "2026-12-02T00:00:00Z", "open": 1.1004, "high": 1.1008, "low": 1.1002, "close": 1.1007}
+    bars[-6] = {"time": "2026-12-02T00:00:00Z", "open": 1.1007, "high": 1.1010, "low": 1.1005, "close": 1.1009}
+    bars[-5] = {"time": "2026-12-02T00:00:00Z", "open": 1.1009, "high": 1.1011, "low": 1.1008, "close": 1.1010}
+    bars[-4] = {"time": "2026-12-02T00:00:00Z", "open": 1.1010, "high": 1.1012, "low": 1.1007, "close": 1.1008}
+    bars[-3] = {"time": "2026-12-02T00:00:00Z", "open": 1.1008, "high": 1.1009, "low": 1.1003, "close": 1.1004}
+    bars[-2] = {"time": "2026-12-02T00:00:00Z", "open": 1.1004, "high": 1.1006, "low": 1.1000, "close": 1.1001}
+    bars[-1] = {"time": "2026-12-02T00:00:00Z", "open": 1.1001, "high": 1.1003, "low": 1.0998, "close": 1.1000}
+    return bars
+
+
 def market_context():
     return {
         "status": "READY",
@@ -28,7 +52,7 @@ def market_context():
                 "trend": "BULLISH",
                 "recent_swing_high": {"price": 1.1020},
                 "recent_swing_low": {"price": 1.0995},
-                "candles": [],
+                "candles": _buy_pullback_candles(),
             },
         },
     }
@@ -205,6 +229,94 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(checked["setup_status"], "WAITING")
         self.assertEqual(checked["order_type"], "WAIT")
         self.assertEqual(checked["market_validation_status"], "ENTRY_TOO_FAR")
+
+    def test_limit_is_withheld_when_price_has_not_started_pulling_back(self):
+        data = market_context()
+        bars = data["timeframes"]["15M"]["candles"]
+        for index, bar in enumerate(bars[-3:]):
+            bar["open"] = 1.1000 + index * 0.0001
+            bar["close"] = bar["open"] + 0.00008
+            bar["high"] = bar["close"] + 0.00005
+            bar["low"] = bar["open"] - 0.00005
+        result = buy_result(
+            setup_status="WAITING",
+            order_type="LIMIT",
+            entry_price=1.0994,
+            stop_price=1.0984,
+            take_profit_1_price=1.1012,
+            take_profit_2_price=1.1020,
+        )
+        checked = validate_chart_analysis(result, data, "SCALP")
+        self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["setup_status"], "WAITING")
+        self.assertEqual(checked["order_type"], "WAIT")
+        self.assertEqual(checked["entry_price"], 0.0)
+        self.assertTrue(any("active pullback" in item for item in checked["warnings"]))
+
+    def test_limit_is_withheld_when_not_near_a_confirmed_swing_anchor(self):
+        data = market_context()
+        data["timeframes"]["15M"]["recent_swing_low"] = {"price": 1.0980}
+        result = buy_result(
+            setup_status="WAITING",
+            order_type="LIMIT",
+            entry_price=1.0994,
+            stop_price=1.0975,
+            take_profit_1_price=1.1030,
+            take_profit_2_price=1.1040,
+        )
+        checked = validate_chart_analysis(result, data, "SCALP")
+        self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["order_type"], "WAIT")
+        self.assertEqual(checked["entry_price"], 0.0)
+        self.assertTrue(any("swing anchor" in item for item in checked["warnings"]))
+
+    def test_nearby_unbroken_range_breakout_stop_is_allowed(self):
+        data = market_context()
+        bars = data["timeframes"]["15M"]["candles"]
+        for bar in bars[-13:]:
+            bar["open"] = 1.0999
+            bar["high"] = 1.1003
+            bar["low"] = 1.0995
+            bar["close"] = 1.1000
+        bars[-1]["high"] = 1.1001
+        bars[-1]["close"] = 1.1000
+        result = buy_result(
+            setup_status="WAITING",
+            order_type="STOP",
+            entry_price=1.1004,
+            stop_price=1.0990,
+            take_profit_1_price=1.1026,
+            take_profit_2_price=1.1035,
+        )
+        checked = validate_chart_analysis(result, data, "SCALP")
+        self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["order_type"], "STOP")
+        self.assertEqual(checked["market_validation_status"], "PASSED")
+
+    def test_stop_is_withheld_if_range_boundary_has_already_broken(self):
+        data = market_context()
+        bars = data["timeframes"]["15M"]["candles"]
+        for bar in bars[-13:]:
+            bar["open"] = 1.0999
+            bar["high"] = 1.1003
+            bar["low"] = 1.0995
+            bar["close"] = 1.1000
+        bars[-1]["high"] = 1.1005
+        bars[-1]["close"] = 1.1004
+        data["reference_price"] = 1.1004
+        result = buy_result(
+            observed_current_price=1.1004,
+            setup_status="WAITING",
+            order_type="STOP",
+            entry_price=1.1006,
+            stop_price=1.0990,
+            take_profit_1_price=1.1032,
+            take_profit_2_price=1.1040,
+        )
+        checked = validate_chart_analysis(result, data, "SCALP")
+        self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["order_type"], "WAIT")
+        self.assertTrue(any("already crossed" in item for item in checked["warnings"]))
 
     def test_xau_style_sub_atr_stop_is_rejected_even_when_rr_looks_good(self):
         data = market_context()
