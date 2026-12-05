@@ -290,14 +290,45 @@ reasonable from that pending level:
 - WAIT: the setup needs a close, structure shift, retest, or other confirmation
   and there is no defensible exact pending price yet.
 
-For WAITING, use LIMIT or STOP when the chart supports a precise pending
-order; otherwise use WAIT. For LATE ENTRY, the original entry has already
-passed. Offer a fresh second-chance LIMIT/STOP only if a distinct pullback or
-continuation trigger is supported by current visible structure. Label it as
-a NEW pending entry, clearly state that the original opportunity was missed,
-and never suggest a market entry. If no valid second-chance level exists,
-use WAIT and explicitly say no pending order is justified. Do not invent a
-new entry merely to keep the signal actionable.
+ENTRY TIMING — DO NOT ASSUME A ZONE WILL BE MITIGATED
+==================================================
+
+A technically valid demand, supply, order-block or fair-value-gap zone is
+NOT evidence that price will return to it. The entry must be realistic from
+the latest completed candles, not merely attractive on a historical chart.
+
+For a LIMIT:
+- Use it only when the entry is close to a current, confirmed structural
+  anchor on the execution timeframe AND the latest completed candles show
+  price is already retracing towards that area, or price is already very
+  close to the entry.
+- Do not choose a deep swing, old unmitigated zone or distant FVG just because
+  it offers a favourable theoretical reward-to-risk ratio.
+- If momentum is extending away from the zone and no pullback has started,
+  return WAIT. Do not leave users waiting for a retracement that the evidence
+  does not currently support.
+
+For a STOP:
+- Use it only for a clearly defined nearby breakout/continuation trigger just
+  beyond a recent completed-candle range boundary.
+- The breakout level must still be ahead of price. If price has already broken
+  through it, do not issue a stale STOP order.
+- The trigger must be close enough to current price to be a realistic next
+  decision point, while retaining the structural stop and minimum reward/risk.
+
+For either pending type, prefer WAIT over manufacturing a level. Never move a
+stop closer, widen risk, reduce the reward-to-risk floor, or chase price to
+make the signal appear actionable. Do not express an unmeasured numeric
+probability that price will revisit an entry.
+
+For WAITING, use LIMIT or STOP only when the above timing evidence exists;
+otherwise use WAIT and provide no entry/SL/TP levels. For LATE ENTRY, the
+original entry has already passed. Offer a fresh second-chance LIMIT/STOP only
+if a distinct nearby pullback or continuation trigger is supported by current
+visible structure. Label it as a NEW pending entry, state that the original
+opportunity was missed, and never suggest a market entry. If no valid
+second-chance level exists, use WAIT and explicitly say no order is justified.
+Do not invent a new entry merely to keep the signal actionable.
 
 READY is allowed only when the latest visible price is still inside the
 valid entry area and confirmation is complete. If current price or the
@@ -1245,7 +1276,7 @@ def create_background_response(
         "For DAY TRADE, combine 4H context with 15M confirmation.\n"
         "For SWING, make the 4H chart the primary structural timeframe and provide a multi-session holding horizon, not a scalp.\n"
         "Identify confirmed/developing classical chart patterns and use Candle Range Theory only when a clear higher-timeframe range sweep and close-back-inside are visible.\n"
-        "For WAITING or LATE ENTRY, provide a justified pending LIMIT/STOP when possible; never chase a missed market entry.\n\n"
+        "ENTRY TIMING OVERRIDE: do not assume any old zone will be revisited. For LIMIT, require a nearby confirmed execution-timeframe swing/structure anchor and evidence that the latest closed candles are already pulling back toward it (or that price is already very close). For STOP, require a nearby unbroken 12-candle range boundary with the trigger just beyond that boundary. If these conditions are not visible in the supplied completed candles, use WAIT and clear all entry/SL/TP levels. Never make up a probability of a return.\n"
         "Do not automatically return NO TRADE.\n"
         "Return the strongest justified decision: BUY, SELL, or NO TRADE."
     )
