@@ -162,7 +162,29 @@ def _active_subscriber_ids():
 def _assess(job):
     """Run one shared market/news assessment and persist the same setup lifecycle per subscriber."""
     raw_event = job.get("event_data") or {}
-    event = verify_event(raw_event)
+    # Rebuild the same-time macro release bundle from the already-cached calendar.
+    # One assessment per instrument now covers NFP, wages and unemployment data
+    # released together instead of queueing duplicate AI jobs for each headline.
+    target_dt = parse_event_dt(raw_event)
+    related_events = []
+    for candidate in fetch_calendar():
+        if not isinstance(candidate, dict):
+            continue
+        if str(candidate.get("currency", "")).upper() != str(raw_event.get("currency", "")).upper():
+            continue
+        if str(candidate.get("title", "")).strip().casefold() == str(raw_event.get("title", "")).strip().casefold():
+            continue
+        try:
+            candidate_dt = parse_event_dt(candidate)
+        except Exception:
+            continue
+        if candidate_dt != target_dt:
+            continue
+        related_events.append({
+            key: str(candidate.get(key, "")).strip()
+            for key in ("currency", "title", "date", "time", "actual", "forecast", "previous", "impact")
+        })
+    event = verify_event({**raw_event, "related_events": related_events[:8]})
     symbol = str(job.get("instrument", "")).upper()
     stage = str(job.get("stage", ""))
     if symbol not in _instruments(event.get("currency")):
