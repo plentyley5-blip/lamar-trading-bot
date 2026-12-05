@@ -285,7 +285,7 @@ class ChartMarketValidationTests(unittest.TestCase):
             order_type="STOP",
             entry_price=1.1004,
             stop_price=1.0990,
-            take_profit_1_price=1.1025,
+            take_profit_1_price=1.1026,
             take_profit_2_price=1.1035,
         )
         checked = validate_chart_analysis(result, data, "SCALP")
@@ -310,8 +310,8 @@ class ChartMarketValidationTests(unittest.TestCase):
             order_type="STOP",
             entry_price=1.1006,
             stop_price=1.0990,
-            take_profit_1_price=1.1028,
-            take_profit_2_price=1.1038,
+            take_profit_1_price=1.1032,
+            take_profit_2_price=1.1040,
         )
         checked = validate_chart_analysis(result, data, "SCALP")
         self.assertEqual(checked["signal"], "BUY")
