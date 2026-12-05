@@ -375,6 +375,82 @@ def _validate_screenshot_only(result, market_context):
     return result
 
 
+def _entry_timing_evidence(frame, signal, current, atr):
+    """Summarise completed-candle pullback / breakout evidence for one timeframe."""
+    raw = frame.get("candles") if isinstance(frame, dict) else None
+    if not isinstance(raw, list):
+        return {"available": False, "reason": "Completed execution-timeframe candles are unavailable."}
+
+    bars = []
+    for item in raw[-30:]:
+        if not isinstance(item, dict):
+            continue
+        opening = _price(item.get("open"))
+        high = _price(item.get("high"))
+        low = _price(item.get("low"))
+        close = _price(item.get("close"))
+        if None in (opening, high, low, close) or high < max(opening, close, low) or low > min(opening, close, high):
+            continue
+        bars.append({"open": opening, "high": high, "low": low, "close": close})
+
+    if len(bars) < 12 or atr <= 0:
+        return {"available": False, "reason": "At least 12 valid completed execution-timeframe candles are required."}
+
+    recent = bars[-5:]
+    last_three = bars[-3:]
+    prior_range = bars[-13:-1]
+    range_high = max(bar["high"] for bar in prior_range)
+    range_low = min(bar["low"] for bar in prior_range)
+    side = str(signal or "").upper()
+
+    if side == "BUY":
+        anchor = _price((frame.get("recent_swing_low") or {}).get("price"))
+        counter_count = sum(1 for bar in last_three if bar["close"] < bar["open"])
+        retracement = max(bar["high"] for bar in recent) - current
+        pullback_active = counter_count >= 2 and retracement >= 0.15 * atr
+    else:
+        anchor = _price((frame.get("recent_swing_high") or {}).get("price"))
+        counter_count = sum(1 for bar in last_three if bar["close"] > bar["open"])
+        retracement = current - min(bar["low"] for bar in recent)
+        pullback_active = counter_count >= 2 and retracement >= 0.15 * atr
+
+    return {
+        "available": True,
+        "anchor": anchor,
+        "anchor_distance_atr": abs(anchor - current) / atr if anchor is not None else None,
+        "pullback_active": bool(pullback_active),
+        "counter_direction_candles_last_3": counter_count,
+        "retracement_atr": max(0.0, retracement / atr),
+        "range_high": range_high,
+        "range_low": range_low,
+        "range_boundary_distance_atr": (
+            abs(current - (range_high if side == "BUY" else range_low)) / atr
+        ),
+    }
+
+
+def _withhold_pending_entry(result, reason, status="ENTRY_TIMING_NOT_CONFIRMED"):
+    """Keep the directional view but do not publish an unsubstantiated order."""
+    result["setup_status"] = "WAITING"
+    result["order_type"] = "WAIT"
+    _clear_levels(result)
+    warnings = result.get("warnings")
+    if not isinstance(warnings, list):
+        warnings = []
+    warning = "ENTRY TIMING — NO PENDING ORDER ISSUED: " + reason
+    if warning not in warnings:
+        warnings.append(warning)
+    result["warnings"] = warnings
+    result["market_validation_status"] = status
+    reasons = result.get("market_validation_reasons")
+    if not isinstance(reasons, list):
+        reasons = []
+    reasons.append(reason)
+    result["market_validation_reasons"] = reasons
+    result["explanation"] = (str(result.get("explanation") or "").strip() + " " + reason).strip()
+    return result
+
+
 def validate_chart_analysis(result, market_context, trade_focus):
     """Hard-check trade geometry, recency, volatility and independently observed trend."""
     if not isinstance(result, dict):
@@ -440,7 +516,7 @@ def validate_chart_analysis(result, market_context, trade_focus):
     if trade_focus in {"SCALP", "DAY TRADE"}:
         execution_atr = atr_15m
         swing = frame_15m
-        max_pending_distance = 1.5 * atr_15m
+        max_pending_distance = 0.65 * atr_15m
         max_stop_distance = 3.0 * atr_15m
         min_stop_distance = _MIN_STOP_ATR * atr_15m
         expected_trend = "BULLISH" if signal == "BUY" else "BEARISH"
@@ -452,7 +528,7 @@ def validate_chart_analysis(result, market_context, trade_focus):
     else:
         execution_atr = atr_4h
         swing = frame_4h
-        max_pending_distance = 1.5 * atr_4h
+        max_pending_distance = 0.75 * atr_4h
         max_stop_distance = 3.0 * atr_4h
         min_stop_distance = _MIN_STOP_ATR * atr_4h
         expected_trend = "BULLISH" if signal == "BUY" else "BEARISH"
@@ -534,13 +610,57 @@ def validate_chart_analysis(result, market_context, trade_focus):
         )
         if not correct_side:
             return _reject(result, "The pending-order entry is already crossed or is on the wrong side of the independent reference price.", "ENTRY_ALREADY_CROSSED")
+
+        timing = _entry_timing_evidence(swing, signal, current, execution_atr)
+        if not timing.get("available"):
+            return _withhold_pending_entry(
+                result,
+                str(timing.get("reason") or "Entry timing cannot be checked from completed candles."),
+            )
+
         if distance > max_pending_distance:
-            result["setup_status"] = "WAITING"
-            result["order_type"] = "WAIT"
-            result["market_validation_status"] = "ENTRY_TOO_FAR"
-            result["market_validation_reasons"] = ["The pending entry is too far away relative to current ATR; a return to that level is not a defensible assumption."]
-            result.setdefault("warnings", []).append("PENDING ORDER WITHHELD: entry is too far from current price relative to recent volatility. Wait for a new setup.")
-            return result
+            return _withhold_pending_entry(
+                result,
+                "The proposed pending entry is {:.2f} ATR from current price; the limit is {:.2f} ATR. A return to a distant zone is not assumed.".format(
+                    distance / execution_atr, max_pending_distance / execution_atr
+                ),
+                "ENTRY_TOO_FAR",
+            )
+
+        if order_type == "LIMIT":
+            anchor = timing.get("anchor")
+            if anchor is None:
+                return _withhold_pending_entry(
+                    result,
+                    "No confirmed execution-timeframe swing anchor supports this limit entry.",
+                )
+            anchor_distance = abs(entry - anchor) / execution_atr
+            if anchor_distance > 0.25:
+                return _withhold_pending_entry(
+                    result,
+                    "The proposed limit is {:.2f} ATR from the latest confirmed swing anchor; it must be within 0.25 ATR of that anchor.".format(anchor_distance),
+                )
+            if not timing.get("pullback_active") and distance > 0.18 * execution_atr:
+                return _withhold_pending_entry(
+                    result,
+                    "The latest completed candles do not show an active pullback toward the proposed limit zone. Do not assume price will return; wait for a fresh retest or a nearby continuation trigger.",
+                )
+
+        elif order_type == "STOP":
+            range_edge = timing["range_high"] if signal == "BUY" else timing["range_low"]
+            breakout_gap = (entry - range_edge) if signal == "BUY" else (range_edge - entry)
+            already_broken = current >= range_edge if signal == "BUY" else current <= range_edge
+            if already_broken:
+                return _withhold_pending_entry(
+                    result,
+                    "The latest completed price has already crossed the recent range boundary. The proposed STOP is stale; wait for a fresh structure.",
+                    "BREAKOUT_ALREADY_CROSSED",
+                )
+            if breakout_gap <= 0 or breakout_gap > 0.20 * execution_atr:
+                return _withhold_pending_entry(
+                    result,
+                    "The STOP trigger must sit just beyond the recent 12-candle range boundary, no more than 0.20 ATR away.",
+                )
 
     result["observed_current_price"] = current
     result["risk_reward"] = "1:{}".format(round(ratio, 2))
