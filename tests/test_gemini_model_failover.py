@@ -37,8 +37,8 @@ class GeminiModelFailoverTests(unittest.TestCase):
         return analysis_common.create_background_response(
             instrument="EURUSD",
             trade_focus="SCALP",
-            higher_image="data:image/png;base64,aGVsbG8=",
-            lower_image="data:image/png;base64,d29ybGQ=",
+            higher_image="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p7sAAAAASUVORK5CYII=",
+            lower_image="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p7sAAAAASUVORK5CYII=",
             market_context={"status": "READY"},
         )
 
