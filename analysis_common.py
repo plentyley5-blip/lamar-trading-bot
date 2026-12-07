@@ -1416,8 +1416,9 @@ def create_background_response(
         ",".join(model_chain), summary[:900]
     ))
     raise RuntimeError(
-        "AI_ANALYSIS_UNAVAILABLE: All configured Gemini models are temporarily unavailable. "
-        "No trade decision was generated. Please retry the chart analysis later. Details: " + summary[:900]
+        "AI_ANALYSIS_UNAVAILABLE: All configured Gemini models are unavailable and no independent AI provider is configured. "
+        "No trade decision was generated. Configure and enable a separately credentialed non-Gemini provider for LM Analyzer, then retry. "
+        "GEMINI_API_KEY alone cannot provide provider-wide failover. Details: " + summary[:900]
     )
 
 # ============================================================
