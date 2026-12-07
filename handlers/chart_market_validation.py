@@ -521,8 +521,25 @@ def validate_chart_analysis(result, market_context, trade_focus):
         min_stop_distance = _MIN_STOP_ATR * atr_15m
         expected_trend = "BULLISH" if signal == "BUY" else "BEARISH"
         opposite_trend = "BEARISH" if signal == "BUY" else "BULLISH"
-        if trend_15m != expected_trend:
-            return _reject(result, "Independent 15M candle structure does not confirm the proposed direction.", "TREND_CONFLICT")
+        # A neutral/ranging 15M reading is not the same as an opposing
+        # trend. The screenshot analysis may identify a valid local reversal,
+        # sweep/reclaim or pullback while the simple provider trend classifier
+        # remains RANGE. Reject only a genuinely opposite 15M trend; retain
+        # the structural stop, ATR, entry-distance and reward/risk checks below.
+        if trend_15m == opposite_trend:
+            return _reject(result, "Independent 15M candle structure is materially opposite to the proposed direction.", "TREND_CONFLICT")
+        if trend_15m == "RANGE":
+            warnings = result.get("warnings")
+            if not isinstance(warnings, list):
+                warnings = []
+            neutral_note = (
+                "15M provider trend is neutral/ranging. The chart-based setup is retained for full "
+                "independent price, structure, stop-distance and reward-to-risk validation; this is "
+                "not treated as directional confirmation by itself."
+            )
+            if neutral_note not in warnings:
+                warnings.append(neutral_note)
+            result["warnings"] = warnings
         if trend_4h == opposite_trend:
             return _reject(result, "The 4H structure materially opposes the proposed direction.", "HIGHER_TIMEFRAME_CONFLICT")
     else:
@@ -667,7 +684,7 @@ def validate_chart_analysis(result, market_context, trade_focus):
     result["market_validation_status"] = "PASSED"
     result["market_validation_reasons"] = [
         "Reference price and timestamps verified against completed Twelve Data candles.",
-        "4H/15M directional structure checked independently.",
+        "Independent 4H/15M structure checked; neutral 15M readings are not treated as opposing trends.",
         "Stop clears the confirmed execution-timeframe swing by at least 0.15 ATR14.",
         "Stop distance is at least 0.80 ATR14 and TP1 reward-to-risk is at least 1.50R.",
     ]
