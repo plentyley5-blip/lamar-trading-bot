@@ -75,8 +75,12 @@ class GeminiModelFailoverTests(unittest.TestCase):
                     _http_error(503, "overloaded"),
                 ],
             ):
-                with self.assertRaisesRegex(RuntimeError, "AI_ANALYSIS_UNAVAILABLE"):
+                with self.assertRaisesRegex(RuntimeError, "AI_ANALYSIS_UNAVAILABLE") as raised:
                     self._call()
+
+        self.assertIn("no independent AI provider is configured", str(raised.exception))
+        self.assertIn("Configure and enable a separately credentialed non-Gemini provider", str(raised.exception))
+        self.assertIn("No trade decision was generated", str(raised.exception))
 
 
 if __name__ == "__main__":
