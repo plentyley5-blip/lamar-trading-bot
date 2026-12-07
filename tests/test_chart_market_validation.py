@@ -165,6 +165,15 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(result["signal"], "NO TRADE")
         self.assertEqual(result["market_validation_status"], "PRICE_MISMATCH")
 
+    def test_neutral_15m_and_4h_trends_do_not_auto_reject_a_chart_setup(self):
+        data = market_context()
+        data["timeframes"]["15M"]["trend"] = "RANGE"
+        data["timeframes"]["4H"]["trend"] = "RANGE"
+        result = validate_chart_analysis(buy_result(), data, "SCALP")
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["market_validation_status"], "PASSED")
+        self.assertTrue(any("neutral/ranging" in item for item in result["warnings"]))
+
     def test_opposing_15m_structure_rejects_buy(self):
         data = market_context()
         data["timeframes"]["15M"]["trend"] = "BEARISH"
