@@ -43,7 +43,7 @@ class GeminiModelFailoverTests(unittest.TestCase):
         )
 
     def test_primary_503_switches_to_secondary_gemini_model(self):
-        payload = {"candidates": [{"content": {"parts": [{"text": "{\\"signal\\":\\"NO TRADE\\"}"}]}}]}
+        payload = {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}
         with patch.object(analysis_common, "api_key", return_value="test-gemini-key"):
             with patch.object(
                 analysis_common.urllib.request,
@@ -57,9 +57,9 @@ class GeminiModelFailoverTests(unittest.TestCase):
                 result = self._call()
 
         self.assertEqual(result, payload)
-        self.assertEqual(mocked.call_count, 2)
+        self.assertEqual(mocked.call_count, 3)
         first_url = mocked.call_args_list[0].args[0].full_url
-        second_url = mocked.call_args_list[1].args[0].full_url
+        second_url = mocked.call_args_list[2].args[0].full_url
         self.assertIn("gemini-3.5-flash-lite:generateContent", first_url)
         self.assertIn("gemini-3.1-flash-lite:generateContent", second_url)
 
