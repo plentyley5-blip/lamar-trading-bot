@@ -10,6 +10,7 @@ on:
       - analysis_common.py
       - handlers/chart_market_validation.py
       - tests/test_chart_market_validation.py
+      - tests/test_gemini_model_failover.py
       - .github/workflows/test-chart-market-validation.yml
   pull_request:
     paths:
@@ -40,5 +41,7 @@ jobs:
         run: python -m unittest discover -s tests -p "test_chart_trade_plan.py" -v
       - name: Run independent market validation tests
         run: python -m unittest discover -s tests -p "test_chart_market_validation.py" -v
+      - name: Run Gemini model failover tests
+        run: python -m unittest discover -s tests -p "test_gemini_model_failover.py" -v
       - name: Parse lifecycle SQL
         run: python -c "from pglast import parse_sql; parse_sql(open('sql/lm_chart_trade_setups.sql', encoding='utf-8').read()); print('SQL syntax OK')"
