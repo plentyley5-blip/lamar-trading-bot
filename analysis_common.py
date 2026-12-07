@@ -12,12 +12,19 @@ import time
 # GEMINI CONFIGURATION
 # ============================================================
 
-GEMINI_MODEL = "gemini-3.5-flash-lite"
-
-GEMINI_GENERATE_URL = (
-    "https://generativelanguage.googleapis.com/v1beta/"
-    "models/gemini-3.5-flash-lite:generateContent"
+# Primary and failover models use the SAME configured Gemini API key.
+# Keep the lighter models first; the full Flash model is the final capacity
+# fallback. Override the failover order through GEMINI_FALLBACK_MODELS if needed.
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+GEMINI_FALLBACK_MODELS = tuple(
+    model.strip()
+    for model in os.environ.get(
+        "GEMINI_FALLBACK_MODELS",
+        "gemini-3.1-flash-lite,gemini-3.8-flash",
+    ).split(",")
+    if model.strip()
 )
+GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models/"
 
 MAX_IMAGE_DATA_URL_CHARS = 8 * 1024 * 1024
 
@@ -1328,132 +1335,90 @@ def create_background_response(
         default=json_default,
     ).encode("utf-8")
 
-    request = urllib.request.Request(
+    # Try separate Gemini model capacity pools in sequence. A 503 on one
+    # model does not automatically mean every Gemini model is unavailable.
+    # Never call an unconfigured/exhausted third-party provider as a fallback.
+    model_chain = []
+    for model in (GEMINI_MODEL,) + GEMINI_FALLBACK_MODELS:
+        if model and model not in model_chain:
+            model_chain.append(model)
 
-        GEMINI_GENERATE_URL,
+    failures = []
+    total_deadline = time.monotonic() + 48.0
+    for model_index, model in enumerate(model_chain):
+        model_url = GEMINI_API_BASE + model + ":generateContent"
+        request = urllib.request.Request(
+            model_url,
+            data=body,
+            headers={
+                "x-goog-api-key": key,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            method="POST",
+        )
 
-        data=body,
-
-        headers={
-            "x-goog-api-key":
-                key,
-
-            "Content-Type":
-                "application/json",
-
-            "Accept":
-                "application/json",
-        },
-
-        method="POST",
-    )
-
-    # Gemini gets a short, bounded first attempt and one retry. The configured
-    # OpenAI vision provider is the failover path, so a Gemini capacity incident
-    # does not consume the whole Vercel function window or fail the chart job.
-    max_attempts = 2
-    request_budget_seconds = 22.0
-    deadline = time.monotonic() + request_budget_seconds
-    last_error = None
-    last_error_summary = "Gemini request budget was exhausted."
-
-    for attempt in range(max_attempts):
-        remaining = deadline - time.monotonic()
-        if remaining <= 1.0:
-            break
-
-        request_timeout = min(10.0, remaining)
-        try:
-            with urllib.request.urlopen(request, timeout=request_timeout) as response:
-                raw = response.read().decode("utf-8")
-                data = json.loads(raw)
+        # Two short attempts for the primary model; one attempt per alternate
+        # model. Keep the total request bounded for the background worker.
+        attempts = 2 if model_index == 0 else 1
+        for attempt in range(attempts):
+            remaining = total_deadline - time.monotonic()
+            if remaining <= 1.0:
+                break
+            timeout = min(12.0, remaining)
+            try:
+                with urllib.request.urlopen(request, timeout=timeout) as response:
+                    data = json.loads(response.read().decode("utf-8"))
                 if not isinstance(data, dict):
                     raise RuntimeError("Gemini returned an invalid response.")
+                print("LM Analyzer chart analysis provider=gemini model={} status=success".format(model))
                 return data
 
-        except urllib.error.HTTPError as exc:
-            raw_error = b""
-            try:
-                raw_error = exc.read()
-            except Exception:
-                pass
-            message = _gemini_error_message(raw_error)
-            last_error = exc
-            last_error_summary = "Gemini HTTP {}: {}".format(
-                exc.code, message or "upstream request failed"
-            )
-            transient = exc.code in {408, 425, 429} or 500 <= exc.code <= 599
-            if transient and attempt < max_attempts - 1:
-                retry_after = None
+            except urllib.error.HTTPError as exc:
+                raw_error = b""
                 try:
-                    retry_after = float(exc.headers.get("Retry-After", ""))
-                except (TypeError, ValueError, AttributeError):
+                    raw_error = exc.read()
+                except Exception:
                     pass
-                delay = (
-                    min(2.5, max(0.0, retry_after))
-                    if retry_after is not None
-                    else min(2.5, 1.0 * (2 ** attempt) + random.uniform(0.0, 0.35))
-                )
-                if time.monotonic() + delay + 1.0 < deadline:
-                    time.sleep(delay)
-                    continue
+                message = _gemini_error_message(raw_error) or "upstream request failed"
+                failures.append("Gemini {} HTTP {}: {}".format(model, exc.code, message[:240]))
+                transient = exc.code in {408, 425, 429} or 500 <= exc.code <= 599
+                if transient and attempt < attempts - 1:
+                    retry_after = None
+                    try:
+                        retry_after = float(exc.headers.get("Retry-After", ""))
+                    except (TypeError, ValueError, AttributeError):
+                        pass
+                    delay = min(2.0, max(0.0, retry_after)) if retry_after is not None else random.uniform(0.7, 1.3)
+                    if time.monotonic() + delay + 1.0 < total_deadline:
+                        time.sleep(delay)
+                        continue
+                break
+
+            except (urllib.error.URLError, TimeoutError) as exc:
+                failures.append("Gemini {} network/timeout: {}".format(model, str(getattr(exc, "reason", exc))[:240]))
+                if attempt < attempts - 1:
+                    delay = random.uniform(0.7, 1.3)
+                    if time.monotonic() + delay + 1.0 < total_deadline:
+                        time.sleep(delay)
+                        continue
+                break
+
+            except (json.JSONDecodeError, RuntimeError) as exc:
+                failures.append("Gemini {} invalid response: {}".format(model, str(exc)[:240]))
+                break
+
+        if time.monotonic() >= total_deadline:
             break
 
-        except (urllib.error.URLError, TimeoutError) as exc:
-            last_error = exc
-            last_error_summary = "Gemini network/timeout failure: {}".format(
-                str(getattr(exc, "reason", exc))[:240]
-            )
-            if attempt < max_attempts - 1:
-                delay = min(2.0, 0.8 + random.uniform(0.0, 0.35))
-                if time.monotonic() + delay + 1.0 < deadline:
-                    time.sleep(delay)
-                    continue
-            break
-
-        except (json.JSONDecodeError, RuntimeError) as exc:
-            last_error = exc
-            last_error_summary = str(exc)[:400] or "Gemini returned an invalid response."
-            break
-
-    # Provider failover: OPENAI_API_KEY is already configured in the production
-    # Vercel project. Use the same instructions and the exact same uploaded
-    # screenshots; the shared parser and independent market validator still run.
-    try:
-        from ai_provider_fallback import create_openai_fallback_response
-
-        fallback_images = [
-            ("IMAGE 1 = required 4H chart.", higher_image),
-            ("IMAGE 2 = required 15M chart.", lower_image),
-        ]
-        for timeframe in ("1D", "1H", "5M", "1M"):
-            if timeframe in validated_additional_images:
-                fallback_images.append((
-                    "ADDITIONAL CHART = {} timeframe.".format(timeframe),
-                    validated_additional_images[timeframe],
-                ))
-
-        fallback_response = create_openai_fallback_response(
-            system_prompt=SYSTEM_PROMPT,
-            user_prompt=user_prompt,
-            images=fallback_images,
-            timeout_seconds=18.0,
-        )
-        print(
-            "LM Analyzer chart provider fallback used: provider={} model={} gemini_error={}".format(
-                fallback_response.get("_lm_analysis_provider", "openai-fallback"),
-                fallback_response.get("_lm_analysis_model", "configured"),
-                last_error_summary[:180],
-            )
-        )
-        return fallback_response
-
-    except Exception as fallback_error:
-        raise RuntimeError(
-            "Gemini analysis failed ({}). OpenAI fallback also failed: {}".format(
-                last_error_summary, str(fallback_error)[:500]
-            )
-        ) from fallback_error
+    summary = " | ".join(failures[-3:]) or "Gemini request time budget was exhausted."
+    print("LM Analyzer chart analysis unavailable; provider=gemini models_tried={} errors={}".format(
+        ",".join(model_chain), summary[:900]
+    ))
+    raise RuntimeError(
+        "AI_ANALYSIS_UNAVAILABLE: All configured Gemini models are temporarily unavailable. "
+        "No trade decision was generated. Please retry the chart analysis later. Details: " + summary[:900]
+    )
 
 # ============================================================
 # RESPONSE PARSING
