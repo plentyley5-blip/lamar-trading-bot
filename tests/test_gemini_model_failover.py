@@ -48,7 +48,11 @@ class GeminiModelFailoverTests(unittest.TestCase):
             with patch.object(
                 analysis_common.urllib.request,
                 "urlopen",
-                side_effect=[_http_error(503, "overloaded"), _Response(payload)],
+                side_effect=[
+                    _http_error(503, "overloaded"),
+                    _http_error(503, "overloaded"),
+                    _Response(payload),
+                ],
             ) as mocked:
                 result = self._call()
 
@@ -65,6 +69,7 @@ class GeminiModelFailoverTests(unittest.TestCase):
                 analysis_common.urllib.request,
                 "urlopen",
                 side_effect=[
+                    _http_error(503, "overloaded"),
                     _http_error(503, "overloaded"),
                     _http_error(503, "overloaded"),
                     _http_error(503, "overloaded"),
