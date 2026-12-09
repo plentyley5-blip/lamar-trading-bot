@@ -189,6 +189,23 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(result["signal"], "NO TRADE")
         self.assertEqual(result["market_validation_status"], "HIGHER_TIMEFRAME_CONFLICT")
 
+    def test_opposing_4h_does_not_veto_confirmed_15m_range_regime(self):
+        data = market_context()
+        data["timeframes"]["4H"]["trend"] = "BEARISH"
+        data["timeframes"]["15M"]["trend"] = "RANGE"
+        result = validate_chart_analysis(buy_result(), data, "DAY TRADE")
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["market_validation_status"], "PASSED")
+        self.assertTrue(any("HIGHER-TIMEFRAME COUNTERTREND RISK" in item for item in result["warnings"]))
+
+    def test_opposing_4h_does_not_veto_scalp_at_15m_range_edge(self):
+        data = market_context()
+        data["timeframes"]["4H"]["trend"] = "BEARISH"
+        data["timeframes"]["15M"]["trend"] = "RANGE"
+        result = validate_chart_analysis(buy_result(), data, "SCALP")
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["market_validation_status"], "PASSED")
+
     def test_low_reward_to_risk_is_rejected(self):
         result = validate_chart_analysis(
             buy_result(take_profit_1_price=1.1005, take_profit_1="1.1005"),
