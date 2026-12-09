@@ -109,15 +109,20 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(context["age_seconds"], 80 * 60)
         self.assertEqual(context["candles"][-1]["time"], "2026-12-03T08:00:00Z")
 
-    def test_missing_market_data_blocks_executable_trade(self):
-        result = validate_chart_analysis(buy_result(), {
+    def test_missing_market_data_preserves_direction_but_withholds_order(self):
+        result = validate_chart_analysis(buy_result(confidence=78), {
             "status": "UNAVAILABLE",
-            "message": "Provider did not return a fresh candle.",
+            "message": "Provider did not return a fresh quote.",
         }, "SCALP")
-        self.assertEqual(result["signal"], "NO TRADE")
-        self.assertEqual(result["order_type"], "NONE")
-        self.assertEqual(result["market_validation_status"], "UNAVAILABLE")
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["confidence"], 78)
+        self.assertEqual(result["setup_status"], "WAITING")
+        self.assertEqual(result["order_type"], "WAIT")
+        self.assertEqual(result["market_validation_status"], "DIRECTIONAL_ONLY_UNAVAILABLE")
         self.assertEqual(result["entry"], "")
+        self.assertEqual(result["stop_loss"], "")
+        self.assertEqual(result["take_profit_1"], "")
+        self.assertTrue(any("DIRECTIONAL READ ONLY" in item for item in result["warnings"]))
 
     def test_unsupported_market_is_not_misrepresented_as_validated(self):
         result = validate_chart_analysis(
@@ -557,6 +562,25 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(quote["price"], 4210.50)
         self.assertEqual(quote["bid"], 4210.40)
         self.assertEqual(quote["ask"], 4210.60)
+        self.assertEqual(quote["age_seconds"], 30)
+
+    def test_live_quote_waits_for_another_invocation_to_publish_first_quote(self):
+        now = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
+        quote_payload = {
+            "symbol": "XAU/USD",
+            "price": "4210.50",
+            "bid": "4210.40",
+            "ask": "4210.60",
+            "quote_at": "2026-12-09T11:59:30Z",
+        }
+        empty_row = {"payload": {}, "updated_at": "2026-12-09T12:00:00Z"}
+        ready_row = {"payload": quote_payload, "updated_at": "2026-12-09T12:00:00Z"}
+        with patch.dict("os.environ", {"TWELVE_DATA_API_KEY": "test-key"}):
+            with patch("handlers.chart_market_validation.read_shared_cache", side_effect=[empty_row, ready_row]):
+                with patch("handlers.chart_market_validation.claim_shared_cache_refresh", return_value=False):
+                    with patch("handlers.chart_market_validation.time.sleep"):
+                        quote = _load_live_quote("XAUUSD", now)
+        self.assertEqual(quote["price"], 4210.50)
         self.assertEqual(quote["age_seconds"], 30)
 
     def test_stale_live_quote_is_rejected_instead_of_using_old_candle_close(self):

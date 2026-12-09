@@ -10,6 +10,7 @@ import os
 import urllib.error
 import urllib.parse
 import urllib.request
+import time
 from datetime import datetime, timedelta, timezone
 
 from handlers.market_candles import SYMBOLS, _candles
@@ -125,7 +126,7 @@ def _load_live_quote(symbol, now):
     cached_payload = cached.get("payload") if isinstance(cached, dict) else None
     cache_stamp = _parse_time(cached.get("updated_at")) if isinstance(cached, dict) else None
     cache_age = (now - cache_stamp).total_seconds() if cache_stamp else float("inf")
-    if isinstance(cached_payload, dict) and cache_age <= 10:
+    if isinstance(cached_payload, dict) and cached_payload.get("price") and cache_age <= 10:
         quote = cached_payload
     else:
         owns_refresh = False
@@ -160,10 +161,25 @@ def _load_live_quote(symbol, now):
                 raise RuntimeError("The quote provider returned invalid data.") from exc
             finally:
                 release_shared_cache_refresh(cache_key)
-        elif isinstance(cached_payload, dict):
+        elif isinstance(cached_payload, dict) and cached_payload.get("price"):
             quote = cached_payload
         else:
-            raise RuntimeError("No timestamped live quote is available.")
+            # Another invocation may be fetching the first quote for this
+            # symbol. Wait briefly for its shared-cache write instead of
+            # immediately converting normal lock contention into NO TRADE.
+            quote = None
+            for _ in range(8):
+                time.sleep(0.5)
+                try:
+                    latest = read_shared_cache(cache_key)
+                except SharedCacheError:
+                    latest = None
+                latest_payload = latest.get("payload") if isinstance(latest, dict) else None
+                if isinstance(latest_payload, dict) and latest_payload.get("price"):
+                    quote = latest_payload
+                    break
+            if quote is None:
+                raise RuntimeError("The live quote refresh is still in progress or unavailable; retry shortly.")
 
     price = _number(quote.get("price"))
     quote_at = _quote_timestamp(quote.get("quote_at"))
@@ -690,7 +706,31 @@ def validate_chart_analysis(result, market_context, trade_focus):
         return _validate_screenshot_only(result, market_context)
     if data_status != "READY":
         message = str(market_context.get("message") or "No fresh independent market reference is available.")
-        return _reject(result, message + " Refresh the market feed and analyse again; no actionable trade is issued.", "UNAVAILABLE")
+        signal = str(result.get("signal") or "").upper()
+        setup = str(result.get("setup_status") or "").upper()
+        if signal in {"BUY", "SELL"} and setup in {"READY", "WAITING", "LATE ENTRY"}:
+            # A provider outage must not erase a valid screenshot-based
+            # directional read or turn its confidence into zero. It only
+            # prevents price verification and executable order construction.
+            result["setup_status"] = "WAITING"
+            result["order_type"] = "WAIT"
+            _clear_levels(result)
+            warnings = result.get("warnings")
+            if not isinstance(warnings, list):
+                warnings = []
+            warning = (
+                "DIRECTIONAL READ ONLY — independent market data is unavailable. "
+                "The chart-based direction is retained, but exact levels and any "
+                "executable order are withheld until a fresh quote and candle feed return."
+            )
+            if warning not in warnings:
+                warnings.append(warning)
+            result["warnings"] = warnings
+            result["market_validation_status"] = "DIRECTIONAL_ONLY_UNAVAILABLE"
+            result["market_validation_reasons"] = [message]
+            result["explanation"] = (str(result.get("explanation") or "").strip() + " " + warning + " " + message).strip()
+            return result
+        return _reject(result, message + " No directional setup was confirmed from the screenshots; no actionable trade is issued.", "UNAVAILABLE")
 
     frames = market_context.get("timeframes") or {}
     frame_4h = frames.get("4H") or {}
