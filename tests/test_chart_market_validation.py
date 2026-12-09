@@ -575,11 +575,11 @@ class ChartMarketValidationTests(unittest.TestCase):
         }
         empty_row = {"payload": {}, "updated_at": "2026-12-09T12:00:00Z"}
         ready_row = {"payload": quote_payload, "updated_at": "2026-12-09T12:00:00Z"}
-        with patch.dict("os.environ", {"TWELVE_DATA_API_KEY": "test-key"}), \\
-             patch("handlers.chart_market_validation.read_shared_cache", side_effect=[empty_row, ready_row]), \\
-             patch("handlers.chart_market_validation.claim_shared_cache_refresh", return_value=False), \\
-             patch("handlers.chart_market_validation.time.sleep"):
-            quote = _load_live_quote("XAUUSD", now)
+        with patch.dict("os.environ", {"TWELVE_DATA_API_KEY": "test-key"}):
+            with patch("handlers.chart_market_validation.read_shared_cache", side_effect=[empty_row, ready_row]):
+                with patch("handlers.chart_market_validation.claim_shared_cache_refresh", return_value=False):
+                    with patch("handlers.chart_market_validation.time.sleep"):
+                        quote = _load_live_quote("XAUUSD", now)
         self.assertEqual(quote["price"], 4210.50)
         self.assertEqual(quote["age_seconds"], 30)
 
