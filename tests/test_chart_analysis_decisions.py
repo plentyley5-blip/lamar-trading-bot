@@ -64,6 +64,25 @@ class ChartAnalysisDecisionTests(unittest.TestCase):
             trade_focus=focus,
         )
 
+    def test_system_prompt_contains_broad_strategy_playbook_and_evidence_rules(self):
+        from analysis_common import SYSTEM_PROMPT
+
+        required_concepts = (
+            "MARKET REGIME AND CONTEXT",
+            "CANDLESTICK LANGUAGE",
+            "CLASSICAL CHART FORMATIONS",
+            "LIQUIDITY, AUCTION AND INSTITUTIONAL-STYLE FRAMEWORKS",
+            "INDICATORS AND QUANTITATIVE TOOLS",
+            "FUNDAMENTAL AND INTERMARKET CONTEXT",
+            "TRADE CONSTRUCTION AND RISK",
+            "STRATEGY SELECTION AND EVIDENCE DISCIPLINE",
+            "WHEN NOT TO TRADE",
+            "Never claim any strategy is perfect or guarantees a win",
+        )
+        for concept in required_concepts:
+            with self.subTest(concept=concept):
+                self.assertIn(concept, SYSTEM_PROMPT)
+
     def test_schema_requires_quality_patterns_crt_horizon_and_market_prices(self):
         required = set(OUTPUT_SCHEMA["required"])
         self.assertTrue({
