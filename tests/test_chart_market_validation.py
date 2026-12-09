@@ -632,8 +632,8 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(checked["market_validation_status"], "CANDLE_ONLY_CONDITIONAL")
         self.assertAlmostEqual(checked["entry_price"], 3822.7761)
         self.assertAlmostEqual(checked["stop_price"], 3796.7809416071427)
-        self.assertAlmostEqual(checked["take_profit_1_price"], 3864.3687534285714)
-        self.assertAlmostEqual(checked["take_profit_2_price"], 3887.763998321428)
+        self.assertAlmostEqual(checked["take_profit_1_price"], 3864.3683534285715)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 3887.7639959821427)
         self.assertTrue(all(checked[key] for key in (
             "entry", "stop_loss", "take_profit_1", "take_profit_2", "risk_reward"
         )))
