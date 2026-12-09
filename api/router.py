@@ -13,7 +13,7 @@ from handlers import (
     analyze, auth, community, delete_account, health, market_quotes,
     news, news_signal, news_worker, live_market, live_market_worker, payment, relworx, register_device, send_notification,
     subscription_access, subscription_status, support_chat, mt5_trader,
-    trader_stats, trader_tools, app_release_announcement,
+    trader_stats, trader_tools, app_release_announcement, app_update,
 )
 
 HANDLERS = {
@@ -46,6 +46,7 @@ HANDLERS = {
         "trader_stats": trader_stats,
         "trader_tools": trader_tools,
         "app_release_announcement": app_release_announcement,
+        "app_update": app_update,
     }.items()
 }
 
