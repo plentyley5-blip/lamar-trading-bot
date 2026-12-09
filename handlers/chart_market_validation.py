@@ -224,20 +224,42 @@ def _pivots(candles, lookback=24):
 
 
 def _trend(candles):
+    """Classify directional structure only when movement is material vs ATR.
+
+    A close barely above EMA20 with a tiny positive EMA slope is common in
+    sideways markets. Treating that as BULLISH/BEARISH caused false higher-
+    timeframe vetoes on otherwise valid intraday range reactions.
+    """
     closes = [bar["close"] for bar in candles]
-    if len(closes) < 24:
+    if len(closes) < 30:
         return "RANGE"
     averages = _ema(closes, 20)
+    ranges = _true_ranges(candles)
+    atr = sum(ranges[-14:]) / min(14, len(ranges))
+    if atr <= 0:
+        return "RANGE"
+
     highs, lows = _pivots(candles)
     higher_highs = len(highs) >= 2 and highs[-1]["price"] > highs[-2]["price"]
     higher_lows = len(lows) >= 2 and lows[-1]["price"] > lows[-2]["price"]
     lower_highs = len(highs) >= 2 and highs[-1]["price"] < highs[-2]["price"]
     lower_lows = len(lows) >= 2 and lows[-1]["price"] < lows[-2]["price"]
-    ema_rising = averages[-1] > averages[-5]
-    ema_falling = averages[-1] < averages[-5]
-    if (higher_highs and higher_lows) or (closes[-1] > averages[-1] and ema_rising):
+
+    ema_slope = averages[-1] - averages[-5]
+    price_gap = closes[-1] - averages[-1]
+    meaningful_rise = ema_slope >= 0.08 * atr
+    meaningful_fall = ema_slope <= -0.08 * atr
+    above_ema = price_gap >= 0.10 * atr
+    below_ema = price_gap <= -0.10 * atr
+
+    bullish_structure = higher_highs and higher_lows and meaningful_rise
+    bearish_structure = lower_highs and lower_lows and meaningful_fall
+    bullish_momentum = above_ema and meaningful_rise
+    bearish_momentum = below_ema and meaningful_fall
+
+    if bullish_structure or bullish_momentum:
         return "BULLISH"
-    if (lower_highs and lower_lows) or (closes[-1] < averages[-1] and ema_falling):
+    if bearish_structure or bearish_momentum:
         return "BEARISH"
     return "RANGE"
 
@@ -742,7 +764,21 @@ def validate_chart_analysis(result, market_context, trade_focus):
                 warnings.append(neutral_note)
             result["warnings"] = warnings
         if trend_4h == opposite_trend:
-            return _reject(result, "The 4H structure materially opposes the proposed direction.", "HIGHER_TIMEFRAME_CONFLICT")
+            if trend_15m == "RANGE":
+                warnings = result.get("warnings")
+                if not isinstance(warnings, list):
+                    warnings = []
+                range_countertrend_note = (
+                    "HIGHER-TIMEFRAME COUNTERTREND RISK: 4H points the other way, "
+                    "but 15M is classified as ranging. This intraday setup is "
+                    "retained only for a confirmed range-edge reaction; avoid "
+                    "mid-range entries and require the stated 15M trigger."
+                )
+                if range_countertrend_note not in warnings:
+                    warnings.append(range_countertrend_note)
+                result["warnings"] = warnings
+            else:
+                return _reject(result, "The 4H structure materially opposes the proposed direction and the 15M chart is not classified as ranging.", "HIGHER_TIMEFRAME_CONFLICT")
     else:
         execution_atr = atr_4h
         swing = frame_4h
