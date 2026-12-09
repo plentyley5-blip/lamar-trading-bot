@@ -155,6 +155,18 @@ def _check_optional_session(handler, token_user_id):
             raise PermissionError("This analysis job does not belong to this user.")
 
 
+def _public_failure_message(error):
+    """Keep provider diagnostics in server logs/DB, not in customer-facing UI."""
+    message = str(error or "").strip()
+    if message.startswith("AI_ANALYSIS_UNAVAILABLE:"):
+        return (
+            "LM Analyzer couldn't complete this analysis right now. "
+            "No trade signal was generated, and this failed attempt was not counted. "
+            "Please try again shortly."
+        )
+    return message or "The analysis did not complete."
+
+
 def _get_job_id(handler):
     parsed = urllib.parse.urlparse(handler.path)
     values = urllib.parse.parse_qs(parsed.query).get("job_id", [])
@@ -197,7 +209,7 @@ class handler(BaseHTTPRequestHandler):
                 json_response(self, 200, {"status": "completed", "job_id": job_token, "result": result})
                 return
             if status in {"failed", "cancelled", "expired", "incomplete"}:
-                error = str(job.get("error_message", "")).strip() or "The analysis did not complete."
+                error = _public_failure_message(job.get("error_message", ""))
                 json_response(self, 200, {"status": "failed", "job_id": job_token, "error": error})
                 return
 
