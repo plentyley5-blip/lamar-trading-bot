@@ -6,6 +6,7 @@ on:
       - main
       - fix/chart-analysis-ai-market-validation
       - fix/market-candle-close-time-age
+      - fix/chart-live-quote-entry-validation
     paths:
       - analysis_common.py
       - handlers/chart_market_validation.py
