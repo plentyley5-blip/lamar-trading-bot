@@ -442,6 +442,18 @@ def _withhold_pending_entry(
     if not isinstance(warnings, list):
         warnings = []
     if retain_reference_levels:
+        # Keep the human-readable prices aligned with the numeric values used by
+        # validation. The model may provide correct numeric fields while its
+        # display text is stale or says N/A.
+        for display_key, price_key in (
+            ("entry", "entry_price"),
+            ("stop_loss", "stop_price"),
+            ("take_profit_1", "take_profit_1_price"),
+            ("take_profit_2", "take_profit_2_price"),
+        ):
+            price = _price(result.get(price_key))
+            result[display_key] = format(price, ".10g") if price is not None else ""
+
         conditional_note = (
             "CONDITIONAL LEVELS ONLY — NOT AN ORDER: these validated prices are "
             "planning references. Do not place or stage an order until the stated "
