@@ -1,6 +1,7 @@
 """Scheduled high-impact news assessment worker."""
 import hashlib
 import hmac
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import time
@@ -16,15 +17,15 @@ from api.user_security import get_supabase_service_key, get_supabase_url, get_ow
 from handlers.news import fetch as fetch_calendar
 from handlers.news_signal import (
     RELATED, TZ, parse_event_dt, verify_event, validate_candles,
-    ai_assess, assess_news_lifecycle
+    ai_assess, assess_news_lifecycle, _event_key as setup_event_key
 )
 from handlers.geopolitical_context import get_geopolitical_context
 from handlers.market_candles import _candles
 from service_cache import claim_provider_credits
 
 LOCAL = ZoneInfo("Africa/Kampala")
-PRE_MINUTES = 5
-POST_MINUTES = 5
+PRE_MINUTES = 60
+POST_MINUTES = 15
 POST_WINDOW_HOURS = 1
 # Supabase Cron invokes this worker every 10 seconds. Keep one instrument per
 # invocation to protect the Vercel execution window and provider-credit budget.
@@ -78,12 +79,9 @@ def _enqueue_upcoming_events():
         for symbol in _instruments(currency):
             pre_due = event_dt - timedelta(minutes=PRE_MINUTES)
             post_due = event_dt + timedelta(minutes=POST_MINUTES)
-            if now <= event_dt:
-                jobs.append({
-                    "event_key": key, "event_data": event, "instrument": symbol,
-                    "stage": "PRE_NEWS", "due_at": pre_due.isoformat(),
-                    "expires_at": event_dt.isoformat(),
-                })
+            # PRE_NEWS setups are created only after an authenticated user
+            # selects this exact event/instrument inside the final 60-minute window.
+            # Do not pre-generate or push plans for every related instrument.
             if now <= event_dt + timedelta(minutes=20):
                 jobs.append({
                     "event_key": key, "event_data": event, "instrument": symbol,
@@ -192,22 +190,38 @@ def _assess(job):
     if stage not in ("PRE_NEWS", "POST_NEWS"):
         raise ValueError("Invalid scheduled news stage.")
 
-    user_ids = _active_subscriber_ids()
+    selected_event_key = setup_event_key(event, parse_event_dt(event))
+    setup_query = urllib.parse.urlencode({
+        "select": "user_id", "event_key": "eq." + selected_event_key,
+        "instrument": "eq." + symbol, "setup_status": "eq.STAGED", "limit": "1000",
+    })
+    saved_setups = _request("GET", "/rest/v1/lm_news_trade_setups?" + setup_query)
+    selected_user_ids = {str(x.get("user_id", "")).strip() for x in (saved_setups or []) if x.get("user_id")}
+    user_ids = [uid for uid in _active_subscriber_ids() if uid in selected_user_ids]
     if not user_ids:
-        return {"results": [], "market_data_age_seconds": None, "reason": "no_active_subscribers"}
+        return {"results": [], "market_data_age_seconds": None, "reason": "no_user_selected_setup"}
 
     api_key = os.environ.get("TWELVE_DATA_API_KEY", "").strip()
-    if claim_provider_credits(1, credit_limit=8, window_seconds=60) < 1:
-        raise RuntimeError("The shared market-data credit allowance is temporarily used. Retry next cycle.")
-    candle_data = _candles(symbol, "1min", api_key)
-    rows, age = validate_candles(
-        candle_data.get("candles"), candle_data.get("updated_at"), False
-    )
+    intervals = ("15min", "1h", "4h")
+    for _ in intervals:
+        if claim_provider_credits(1, credit_limit=8, window_seconds=60) < 1:
+            raise RuntimeError("The shared market-data credit allowance is temporarily used. Retry next cycle.")
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = {interval: pool.submit(_candles, symbol, interval, api_key) for interval in intervals}
+        raw_bundle = {interval: futures[interval].result() for interval in intervals}
+    bundle = {}
+    for interval in intervals:
+        bundle[interval], interval_age = validate_candles(
+            raw_bundle[interval].get("candles"), raw_bundle[interval].get("updated_at"), False, interval
+        )
+        if interval == "15min":
+            age = interval_age
+    rows = bundle["15min"]
 
     # One identical evidence review is shared across users for this exact
     # event/instrument/stage; each user still receives a separate immutable DB setup.
     geo = get_geopolitical_context(event.get("currency"))
-    assessment = ai_assess(event, symbol, stage, rows, geo)
+    assessment = ai_assess(event, symbol, stage, rows, geo, {"1h": bundle["1h"], "4h": bundle["4h"]})
     results = []
     for user_id in user_ids:
         try:
@@ -267,7 +281,7 @@ def _notify_lifecycle(job, assessed):
         if kind == "PRE_NEWS_STAGED":
             title = "{} PRE-NEWS {} · {}".format(instrument, signal, order_type.replace("_", " "))
             body = (
-                "PRE-NEWS CONDITIONAL PLAN ONLY — DO NOT PLACE THIS ORDER YET. Wait for POST-NEWS CONFIRMED after the actual result and completed 1-minute reaction. "
+                "PRE-NEWS CONDITIONAL LIMIT PLAN — not a guaranteed fill or outcome. Recheck live quote, spread and risk before placement. "
                 "Then recheck live broker price, spread and risk manually. Entry {} | SL {} | TP1 {} | TP2 {}"
             ).format(entry, stop, tp1, tp2)
         elif kind == "POST_NEWS_CONFIRMED":
