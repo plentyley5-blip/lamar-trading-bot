@@ -109,15 +109,20 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(context["age_seconds"], 80 * 60)
         self.assertEqual(context["candles"][-1]["time"], "2026-12-03T08:00:00Z")
 
-    def test_missing_market_data_blocks_executable_trade(self):
-        result = validate_chart_analysis(buy_result(), {
+    def test_missing_market_data_preserves_direction_but_withholds_order(self):
+        result = validate_chart_analysis(buy_result(confidence=78), {
             "status": "UNAVAILABLE",
-            "message": "Provider did not return a fresh candle.",
+            "message": "Provider did not return a fresh quote.",
         }, "SCALP")
-        self.assertEqual(result["signal"], "NO TRADE")
-        self.assertEqual(result["order_type"], "NONE")
-        self.assertEqual(result["market_validation_status"], "UNAVAILABLE")
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["confidence"], 78)
+        self.assertEqual(result["setup_status"], "WAITING")
+        self.assertEqual(result["order_type"], "WAIT")
+        self.assertEqual(result["market_validation_status"], "DIRECTIONAL_ONLY_UNAVAILABLE")
         self.assertEqual(result["entry"], "")
+        self.assertEqual(result["stop_loss"], "")
+        self.assertEqual(result["take_profit_1"], "")
+        self.assertTrue(any("DIRECTIONAL READ ONLY" in item for item in result["warnings"]))
 
     def test_unsupported_market_is_not_misrepresented_as_validated(self):
         result = validate_chart_analysis(
