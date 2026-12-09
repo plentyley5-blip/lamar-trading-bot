@@ -189,9 +189,15 @@ def _assess(job):
     if stage not in ("PRE_NEWS", "POST_NEWS"):
         raise ValueError("Invalid scheduled news stage.")
 
-    user_ids = _active_subscriber_ids()
+    setup_query = urllib.parse.urlencode({
+        "select": "user_id", "event_key": "eq." + str(job.get("event_key", "")),
+        "instrument": "eq." + symbol, "setup_status": "eq.STAGED", "limit": "1000",
+    })
+    saved_setups = _request("GET", "/rest/v1/lm_news_trade_setups?" + setup_query)
+    selected_user_ids = {str(x.get("user_id", "")).strip() for x in (saved_setups or []) if x.get("user_id")}
+    user_ids = [uid for uid in _active_subscriber_ids() if uid in selected_user_ids]
     if not user_ids:
-        return {"results": [], "market_data_age_seconds": None, "reason": "no_active_subscribers"}
+        return {"results": [], "market_data_age_seconds": None, "reason": "no_user_selected_setup"}
 
     api_key = os.environ.get("TWELVE_DATA_API_KEY", "").strip()
     bundle = {}
