@@ -1355,7 +1355,6 @@ def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_ass
     if now < signal_time:
         if stored and stored.get("setup_status") not in ("GENERATING",):
             return _setup_response(stored, "PRE_NEWS", message="The pre-news signal has already been generated and stored.")
-        zone_snapshot = _pre_news_zone_snapshot(event, symbol, rows)
         return {
             "instrument": symbol, "event_title": event["title"], "event_currency": event["currency"],
             "stage": "PRE_NEWS_SCHEDULED", "signal": "UPCOMING", "confidence": 0,
@@ -1365,9 +1364,6 @@ def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_ass
             "event_at": _iso(event_dt),
             "warning": "No entry is generated more than one hour before the event. Recheck during the final 60-minute window.",
             "current_price": fmt(rows[-1]["close"]), "market_data_age_seconds": market_age,
-            "key_zones": zone_snapshot.get("key_zones", []),
-            "key_zones_status": zone_snapshot.get("key_zones_status", "NOT_ANALYSED"),
-            "key_zones_checked_at": zone_snapshot.get("key_zones_checked_at", ""),
         }
 
     if signal_time <= now < event_dt:
