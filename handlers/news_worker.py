@@ -78,12 +78,9 @@ def _enqueue_upcoming_events():
         for symbol in _instruments(currency):
             pre_due = event_dt - timedelta(minutes=PRE_MINUTES)
             post_due = event_dt + timedelta(minutes=POST_MINUTES)
-            if now <= event_dt:
-                jobs.append({
-                    "event_key": key, "event_data": event, "instrument": symbol,
-                    "stage": "PRE_NEWS", "due_at": pre_due.isoformat(),
-                    "expires_at": event_dt.isoformat(),
-                })
+            # PRE_NEWS setups are created only after an authenticated user
+            # selects this exact event/instrument inside the final 60-minute window.
+            # Do not pre-generate or push plans for every related instrument.
             if now <= event_dt + timedelta(minutes=20):
                 jobs.append({
                     "event_key": key, "event_data": event, "instrument": symbol,
