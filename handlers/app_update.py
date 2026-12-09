@@ -80,17 +80,25 @@ def _supabase_request(method, path, payload=None, prefer=None):
         raise RuntimeError("Update database request failed (HTTP {}). {}".format(exc.code, detail)) from exc
 
 
+def _whole_number(value, label):
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        raise ValueError(label + " must be a whole number.")
+    if isinstance(value, str) and not re.fullmatch(r"[0-9]+", value.strip()):
+        raise ValueError(label + " must be a whole number.")
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(label + " must be a whole number.") from exc
+
+
 def validate_release_payload(body):
     package_name = str(body.get("package_name") or PACKAGE_NAME).strip()
     if package_name != PACKAGE_NAME:
         raise ValueError("The package name must be " + PACKAGE_NAME + ".")
 
-    try:
-        version_code = int(body.get("version_code"))
-        min_supported = int(body.get("min_supported_version_code", 1))
-        apk_size = int(body.get("apk_size_bytes"))
-    except (TypeError, ValueError) as exc:
-        raise ValueError("Version code, minimum supported version code, and APK size must be whole numbers.") from exc
+    version_code = _whole_number(body.get("version_code"), "Version code")
+    min_supported = _whole_number(body.get("min_supported_version_code", 1), "Minimum supported version code")
+    apk_size = _whole_number(body.get("apk_size_bytes"), "APK size")
 
     if version_code < 1 or version_code > 2147483647:
         raise ValueError("Version code must be between 1 and 2147483647.")
@@ -294,13 +302,19 @@ class handler(BaseHTTPRequestHandler):
 
             # Retire prior active rows only after the new release is safely stored.
             saved_id = str(saved.get("id") or "")
+            retire_warning = None
             if saved_id:
-                _supabase_request(
-                    "PATCH",
-                    "/rest/v1/lm_app_updates?id=neq." + urllib.parse.quote(saved_id, safe="") + "&is_active=eq.true",
-                    {"is_active": False, "status": "retired"},
-                    prefer="return=minimal",
-                )
+                try:
+                    _supabase_request(
+                        "PATCH",
+                        "/rest/v1/lm_app_updates?id=neq." + urllib.parse.quote(saved_id, safe="") + "&is_active=eq.true",
+                        {"is_active": False, "status": "retired"},
+                        prefer="return=minimal",
+                    )
+                except Exception as exc:
+                    # The newly published, higher version remains the latest manifest.
+                    # Report the cleanup warning without misreporting a saved release as failed.
+                    retire_warning = "Prior release cleanup failed ({})".format(type(exc).__name__)
 
             notification = {"requested": bool(body.get("notify_users", False))}
             if notification["requested"]:
@@ -326,6 +340,7 @@ class handler(BaseHTTPRequestHandler):
                     "apk_size_bytes": saved.get("apk_size_bytes"),
                 },
                 "notification": notification,
+                "warning": retire_warning,
             })
         except ValueError as exc:
             _respond(self, 400, {"error": str(exc)})
