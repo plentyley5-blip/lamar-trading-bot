@@ -29,6 +29,18 @@ class AppUpdateValidationTests(unittest.TestCase):
         self.assertEqual(release["status"], "published")
         self.assertTrue(release["is_active"])
 
+    def test_rejects_fractional_version_code(self):
+        body = self.valid_payload()
+        body["version_code"] = 12.5
+        with self.assertRaises(ValueError):
+            validate_release_payload(body)
+
+    def test_rejects_boolean_apk_size(self):
+        body = self.valid_payload()
+        body["apk_size_bytes"] = True
+        with self.assertRaises(ValueError):
+            validate_release_payload(body)
+
     def test_rejects_wrong_package(self):
         body = self.valid_payload()
         body["package_name"] = "com.example.other"
