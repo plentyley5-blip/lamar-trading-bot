@@ -1352,7 +1352,7 @@ def create_background_response(
     # The shared Vercel router function has a 60-second hard ceiling. Reserve
     # time for the independent provider instead of allowing Gemini retries to
     # consume the entire invocation budget.
-    provider_deadline = time.monotonic() + 54.0
+    provider_deadline = time.monotonic() + 50.0
     model_chain = []
     if key:
         for model in (GEMINI_MODEL,) + GEMINI_FALLBACK_MODELS:
@@ -1362,6 +1362,7 @@ def create_background_response(
     # Gemini model rotation is useful for model-specific overloads, but all
     # Gemini models still share one provider and one credential/quota.
     if key:
+        gemini_network_timed_out = False
         for model_index, model in enumerate(model_chain):
             model_url = GEMINI_API_BASE + model + ":generateContent"
             request = urllib.request.Request(
@@ -1377,10 +1378,10 @@ def create_background_response(
             attempts = 2 if model_index == 0 else 1
             for attempt in range(attempts):
                 remaining = provider_deadline - time.monotonic()
-                if remaining <= 22.0:
+                if remaining <= 20.0:
                     break
                 try:
-                    with urllib.request.urlopen(request, timeout=min(9.0, remaining - 18.0)) as response:
+                    with urllib.request.urlopen(request, timeout=min(8.0, remaining - 16.0)) as response:
                         data = json.loads(response.read().decode("utf-8"))
                     if not isinstance(data, dict):
                         raise RuntimeError("Gemini returned an invalid response.")
@@ -1408,16 +1409,17 @@ def create_background_response(
                     break
                 except (urllib.error.URLError, TimeoutError) as exc:
                     failures.append("Gemini {} network/timeout: {}".format(model, str(getattr(exc, "reason", exc))[:240]))
-                    if attempt < attempts - 1:
-                        delay = random.uniform(0.4, 0.9)
-                        if time.monotonic() + delay + 1.0 < total_deadline:
-                            time.sleep(delay)
-                            continue
+                    # A network timeout is provider-wide evidence; do not spend
+                    # another model's time budget on the same unreachable host.
+                    gemini_network_timed_out = True
                     break
                 except (json.JSONDecodeError, RuntimeError) as exc:
                     failures.append("Gemini {} invalid response: {}".format(model, str(exc)[:240]))
                     break
-            if provider_deadline - time.monotonic() <= 22.0:
+            if gemini_network_timed_out:
+                failures.append("Gemini network timeout detected; switching directly to independent provider.")
+                break
+            if provider_deadline - time.monotonic() <= 20.0:
                 failures.append("Gemini model rotation stopped early to preserve time for independent provider failover.")
                 break
     else:
