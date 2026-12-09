@@ -516,10 +516,7 @@ def _validate_screenshot_only(result, market_context):
     if ratio < _MIN_REWARD_RISK:
         return _reject(result, "TP1 offers less than 1.25 reward-to-risk based on the exact proposed prices.", "POOR_RISK_REWARD")
 
-    # A buy is triggered on the ask and a sell on the bid when the provider
-    # supplies both sides. This avoids approving a limit that has already
-    # crossed after accounting for the quoted spread.
-    distance = abs(entry - entry_reference)
+    distance = abs(entry - current)
     if order_type == "MARKET" and distance > 0.30 * risk:
         result["setup_status"] = "WAITING"
         result["order_type"] = "WAIT"
@@ -527,10 +524,10 @@ def _validate_screenshot_only(result, market_context):
         result["market_validation_reasons"] = ["Screenshot reference price is too far from the proposed market entry relative to stop risk."]
     elif order_type in {"LIMIT", "STOP"}:
         correct_side = (
-            (signal == "BUY" and order_type == "LIMIT" and entry < entry_reference)
-            or (signal == "SELL" and order_type == "LIMIT" and entry > entry_reference)
-            or (signal == "BUY" and order_type == "STOP" and entry > entry_reference)
-            or (signal == "SELL" and order_type == "STOP" and entry < entry_reference)
+            (signal == "BUY" and order_type == "LIMIT" and entry < current)
+            or (signal == "SELL" and order_type == "LIMIT" and entry > current)
+            or (signal == "BUY" and order_type == "STOP" and entry > current)
+            or (signal == "SELL" and order_type == "STOP" and entry < current)
         )
         if not correct_side:
             return _reject(result, "Pending entry is already crossed or positioned on the wrong side of the screenshot reference price.", "ENTRY_ALREADY_CROSSED")
@@ -829,7 +826,8 @@ def validate_chart_analysis(result, market_context, trade_focus):
             "POOR_RISK_REWARD",
         )
 
-    distance = abs(entry - current)
+    # A buy is triggered on the ask and a sell on the bid when supplied.
+    distance = abs(entry - entry_reference)
     if order_type == "MARKET":
         market_tolerance = (0.35 if trade_focus != "SWING" else 0.75) * execution_atr
         if distance > market_tolerance:
@@ -841,10 +839,10 @@ def validate_chart_analysis(result, market_context, trade_focus):
             return result
     elif order_type in {"LIMIT", "STOP"}:
         correct_side = (
-            (signal == "BUY" and order_type == "LIMIT" and entry < current)
-            or (signal == "SELL" and order_type == "LIMIT" and entry > current)
-            or (signal == "BUY" and order_type == "STOP" and entry > current)
-            or (signal == "SELL" and order_type == "STOP" and entry < current)
+            (signal == "BUY" and order_type == "LIMIT" and entry < entry_reference)
+            or (signal == "SELL" and order_type == "LIMIT" and entry > entry_reference)
+            or (signal == "BUY" and order_type == "STOP" and entry > entry_reference)
+            or (signal == "SELL" and order_type == "STOP" and entry < entry_reference)
         )
         if not correct_side:
             return _reject(result, "The pending-order entry is already crossed or is on the wrong side of the independent reference price.", "ENTRY_ALREADY_CROSSED")
