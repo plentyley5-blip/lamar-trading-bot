@@ -45,7 +45,7 @@ class GeminiModelFailoverTests(unittest.TestCase):
 
     def test_primary_503_switches_to_secondary_gemini_model(self):
         payload = {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}
-        with patch.dict(os.environ, {"OPENAI_API_KEY": ""}):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-gemini-key", "OPENAI_API_KEY": ""}):
             with patch.object(analysis_common, "api_key", return_value="test-gemini-key"):
                 with patch.object(
                     analysis_common.urllib.request,
@@ -93,7 +93,7 @@ class GeminiModelFailoverTests(unittest.TestCase):
                 }
             }]
         }
-        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-openai-key", "OPENAI_ANALYSIS_MODEL": "gpt-5-mini"}):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-gemini-key", "OPENAI_API_KEY": "test-openai-key", "OPENAI_ANALYSIS_MODEL": "gpt-5-mini"}):
             with patch.object(analysis_common, "api_key", return_value="test-gemini-key"):
                 with patch.object(
                     analysis_common.urllib.request,
@@ -146,7 +146,7 @@ class GeminiModelFailoverTests(unittest.TestCase):
             {},
             io.BytesIO(body),
         )
-        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-openai-key"}):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-gemini-key", "OPENAI_API_KEY": "test-openai-key"}):
             with patch.object(analysis_common, "api_key", return_value="test-gemini-key"):
                 with patch.object(
                     analysis_common.urllib.request,
