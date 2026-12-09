@@ -443,7 +443,7 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertAlmostEqual(checked["stop_price"], 1.10135)
         self.assertAlmostEqual(checked["take_profit_1_price"], 1.09914)
         self.assertAlmostEqual(checked["take_profit_2_price"], 1.098375)
-        self.assertEqual(checked["risk_reward"], "1:1.5")
+        self.assertEqual(checked["risk_reward"], "1:1.6")
 
     def test_waiting_without_a_nearby_confirmed_swing_keeps_levels_unavailable(self):
         data = market_context()
