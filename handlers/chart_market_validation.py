@@ -516,7 +516,10 @@ def _validate_screenshot_only(result, market_context):
     if ratio < _MIN_REWARD_RISK:
         return _reject(result, "TP1 offers less than 1.25 reward-to-risk based on the exact proposed prices.", "POOR_RISK_REWARD")
 
-    distance = abs(entry - current)
+    # A buy is triggered on the ask and a sell on the bid when the provider
+    # supplies both sides. This avoids approving a limit that has already
+    # crossed after accounting for the quoted spread.
+    distance = abs(entry - entry_reference)
     if order_type == "MARKET" and distance > 0.30 * risk:
         result["setup_status"] = "WAITING"
         result["order_type"] = "WAIT"
@@ -524,10 +527,10 @@ def _validate_screenshot_only(result, market_context):
         result["market_validation_reasons"] = ["Screenshot reference price is too far from the proposed market entry relative to stop risk."]
     elif order_type in {"LIMIT", "STOP"}:
         correct_side = (
-            (signal == "BUY" and order_type == "LIMIT" and entry < current)
-            or (signal == "SELL" and order_type == "LIMIT" and entry > current)
-            or (signal == "BUY" and order_type == "STOP" and entry > current)
-            or (signal == "SELL" and order_type == "STOP" and entry < current)
+            (signal == "BUY" and order_type == "LIMIT" and entry < entry_reference)
+            or (signal == "SELL" and order_type == "LIMIT" and entry > entry_reference)
+            or (signal == "BUY" and order_type == "STOP" and entry > entry_reference)
+            or (signal == "SELL" and order_type == "STOP" and entry < entry_reference)
         )
         if not correct_side:
             return _reject(result, "Pending entry is already crossed or positioned on the wrong side of the screenshot reference price.", "ENTRY_ALREADY_CROSSED")
@@ -673,12 +676,15 @@ def validate_chart_analysis(result, market_context, trade_focus):
     frame_4h = frames.get("4H") or {}
     frame_15m = frames.get("15M") or {}
     current = _price(market_context.get("reference_price"))
+    quote_side = "quote_ask" if str(result.get("signal") or "").upper() == "BUY" else "quote_bid"
+    entry_reference = _price(market_context.get(quote_side)) or current
     atr_15m = _price(frame_15m.get("atr14"))
     atr_4h = _price(frame_4h.get("atr14"))
     if current is None or atr_15m is None or atr_4h is None:
         return _reject(result, "The independent candle feed did not contain valid price and volatility measurements.", "INVALID_DATA")
 
     result["market_reference_price"] = current
+    result["market_entry_reference_price"] = entry_reference
     result["market_atr_15m"] = atr_15m
     result["market_atr_4h"] = atr_4h
     result["market_trend_4h"] = str(frame_4h.get("trend") or "RANGE")
@@ -843,7 +849,7 @@ def validate_chart_analysis(result, market_context, trade_focus):
         if not correct_side:
             return _reject(result, "The pending-order entry is already crossed or is on the wrong side of the independent reference price.", "ENTRY_ALREADY_CROSSED")
 
-        timing = _entry_timing_evidence(swing, signal, current, execution_atr)
+        timing = _entry_timing_evidence(swing, signal, entry_reference, execution_atr)
         if not timing.get("available"):
             return _withhold_pending_entry(
                 result,
