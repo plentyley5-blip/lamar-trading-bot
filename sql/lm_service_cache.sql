@@ -16,7 +16,8 @@ alter table public.lm_service_cache
 alter table public.lm_service_cache
     add constraint lm_service_cache_cache_key_check
     check (
-        cache_key = any (array['market_quotes'::text, 'trader_stats'::text])
+        cache_key = any (array['market_quotes'::text, 'trader_stats'::text, 'market_quotes_api_budget'::text])
+        or left(cache_key, length('chart_live_quote_'::text)) = 'chart_live_quote_'::text
         or left(cache_key, length('market_quotes_'::text)) = 'market_quotes_'::text
         or left(cache_key, length('market_candles_'::text)) = 'market_candles_'::text
         or left(cache_key, length('news_zones_'::text)) = 'news_zones_'::text
@@ -147,6 +148,27 @@ end;
 $function$;
 revoke all on function public.claim_lm_provider_credits(integer, integer, integer) from public, anon, authenticated;
 grant execute on function public.claim_lm_provider_credits(integer, integer, integer) to service_role;
+
+-- Seed per-instrument timestamped quote cache rows used by chart-market validation.
+insert into public.lm_service_cache (cache_key)
+select 'chart_live_quote_' || symbol
+from unnest(array[
+    'EURUSD', 'GBPUSD', 'USDJPY', 'USDCHF', 'USDCAD', 'AUDUSD', 'NZDUSD',
+    'EURGBP', 'EURJPY', 'EURCHF', 'EURAUD', 'EURCAD', 'EURNZD',
+    'GBPJPY', 'GBPCHF', 'GBPAUD', 'GBPCAD', 'GBPNZD',
+    'AUDJPY', 'AUDCAD', 'AUDCHF', 'AUDNZD',
+    'CADJPY', 'CADCHF', 'CHFJPY', 'NZDJPY', 'NZDCAD', 'NZDCHF',
+    'XAUUSD', 'XAGUSD', 'XPTUSD', 'WTI', 'BRENT', 'COPPER',
+    'BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'ADAUSD',
+    'AAPL', 'MSFT', 'NVDA', 'TSLA', 'AMZN', 'GOOGL', 'META',
+    'US500', 'NAS100', 'US30', 'GER40', 'UK100'
+]::text[]) as symbols(symbol)
+on conflict (cache_key) do nothing;
+
+-- Seed the shared provider-credit ledger; its key is explicitly allowed above.
+insert into public.lm_service_cache (cache_key, payload)
+values ('market_quotes_api_budget', jsonb_build_object('events', '[]'::jsonb))
+on conflict (cache_key) do nothing;
 
 -- Seed every instrument supported by handlers/market_candles.py and all supported intervals.
 insert into public.lm_service_cache (cache_key)
