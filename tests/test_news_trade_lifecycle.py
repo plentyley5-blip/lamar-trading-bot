@@ -31,7 +31,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         current_minute = now.replace(second=0, microsecond=0)
         raw = []
         for index in range(31):
-            stamp = current_minute - timedelta(minutes=30-index)
+            stamp = current_minute - timedelta(minutes=15 * (30-index))
             raw.append({
                 "time": stamp.isoformat(),
                 "open": 1.1000,
@@ -42,7 +42,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         with patch.object(news, "_now", return_value=now):
             rows, _ = news.validate_candles(raw, now.astimezone(timezone.utc).isoformat())
         self.assertEqual(len(rows), 30)
-        self.assertEqual(rows[-1]["time"], current_minute - timedelta(minutes=1))
+        self.assertEqual(rows[-1]["time"], current_minute - timedelta(minutes=15))
         self.assertEqual(rows[-1]["close"], 1.1000)
 
     def test_news_candle_validation_rejects_stale_completed_minute(self):
@@ -50,7 +50,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         current_minute = now.replace(second=0, microsecond=0)
         raw = []
         for index in range(31):
-            stamp = current_minute - timedelta(minutes=33-index)
+            stamp = current_minute - timedelta(minutes=15 * (160-index))
             raw.append({
                 "time": stamp.isoformat(),
                 "open": 1.1000,
@@ -59,7 +59,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
                 "close": 1.1000,
             })
         with patch.object(news, "_now", return_value=now):
-            with self.assertRaisesRegex(ValueError, "latest completed one-minute candle is delayed"):
+            with self.assertRaisesRegex(ValueError, "latest completed 15min candle is delayed"):
                 news.validate_candles(raw, now.astimezone(timezone.utc).isoformat())
 
     def test_news_trade_levels_reject_stop_that_is_too_tight_for_atr(self):
@@ -104,6 +104,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
             "stop_loss": "1.0990",
             "take_profit_1": "1.1040",
             "take_profit_2": "1.1060",
+            "order_type": "BUY_LIMIT",
             "entry_reached": False,
             "late_entry": False,
             "current_price": "1.1000",
@@ -142,7 +143,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         with (
             patch.object(news, "get_geopolitical_context", return_value={}),
             patch.object(news, "ai_assess", return_value=outlook),
-            patch.object(news, "trade_levels", return_value=levels),
+            patch.object(news, "trade_limit_levels", return_value=levels),
             patch.object(news, "_complete_setup", side_effect=save),
         ):
             result = news._build_pre_news_setup(
@@ -151,9 +152,9 @@ class NewsTradeLifecycleTests(unittest.TestCase):
             )
 
         self.assertEqual(result["setup_status"], "STAGED")
-        self.assertEqual(result["execution_status"], "HELD_FOR_POST_NEWS_CONFIRMATION")
-        self.assertIn("DO NOT PLACE", result["warning"])
-        self.assertIn("POST-NEWS CONFIRMED", result["warning"])
+        self.assertEqual(result["execution_status"], "MANUAL_ONLY")
+        self.assertIn("not a guaranteed fill", result["warning"])
+        self.assertIn("Cancel if price reaches entry", result["warning"])
         self.assertEqual(result["confidence"], 85)
 
     def test_pre_news_builder_does_not_stage_late_or_already_touched_entries(self):
@@ -181,7 +182,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
             with (
                 patch.object(news, "get_geopolitical_context", return_value={}),
                 patch.object(news, "ai_assess", return_value=outlook),
-                patch.object(news, "trade_levels", return_value=levels),
+                patch.object(news, "trade_limit_levels", return_value=levels),
                 patch.object(news, "_complete_setup", side_effect=save),
             ):
                 result = news._build_pre_news_setup(
@@ -206,23 +207,22 @@ class NewsTradeLifecycleTests(unittest.TestCase):
             "BUY_STOP", trigger, post_event, self.event_at
         ))
 
-    def test_t_minus_six_returns_countdown_and_separate_zone_review(self):
+    def test_t_minus_six_inside_final_hour_builds_selected_setup(self):
+        claim = {"id": "22222222-2222-2222-2222-222222222222",
+                 "user_id": self.user["id"], "event_key": news._event_key(self.event, self.event_at),
+                 "instrument": "EURUSD", "generation_token": "generation-token"}
         with (
             patch.object(news, "_now", return_value=self.event_at - timedelta(minutes=6)),
             patch.object(news, "_load_setup", return_value=None),
-            patch.object(news, "_pre_news_zone_snapshot", return_value={
-                "key_zones": [{"kind": "DEMAND", "lower": 1.099, "upper": 1.100, "label": "Demand"}],
-                "key_zones_status": "AVAILABLE",
-            }),
+            patch.object(news, "_begin_setup", return_value=(claim, True)) as begin,
+            patch.object(news, "_build_pre_news_setup", return_value={
+                "stage": "PRE_NEWS", "setup_status": "STAGED", "signal": "BUY"
+            }) as build,
         ):
-            result = news.assess_news_lifecycle(
-                self.user, self.event, "EURUSD", self.candles, 1
-            )
-        self.assertEqual(result["setup_status"], "WAITING_FOR_T_MINUS_5")
-        self.assertEqual(result["signal"], "UPCOMING")
-        self.assertEqual(result["key_zones_status"], "AVAILABLE")
-        self.assertEqual(result["key_zones"][0]["kind"], "DEMAND")
-        self.assertIn("before T-5", result["warning"])
+            result = news.assess_news_lifecycle(self.user, self.event, "EURUSD", self.candles, 1)
+        self.assertEqual(result["setup_status"], "STAGED")
+        begin.assert_called_once()
+        build.assert_called_once()
 
     def test_t_minus_five_claims_and_builds_one_pre_news_setup(self):
         claim = {
@@ -287,7 +287,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
                 self.user, self.event, "EURUSD", self.candles, 1
             )
         self.assertEqual(result["setup_status"], "STAGED")
-        self.assertEqual(result["post_news_validation"]["status"], "WAITING_FOR_ACTUAL_DATA")
+        self.assertEqual(result["post_news_validation"]["status"], "WAITING_FOR_INITIAL_REACTION")
 
     def test_post_news_confirmation_confirms_original_setup_without_broker_execution_or_repricing(self):
         event = dict(self.event, actual="0.4%")
