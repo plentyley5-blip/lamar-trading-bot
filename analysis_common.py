@@ -1281,9 +1281,10 @@ def create_background_response(
         "INDEPENDENT MARKET DATA — use this as a numerical cross-check, not as a broker fill/quote claim:\n"
         + json.dumps(market_context or {"status": "UNAVAILABLE"}, ensure_ascii=False, separators=(",", ":"), default=json_default)
         + "\n"
-        "The market data contains completed 4H and 15M OHLC candles from Twelve Data when status=READY. "
-        "Use only the supplied closed candles; do not invent candle values, volume, live bid/ask, spread, or a broker fill. "
-        "Treat reference_price as the latest completed 15M candle close, not a guaranteed executable quote. "
+        "The market data contains completed 4H and 15M OHLC candles plus a separately timestamped Twelve Data quote when status=READY. "
+        "Use only the supplied closed candles for structure and ATR; do not invent candle values, volume, live bid/ask, spread, or a broker fill. "
+        "Treat reference_price as the latest timestamped Twelve Data reference quote, not a guaranteed executable quote from the user's broker. "
+        "Check quote_age_seconds and quote_as_of; if the quote is stale, missing, or materially inconsistent with the screenshot, do not propose an executable entry. "
         "Compare the screenshot's latest price to this reference. If the screenshot appears materially stale or inconsistent, return NO TRADE and explain why. "
         "Use the independently calculated ATR and recent swing points to challenge stop distance and structural invalidation. "
         "Do not create a pending limit/stop solely because price might return; require a nearby, structurally defensible level and a realistic distance relative to ATR. "
