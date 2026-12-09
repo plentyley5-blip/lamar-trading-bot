@@ -23,8 +23,8 @@ from handlers.market_candles import _candles
 from service_cache import claim_provider_credits
 
 LOCAL = ZoneInfo("Africa/Kampala")
-PRE_MINUTES = 5
-POST_MINUTES = 5
+PRE_MINUTES = 60
+POST_MINUTES = 15
 POST_WINDOW_HOURS = 1
 # Supabase Cron invokes this worker every 10 seconds. Keep one instrument per
 # invocation to protect the Vercel execution window and provider-credit budget.
@@ -199,15 +199,22 @@ def _assess(job):
     api_key = os.environ.get("TWELVE_DATA_API_KEY", "").strip()
     if claim_provider_credits(1, credit_limit=8, window_seconds=60) < 1:
         raise RuntimeError("The shared market-data credit allowance is temporarily used. Retry next cycle.")
-    candle_data = _candles(symbol, "1min", api_key)
-    rows, age = validate_candles(
-        candle_data.get("candles"), candle_data.get("updated_at"), False
-    )
+    bundle = {}
+    for interval in ("15min", "1h", "4h"):
+        if claim_provider_credits(1, credit_limit=8, window_seconds=60) < 1:
+            raise RuntimeError("The shared market-data credit allowance is temporarily used. Retry next cycle.")
+        candle_data = _candles(symbol, interval, api_key)
+        bundle[interval], interval_age = validate_candles(
+            candle_data.get("candles"), candle_data.get("updated_at"), False, interval
+        )
+        if interval == "15min":
+            age = interval_age
+    rows = bundle["15min"]
 
     # One identical evidence review is shared across users for this exact
     # event/instrument/stage; each user still receives a separate immutable DB setup.
     geo = get_geopolitical_context(event.get("currency"))
-    assessment = ai_assess(event, symbol, stage, rows, geo)
+    assessment = ai_assess(event, symbol, stage, rows, geo, {"1h": bundle["1h"], "4h": bundle["4h"]})
     results = []
     for user_id in user_ids:
         try:
@@ -267,7 +274,7 @@ def _notify_lifecycle(job, assessed):
         if kind == "PRE_NEWS_STAGED":
             title = "{} PRE-NEWS {} · {}".format(instrument, signal, order_type.replace("_", " "))
             body = (
-                "PRE-NEWS CONDITIONAL PLAN ONLY — DO NOT PLACE THIS ORDER YET. Wait for POST-NEWS CONFIRMED after the actual result and completed 1-minute reaction. "
+                "PRE-NEWS CONDITIONAL LIMIT PLAN — not a guaranteed fill or outcome. Recheck live quote, spread and risk before placement. "
                 "Then recheck live broker price, spread and risk manually. Entry {} | SL {} | TP1 {} | TP2 {}"
             ).format(entry, stop, tp1, tp2)
         elif kind == "POST_NEWS_CONFIRMED":
