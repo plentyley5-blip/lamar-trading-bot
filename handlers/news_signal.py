@@ -1473,6 +1473,14 @@ class handler(BaseHTTPRequestHandler):
                     "setup_status":"WAITING_FOR_T_MINUS_60","order_type":"NONE",
                     "headline":"NO ENTRY FETCHED CURRENTLY","seconds_until_signal":seconds,
                     "event_at":_iso(event_dt),"warning":"No entry is fetched until the event enters its final one-hour window."}); return
+            existing=_load_setup(user_id,_event_key(event,event_dt),symbol)
+            if existing and existing.get("setup_status") != "GENERATING":
+                output=_setup_response(existing,"PRE_NEWS",message="The selected event/instrument setup is already saved and will not be regenerated.")
+                json_response(self,200,output); return
+            if existing and existing.get("setup_status") == "GENERATING" and _age_seconds(existing.get("updated_at")) <= 120:
+                json_response(self,200,{"instrument":symbol,"stage":"PRE_NEWS","signal":"UPCOMING","confidence":0,
+                    "setup_status":"GENERATING","order_type":"NONE","headline":"PRE-NEWS SETUP BEING PREPARED",
+                    "event_at":_iso(event_dt),"warning":"This event/instrument setup is already being prepared."}); return
             from handlers.market_candles import _candles
             from service_cache import claim_provider_credits
             api_key=os.environ.get("TWELVE_DATA_API_KEY","").strip()
