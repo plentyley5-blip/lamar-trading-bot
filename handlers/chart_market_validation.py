@@ -311,7 +311,7 @@ def _derive_waiting_reference_levels(result, signal, current, swing, atr, max_pe
 
     Used only when a directional WAITING result has no complete AI-proposed
     levels. Entry is the latest confirmed execution-timeframe swing anchor;
-    risk is 0.80 ATR and targets are 1.50R / 2.50R. The caller still runs the
+    risk is 0.85 ATR and targets are 1.60R / 2.50R. The caller still runs the
     normal geometry, structural-stop, volatility and reward/risk checks.
     """
     side = str(signal or "").upper()
@@ -364,7 +364,7 @@ def _derive_waiting_reference_levels(result, signal, current, swing, atr, max_pe
         "stop_loss": format(stop, ".10g"),
         "take_profit_1": format(target, ".10g"),
         "take_profit_2": format(target2, ".10g"),
-        "risk_reward": "TP1 1:1.5 / TP2 1:2.5",
+        "risk_reward": "TP1 1:1.6 / TP2 1:2.5",
     })
     warnings = result.get("warnings")
     if not isinstance(warnings, list):
