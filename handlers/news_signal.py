@@ -1,6 +1,7 @@
 """Authenticated, news-only AI outlook and post-release setup endpoint."""
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 import math
 import os
 import random
@@ -1484,13 +1485,18 @@ class handler(BaseHTTPRequestHandler):
             from handlers.market_candles import _candles
             from service_cache import claim_provider_credits
             api_key=os.environ.get("TWELVE_DATA_API_KEY","").strip()
-            bundle={}
-            for interval in ("15min","1h","4h"):
+            intervals=("15min","1h","4h")
+            for _ in intervals:
                 if claim_provider_credits(1,credit_limit=8,window_seconds=60)<1:
                     raise RuntimeError("The shared market-data credit allowance is temporarily used. Retry shortly.")
-                candle_data=_candles(symbol,interval,api_key)
-                bundle[interval],interval_age=validate_candles(candle_data.get("candles"),candle_data.get("updated_at"),False,interval)
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                futures={interval:pool.submit(_candles,symbol,interval,api_key) for interval in intervals}
+                bundle={interval:futures[interval].result() for interval in intervals}
+            validated={}
+            for interval in intervals:
+                validated[interval],interval_age=validate_candles(bundle[interval].get("candles"),bundle[interval].get("updated_at"),False,interval)
                 if interval=="15min": age=interval_age
+            bundle=validated
             rows=bundle["15min"]
             geo=get_geopolitical_context(currency)
             output=assess_news_lifecycle(user,event,symbol,rows,age,shared_geo=geo,higher_timeframes={"1h":bundle["1h"],"4h":bundle["4h"]})
