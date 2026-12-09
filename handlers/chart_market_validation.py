@@ -306,6 +306,81 @@ def _price(value):
     return parsed if parsed is not None and parsed > 0 else None
 
 
+def _derive_waiting_reference_levels(result, signal, current, swing, atr, max_pending_distance):
+    """Build conditional planning levels from verified pivots and ATR, never an order.
+
+    Used only when a directional WAITING result has no complete AI-proposed
+    levels. Entry is the latest confirmed execution-timeframe swing anchor;
+    risk is 0.80 ATR and targets are 1.50R / 2.50R. The caller still runs the
+    normal geometry, structural-stop, volatility and reward/risk checks.
+    """
+    side = str(signal or "").upper()
+    if side not in {"BUY", "SELL"} or current is None or atr is None or atr <= 0:
+        return False
+
+    entry = _price(result.get("entry_price"))
+    stop = _price(result.get("stop_price"))
+    target = _price(result.get("take_profit_1_price"))
+    target2 = _price(result.get("take_profit_2_price"))
+
+    # If the AI supplied a complete core plan, preserve it and fill only TP2
+    # when missing. Do not mix model prices with a newly guessed entry/stop.
+    if None not in (entry, stop, target):
+        risk = abs(entry - stop)
+        if risk <= 0:
+            return False
+        if target2 is None:
+            target2 = entry + (2.5 * risk if side == "BUY" else -2.5 * risk)
+            result["take_profit_2_price"] = target2
+            result["take_profit_2"] = format(target2, ".10g")
+        return True
+
+    # Incomplete model prices are discarded as a set. Rebuild only from the
+    # latest independently confirmed pivot, and only when it is nearby and
+    # still on the correct side of the verified reference price.
+    anchor_key = "recent_swing_low" if side == "BUY" else "recent_swing_high"
+    anchor = _price((swing.get(anchor_key) or {}).get("price"))
+    if anchor is None:
+        return False
+    distance = abs(current - anchor)
+    if distance <= 0 or distance > max_pending_distance:
+        return False
+    if side == "BUY" and not anchor < current:
+        return False
+    if side == "SELL" and not anchor > current:
+        return False
+
+    risk = max(_MIN_STOP_ATR, _MIN_STRUCTURE_BUFFER_ATR) * atr
+    stop = anchor - risk if side == "BUY" else anchor + risk
+    target = anchor + 1.5 * risk if side == "BUY" else anchor - 1.5 * risk
+    target2 = anchor + 2.5 * risk if side == "BUY" else anchor - 2.5 * risk
+
+    result.update({
+        "entry_price": anchor,
+        "stop_price": stop,
+        "take_profit_1_price": target,
+        "take_profit_2_price": target2,
+        "entry": format(anchor, ".10g"),
+        "stop_loss": format(stop, ".10g"),
+        "take_profit_1": format(target, ".10g"),
+        "take_profit_2": format(target2, ".10g"),
+        "risk_reward": "TP1 1:1.5 / TP2 1:2.5",
+    })
+    warnings = result.get("warnings")
+    if not isinstance(warnings, list):
+        warnings = []
+    note = (
+        "CONDITIONAL LEVELS CALCULATED FROM VERIFIED MARKET DATA — NOT AN ORDER: "
+        "entry is the latest confirmed execution-timeframe swing anchor; stop is "
+        "0.80 ATR beyond that anchor; TP1 is 1.50R and TP2 is 2.50R. Wait for a "
+        "fresh entry confirmation and recheck the live broker price. No order is active."
+    )
+    if note not in warnings:
+        warnings.append(note)
+    result["warnings"] = warnings
+    return True
+
+
 def _validate_screenshot_only(result, market_context):
     """Conservative fallback for instruments absent from the configured OHLC feed.
 
@@ -581,14 +656,24 @@ def validate_chart_analysis(result, market_context, trade_focus):
     target = _price(result.get("take_profit_1_price"))
     target2 = _price(result.get("take_profit_2_price"))
     if None in (entry, stop, target):
-        if order_type == "WAIT":
-            _clear_levels(result)
-            result["market_validation_status"] = "WAITING_NO_REFERENCE_LEVELS"
-            result["market_validation_reasons"] = [
-                "No complete set of exact, defensible conditional planning levels was supplied; no order is available."
-            ]
-            return result
-        return _reject(result, "The proposed entry, stop and TP1 must all be exact numeric prices.", "MISSING_LEVELS")
+        if order_type == "WAIT" and setup == "WAITING":
+            derived = _derive_waiting_reference_levels(
+                result, signal, current, swing, execution_atr, max_pending_distance
+            )
+            if derived:
+                entry = _price(result.get("entry_price"))
+                stop = _price(result.get("stop_price"))
+                target = _price(result.get("take_profit_1_price"))
+                target2 = _price(result.get("take_profit_2_price"))
+        if None in (entry, stop, target):
+            if order_type == "WAIT":
+                _clear_levels(result)
+                result["market_validation_status"] = "WAITING_NO_REFERENCE_LEVELS"
+                result["market_validation_reasons"] = [
+                    "No nearby confirmed execution-timeframe swing anchor or complete validated conditional price plan is available. The directional idea remains WAITING, but exact levels cannot be responsibly calculated from the current market data."
+                ]
+                return result
+            return _reject(result, "The proposed entry, stop and TP1 must all be exact numeric prices.", "MISSING_LEVELS")
 
     if signal == "BUY" and not (stop < entry < target):
         return _reject(result, "BUY levels are invalid: require SL below entry and TP1 above entry.", "INVALID_LEVEL_GEOMETRY")
