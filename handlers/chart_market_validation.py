@@ -352,7 +352,7 @@ def _derive_waiting_reference_levels(result, signal, current, swing, atr, max_pe
 
     risk = max(0.85, _MIN_STOP_ATR, _MIN_STRUCTURE_BUFFER_ATR) * atr
     stop = anchor - risk if side == "BUY" else anchor + risk
-    target = anchor + 1.5 * risk if side == "BUY" else anchor - 1.5 * risk
+    target = anchor + 1.6 * risk if side == "BUY" else anchor - 1.6 * risk
     target2 = anchor + 2.5 * risk if side == "BUY" else anchor - 2.5 * risk
 
     result.update({
@@ -372,7 +372,7 @@ def _derive_waiting_reference_levels(result, signal, current, swing, atr, max_pe
     note = (
         "CONDITIONAL LEVELS CALCULATED FROM VERIFIED MARKET DATA — NOT AN ORDER: "
         "entry is the latest confirmed execution-timeframe swing anchor; stop is "
-        "0.85 ATR beyond that anchor; TP1 is 1.50R and TP2 is 2.50R. Wait for a "
+        "0.85 ATR beyond that anchor; TP1 is 1.60R and TP2 is 2.50R. Wait for a "
         "fresh entry confirmation and recheck the live broker price. No order is active."
     )
     if note not in warnings:
