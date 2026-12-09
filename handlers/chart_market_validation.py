@@ -372,23 +372,11 @@ def build_chart_market_context(instrument, trade_focus=None):
         }
     now = datetime.now(timezone.utc)
     try:
+        # Completed OHLC candles are useful independently of the live quote.
+        # Keep them when the quote timestamp is stale, rather than discarding
+        # valid 4H/15M structure together with the unusable quote.
         context_4h = _timeframe_context(symbol, "4h", now)
         context_15m = _timeframe_context(symbol, "15min", now)
-        live_quote = _load_live_quote(symbol, now)
-        return {
-            "status": "READY",
-            "provider": "Twelve Data",
-            "price_basis": "timestamped Twelve Data quote; not the user's broker bid/ask",
-            "instrument": symbol,
-            "as_of": live_quote["as_of"],
-            "quote_as_of": live_quote["as_of"],
-            "reference_price": live_quote["price"],
-            "quote_age_seconds": live_quote["age_seconds"],
-            "quote_bid": live_quote["bid"],
-            "quote_ask": live_quote["ask"],
-            "quote_spread": live_quote["spread"],
-            "timeframes": {"4H": context_4h, "15M": context_15m},
-        }
     except (ValueError, RuntimeError, SharedCacheError) as exc:
         return {
             "status": "UNAVAILABLE",
@@ -397,13 +385,47 @@ def build_chart_market_context(instrument, trade_focus=None):
             "message": str(exc)[:220],
         }
     except Exception as exc:
-        print("chart market context failed:", type(exc).__name__)
+        print("chart candle context failed:", type(exc).__name__)
         return {
             "status": "UNAVAILABLE",
             "provider": "Twelve Data",
             "instrument": symbol,
-            "message": "The market-data reference could not be verified.",
+            "message": "The completed market candles could not be verified.",
         }
+
+    try:
+        live_quote = _load_live_quote(symbol, now)
+    except Exception as exc:
+        # The last completed 15M close is a reference, not a live quote.
+        # It may be used only to calculate WAITING/conditional planning levels
+        # after the uploaded chart's visible price agrees with that close.
+        # No MARKET/LIMIT/STOP order may be made executable from this branch.
+        return {
+            "status": "CANDLES_READY",
+            "provider": "Twelve Data",
+            "instrument": symbol,
+            "as_of": context_15m["as_of"],
+            "reference_price": context_15m["close"],
+            "price_basis": "latest completed 15M candle close; not a live quote or broker bid/ask",
+            "quote_status": "UNAVAILABLE",
+            "message": str(exc)[:220] or "A fresh timestamped live quote is unavailable.",
+            "timeframes": {"4H": context_4h, "15M": context_15m},
+        }
+
+    return {
+        "status": "READY",
+        "provider": "Twelve Data",
+        "price_basis": "timestamped Twelve Data quote; not the user's broker bid/ask",
+        "instrument": symbol,
+        "as_of": live_quote["as_of"],
+        "quote_as_of": live_quote["as_of"],
+        "reference_price": live_quote["price"],
+        "quote_age_seconds": live_quote["age_seconds"],
+        "quote_bid": live_quote["bid"],
+        "quote_ask": live_quote["ask"],
+        "quote_spread": live_quote["spread"],
+        "timeframes": {"4H": context_4h, "15M": context_15m},
+    }
 
 
 def _clear_levels(result):
@@ -710,10 +732,74 @@ def validate_chart_analysis(result, market_context, trade_focus):
     result["market_data_status"] = data_status
 
     # Unsupported symbols keep a conservative screenshot-only path so that
-    # existing instruments do not disappear from the Analyzer. A configured
-    # symbol with stale/unavailable provider data fails closed.
+    # existing instruments do not disappear from the Analyzer.
     if data_status == "UNSUPPORTED":
         return _validate_screenshot_only(result, market_context)
+
+    if data_status == "CANDLES_READY":
+        signal = str(result.get("signal") or "").upper()
+        setup = str(result.get("setup_status") or "").upper()
+        if signal in {"BUY", "SELL"} and setup in {"READY", "WAITING", "LATE ENTRY"}:
+            frames = market_context.get("timeframes") or {}
+            frame_15m = frames.get("15M") or {}
+            candle_reference = _price(market_context.get("reference_price"))
+            atr_15m = _price(frame_15m.get("atr14"))
+            screenshot_price = _price(result.get("observed_current_price"))
+
+            if candle_reference is None or atr_15m is None or screenshot_price is None:
+                return _withhold_pending_entry(
+                    result,
+                    "A fresh live quote is unavailable and the uploaded chart price cannot be cross-checked against a valid completed 15M candle. Exact conditional levels are withheld.",
+                    "CANDLE_ONLY_PRICE_UNVERIFIED",
+                )
+
+            price_tolerance = max(0.75 * atr_15m, candle_reference * 0.0008)
+            if abs(screenshot_price - candle_reference) > price_tolerance:
+                return _withhold_pending_entry(
+                    result,
+                    "The uploaded chart price does not agree with the latest completed 15M candle close while the live quote is unavailable. Refresh both charts before requesting levels.",
+                    "CANDLE_ONLY_PRICE_MISMATCH",
+                )
+
+            # Without a fresh timestamped quote, never return an actionable
+            # order. Re-run the normal geometry/ATR/structure/R:R validator
+            # using the completed 15M close as a reference, and force WAIT.
+            result["setup_status"] = "WAITING"
+            result["order_type"] = "WAIT"
+            warnings = result.get("warnings")
+            if not isinstance(warnings, list):
+                warnings = []
+            candle_only_note = (
+                "CANDLE-ONLY CONDITIONAL LEVELS — calculated from verified completed "
+                "4H/15M candles after the uploaded chart price matched the latest "
+                "completed 15M close. These are planning references, NOT an order; "
+                "recheck a fresh broker quote before any placement."
+            )
+            if candle_only_note not in warnings:
+                warnings.append(candle_only_note)
+            result["warnings"] = warnings
+
+            candle_reference_context = dict(market_context)
+            candle_reference_context["status"] = "READY"
+            candle_reference_context["quote_bid"] = candle_reference
+            candle_reference_context["quote_ask"] = candle_reference
+            validated = validate_chart_analysis(result, candle_reference_context, trade_focus)
+            validated["market_data_status"] = "CANDLES_READY"
+            validated["market_data_as_of"] = str(
+                market_context.get("as_of") or frame_15m.get("as_of") or ""
+            )
+            if validated.get("market_validation_status") == "PASSED":
+                validated["market_validation_status"] = "CANDLE_ONLY_CONDITIONAL"
+                reasons = validated.get("market_validation_reasons")
+                if not isinstance(reasons, list):
+                    reasons = []
+                reasons.append(
+                    "Live quote unavailable; chart price matched the latest completed 15M close. "
+                    "All returned prices are conditional references and order_type WAIT is not executable."
+                )
+                validated["market_validation_reasons"] = reasons
+            return validated
+
     if data_status != "READY":
         message = str(market_context.get("message") or "No fresh independent market reference is available.")
         signal = str(result.get("signal") or "").upper()
