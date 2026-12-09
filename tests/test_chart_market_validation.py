@@ -1,7 +1,7 @@
 import json
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from handlers.chart_market_validation import _load_live_quote, _timeframe_context, build_chart_market_context, validate_chart_analysis
 
@@ -489,7 +489,7 @@ class ChartMarketValidationTests(unittest.TestCase):
 
     def test_live_quote_uses_timestamped_provider_price_and_bid_ask(self):
         now = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
-        response = unittest.mock.MagicMock()
+        response = MagicMock()
         response.__enter__.return_value.read.return_value = json.dumps({
             "symbol": "XAU/USD",
             "close": "4210.50",
