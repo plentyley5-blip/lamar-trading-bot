@@ -149,9 +149,12 @@ def parse_candle_time(value):
         return None
     return (dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt).astimezone(TZ)
 
-def validate_candles(raw, updated_at, stale=False):
+def validate_candles(raw, updated_at, stale=False, interval="15min"):
+    interval_minutes = {"15min":15,"1h":60,"4h":240}.get(str(interval).lower())
+    if interval_minutes is None:
+        raise ValueError("Unsupported news-analysis timeframe.")
     if not isinstance(raw,list) or not 30 <= len(raw) <= 120:
-        raise ValueError("At least 30 recent one-minute candles are required.")
+        raise ValueError("At least 30 recent {} candles are required.".format(interval))
     if stale:
         raise ValueError("Market candles are delayed. No live news signal can be issued.")
     try:
@@ -176,10 +179,8 @@ def validate_candles(raw, updated_at, stale=False):
             continue
         if candle_time is None or not all(math.isfinite(x) and x > 0 for x in (o,h,l,c)) or h < max(o,c,l) or l > min(o,c,h):
             continue
-        # Provider timestamps identify the candle OPEN. Exclude the currently
-        # forming 1-minute bar so a temporary event spike is not treated as a
-        # completed structural confirmation or as a final ATR observation.
-        if candle_time + timedelta(minutes=1) > now:
+        # Only completed higher-timeframe bars are structural evidence.
+        if candle_time + timedelta(minutes=interval_minutes) > now:
             continue
         rows.append({"time":candle_time,"open":o,"high":h,"low":l,"close":c})
 
@@ -187,12 +188,12 @@ def validate_candles(raw, updated_at, stale=False):
     unique = {row["time"]: row for row in rows}
     rows = list(unique.values())
     if len(rows) < 30:
-        raise ValueError("At least 30 completed one-minute candles are required.")
+        raise ValueError("At least 30 completed {} candles are required.".format(interval))
 
-    last_close_time = rows[-1]["time"] + timedelta(minutes=1)
+    last_close_time = rows[-1]["time"] + timedelta(minutes=interval_minutes)
     candle_age = (now-last_close_time).total_seconds()
-    if candle_age < 0 or candle_age > 120:
-        raise ValueError("The latest completed one-minute candle is delayed. No live news signal can be issued.")
+    if candle_age < 0 or candle_age > interval_minutes * 120:
+        raise ValueError("The latest completed {} candle is delayed. No live news signal can be issued.".format(interval))
     return rows,age
 
 def atr(rows):
@@ -259,7 +260,7 @@ def normalize_key_zones(raw_zones, rows):
     return zones
 
 
-def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
+def ai_assess(event,symbol,stage,rows,geopolitical_context=None,higher_timeframes=None):
     key=os.environ.get("GEMINI_API_KEY","").strip()
     if not key:
         raise RuntimeError("The AI news-analysis service is not configured.")
@@ -284,7 +285,7 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
         "articles":geo_articles,
     }
     prompt = (
-      "You are LM Analyzer's high-impact Forex news analyst. Analyse the verified calendar event, real 1-minute OHLC candles and supplied recent geopolitical headlines. "
+      "You are LM Analyzer's high-impact Forex news analyst. Analyse the verified calendar event, completed 15-minute OHLC candles, 1-hour and 4-hour market structure, and supplied recent geopolitical headlines. "
       "Do not assume textbook currency reaction determines direction. Assess actual price response, momentum, volatility and swing structure. "
       "Return JSON only: signal (BUY, SELL, WAIT), confidence (integer 0-85 evidence-strength score, NOT win probability), "
       "trend_structure, event_bias, key_zones, confirmed_factors, conflicting_factors, severe_conflict, severe_conflict_reason, "
@@ -310,9 +311,9 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
       "Geopolitical context can supplement a technical anchor, but can NEVER replace PRICE_STRUCTURE or MOMENTUM; a headline alone must never create a trade. "
       "When no feed is available, analyse the chart normally and do not penalize an otherwise valid technical setup. Never invent sources or geopolitical facts. "
       "If you cannot tell whether a development is already priced in from the supplied evidence, choose UNCERTAIN. "
-      "For PRE_NEWS, you MUST choose the stronger directional bias BUY or SELL from the event forecast, previous result, macro context, instrument legs and supplied pre-release price structure. Do not answer WAIT merely because the release has not happened; express uncertainty through a lower confidence score and explain the risk. This is a directional bias, not proof of the eventual outcome. "
+      "For PRE_NEWS, choose BUY or SELL only when event context and multi-timeframe price structure support a defensible directional bias. Do not force a direction when evidence is mixed; use WAIT. This is a conditional plan, not proof of the eventual outcome. "
       "For PRE_NEWS, EVENT_REACTION is unavailable and must never be claimed as confirmed. A pending-order setup is executable only if independent server-side confluence and price-risk checks pass. "
-      "For POST_NEWS, validate only the already-stored pre-news direction. You are NOT creating a new trade: return BUY or SELL only when the actual result and observed price reaction support that same direction; return WAIT when it is not confirmed. Never suggest an opposite replacement trade or new Entry/SL/TP levels. "
+      "For POST_NEWS, validate only the already-stored pre-news direction using completed 15-minute reaction and 1-hour/4-hour structure. You are NOT creating a new trade: return BUY or SELL only when the actual result and observed price reaction support that same direction; return WAIT when it is not confirmed. Never suggest an opposite replacement trade or new Entry/SL/TP levels. "
       "Set severe_conflict true only for a material contradiction that invalidates the proposed direction or makes the setup unsafe; a merely neutral/missing optional filter is NOT severe. "
       "HARD SAFETY: no signal if price data is contradictory/unstable, a safe structural stop cannot be placed, or sensible reward/risk geometry cannot be calculated. "
       "The application independently validates candle freshness and entry/stop/target geometry; do not try to bypass those checks. "
@@ -339,11 +340,14 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
         "Return every distinct support, resistance, demand, and supply zone genuinely supported by the supplied OHLC candles. "
         "If there is no defensible zone, return an empty key_zones array. The only output used by the application from this pass is key_zones."
       )
+    higher_timeframes = higher_timeframes if isinstance(higher_timeframes, dict) else {}
     data={"event":{k:event.get(k,"") for k in ("currency","title","date","time","actual","forecast","previous","impact")},
           "related_events":event.get("related_events",[]) if isinstance(event.get("related_events"),list) else [],
           "geopolitical_context":geo_input,
-          "instrument":symbol,"stage":stage,"latest_price":rows[-1]["close"],"atr_14_1m":atr(rows),
-          "candles_1m":[{"time":x["time"].isoformat(),"open":x["open"],"high":x["high"],"low":x["low"],"close":x["close"]} for x in rows[-60:]]}
+          "instrument":symbol,"stage":stage,"latest_price":rows[-1]["close"],"atr_14_15m":atr(rows),
+          "candles_15m":[{"time":x["time"].isoformat(),"open":x["open"],"high":x["high"],"low":x["low"],"close":x["close"]} for x in rows[-80:]],
+          "candles_1h":[{"time":x["time"].isoformat(),"open":x["open"],"high":x["high"],"low":x["low"],"close":x["close"]} for x in higher_timeframes.get("1h",[])][-60:],
+          "candles_4h":[{"time":x["time"].isoformat(),"open":x["open"],"high":x["high"],"low":x["low"],"close":x["close"]} for x in higher_timeframes.get("4h",[])][-60:]}
     factor_enum=["PRICE_STRUCTURE","MOMENTUM","EVENT_REACTION","TREND_ALIGNMENT","VOLATILITY_QUALITY","SUPPORT_RESISTANCE","GEOPOLITICAL_CONTEXT"]
     # Keep the Gemini structured-output contract deliberately small and simple.
     # Direction, relevance and confidence are validated and normalised server-side.
@@ -637,6 +641,48 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None):
         note="No reliable directional setup is present; WAIT remains the correct result."
     assessment["reasons"]=(assessment["reasons"][:3]+[note[:220]])
     return assessment
+
+def trade_limit_levels(rows, signal, key_zones):
+    """Create only a pullback LIMIT from a verified higher-timeframe reaction zone."""
+    if not rows or signal not in ("BUY", "SELL") or not isinstance(key_zones, list):
+        return None
+    volatility = atr(rows)
+    if not math.isfinite(volatility) or volatility <= 0:
+        return None
+    price = float(rows[-1]["close"])
+    candidates = []
+    for zone in key_zones:
+        try:
+            lower, upper = float(zone["lower"]), float(zone["upper"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        kind = str(zone.get("kind", "")).upper()
+        if signal == "BUY" and kind in ("SUPPORT", "DEMAND") and upper < price:
+            candidates.append((price-upper, lower, upper))
+        elif signal == "SELL" and kind in ("RESISTANCE", "SUPPLY") and lower > price:
+            candidates.append((lower-price, lower, upper))
+    if not candidates:
+        return None
+    _, lower, upper = min(candidates, key=lambda x:x[0])
+    entry = (lower+upper)/2.0
+    if signal == "BUY":
+        stop = lower-volatility*0.30
+        risk = entry-stop
+        order_type = "BUY_LIMIT"
+        tp1, tp2 = entry+risk*1.5, entry+risk*2.5
+    else:
+        stop = upper+volatility*0.30
+        risk = stop-entry
+        order_type = "SELL_LIMIT"
+        tp1, tp2 = entry-risk*1.5, entry-risk*2.5
+    if risk <= 0 or risk < volatility*MIN_NEWS_STOP_ATR or risk > volatility*MAX_NEWS_STOP_ATR:
+        return None
+    if abs(price-entry) < volatility*0.15:
+        return None
+    return {"entry":fmt(entry),"stop_loss":fmt(stop),"take_profit_1":fmt(tp1),
+            "take_profit_2":fmt(tp2),"entry_reached":False,"late_entry":False,
+            "current_price":fmt(price),"order_type":order_type}
+
 
 def trade_levels(rows,signal):
     volatility=atr(rows)
@@ -1096,7 +1142,7 @@ def _build_pre_news_setup(user_id, event, symbol, rows, event_dt, claim, precomp
     geo = shared_geo if isinstance(shared_geo, dict) else get_geopolitical_context(event["currency"])
     outlook = precomputed_outlook if isinstance(precomputed_outlook, dict) else ai_assess(event, symbol, "PRE_NEWS", rows, geo)
     signal = outlook["signal"]
-    levels = trade_levels(rows, signal) if signal in ("BUY", "SELL") and outlook["setup_qualified"] else None
+    levels = trade_limit_levels(rows, signal, outlook.get("key_zones", [])) if signal in ("BUY", "SELL") and outlook["setup_qualified"] else None
     current_price = rows[-1]["close"]
     order_type = "NONE"
     status = "DIRECTIONAL_BIAS_ONLY"
@@ -1111,13 +1157,12 @@ def _build_pre_news_setup(user_id, event, symbol, rows, event_dt, claim, precomp
             "No pending order is staged. Wait for fresh post-news evidence; do not chase the move."
         )
     if levels:
-        order_type = _order_type(signal, levels["entry"], current_price)
-        if order_type in ("BUY_STOP", "BUY_LIMIT", "SELL_STOP", "SELL_LIMIT"):
+        order_type = str(levels.get("order_type", "NONE"))
+        if order_type in ("BUY_LIMIT", "SELL_LIMIT"):
             status = "STAGED"
             warning = (
-                "PRE-NEWS CONDITIONAL PLAN ONLY — DO NOT PLACE THIS ORDER BEFORE RELEASE. "
-                "Wait for the POST-NEWS CONFIRMED result, then verify the live broker quote, spread and stop distance. "
-                "LM Analyzer never submits or manages broker orders."
+                "PRE-NEWS CONDITIONAL LIMIT PLAN — not a guaranteed fill or outcome. Verify the live broker quote, spread and stop distance before placement. "
+                "Cancel if price reaches entry before placement or structure invalidates. LM Analyzer never submits broker orders."
             )
         else:
             levels = None
@@ -1301,8 +1346,8 @@ def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_ass
     event_dt = parse_event_dt(event)
     now = _now()
     event_key = _event_key(event, event_dt)
-    signal_time = event_dt - timedelta(minutes=5)
-    event_confirmation_start = event_dt + timedelta(minutes=5)
+    signal_time = event_dt - timedelta(hours=1)
+    event_confirmation_start = event_dt + timedelta(minutes=15)
 
     stored = _load_setup(user_id, event_key, symbol)
     if stored and stored.get("setup_status") != "GENERATING":
@@ -1314,11 +1359,11 @@ def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_ass
         return {
             "instrument": symbol, "event_title": event["title"], "event_currency": event["currency"],
             "stage": "PRE_NEWS_SCHEDULED", "signal": "UPCOMING", "confidence": 0,
-            "headline": "PRE-NEWS SIGNAL IN {}".format(max(0, int((signal_time-now).total_seconds()))),
-            "setup_status": "WAITING_FOR_T_MINUS_5", "order_type": "NONE",
+            "headline": "NO ENTRY FETCHED CURRENTLY",
+            "setup_status": "WAITING_FOR_T_MINUS_60", "order_type": "NONE",
             "seconds_until_signal": max(0, int((signal_time-now).total_seconds())),
             "event_at": _iso(event_dt),
-            "warning": "Live AI chart-zone review is available before T-5. The directional news signal and any trade levels remain scheduled for T-5.",
+            "warning": "No entry is generated more than one hour before the event. Recheck during the final 60-minute window.",
             "current_price": fmt(rows[-1]["close"]), "market_data_age_seconds": market_age,
             "key_zones": zone_snapshot.get("key_zones", []),
             "key_zones_status": zone_snapshot.get("key_zones_status", "NOT_ANALYSED"),
@@ -1424,8 +1469,28 @@ class handler(BaseHTTPRequestHandler):
             currency=str(event.get("currency") or "").upper()
             if symbol not in RELATED.get(currency,set()):
                 raise ValueError("This instrument is not related to the selected event currency.")
-            rows,age=validate_candles(payload.get("candles"),payload.get("market_data_updated_at"),payload.get("market_data_stale",False))
-            output=assess_news_lifecycle(user,event,symbol,rows,age)
+            event_dt=parse_event_dt(event)
+            if _now() < event_dt-timedelta(hours=1):
+                seconds=max(0,int((event_dt-timedelta(hours=1)-_now()).total_seconds()))
+                json_response(self,200,{"instrument":symbol,"event_title":event["title"],"event_currency":currency,
+                    "stage":"PRE_NEWS_SCHEDULED","signal":"UPCOMING","confidence":0,
+                    "setup_status":"WAITING_FOR_T_MINUS_60","order_type":"NONE",
+                    "headline":"NO ENTRY FETCHED CURRENTLY","seconds_until_signal":seconds,
+                    "event_at":_iso(event_dt),"warning":"No entry is fetched until the event enters its final one-hour window."}); return
+            from handlers.market_candles import _candles
+            from service_cache import claim_provider_credits
+            api_key=os.environ.get("TWELVE_DATA_API_KEY","").strip()
+            bundle={}
+            for interval in ("15min","1h","4h"):
+                if claim_provider_credits(1,credit_limit=8,window_seconds=60)<1:
+                    raise RuntimeError("The shared market-data credit allowance is temporarily used. Retry shortly.")
+                candle_data=_candles(symbol,interval,api_key)
+                bundle[interval],interval_age=validate_candles(candle_data.get("candles"),candle_data.get("updated_at"),False,interval)
+                if interval=="15min": age=interval_age
+            rows=bundle["15min"]
+            geo=get_geopolitical_context(currency)
+            outlook=ai_assess(event,symbol,"PRE_NEWS",rows,geo,{"1h":bundle["1h"],"4h":bundle["4h"]}) if _now()<event_dt else None
+            output=assess_news_lifecycle(user,event,symbol,rows,age,precomputed_assessment=outlook,shared_geo=geo)
             output.setdefault("market_data_age_seconds", age)
             output.setdefault("current_price", fmt(rows[-1]["close"]))
             output.setdefault("warning", "News signals are conditional and never guarantee a market outcome.")
