@@ -501,7 +501,7 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertAlmostEqual(checked["take_profit_2_price"], 1.098375)
         self.assertEqual(checked["risk_reward"], "1:1.6")
 
-    def test_waiting_without_a_nearby_confirmed_swing_keeps_levels_unavailable(self):
+    def test_waiting_without_swing_pivot_uses_completed_range_extreme(self):
         data = market_context()
         data["timeframes"]["15M"]["recent_swing_low"] = None
         result = buy_result(
@@ -521,12 +521,15 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(checked["signal"], "BUY")
         self.assertEqual(checked["setup_status"], "WAITING")
         self.assertEqual(checked["order_type"], "WAIT")
-        self.assertEqual(checked["market_validation_status"], "WAITING_NO_REFERENCE_LEVELS")
-        self.assertEqual(checked["entry"], "")
-        self.assertEqual(checked["stop_loss"], "")
-        self.assertEqual(checked["take_profit_1"], "")
-        self.assertEqual(checked["take_profit_2"], "")
-        self.assertEqual(checked["risk_reward"], "")
+        self.assertEqual(checked["market_validation_status"], "PASSED")
+        self.assertAlmostEqual(checked["entry_price"], 1.0995)
+        self.assertAlmostEqual(checked["stop_price"], 1.09865)
+        self.assertAlmostEqual(checked["take_profit_1_price"], 1.10086)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.101625)
+        self.assertTrue(all(checked[key] for key in (
+            "entry", "stop_loss", "take_profit_1", "take_profit_2", "risk_reward"
+        )))
+        self.assertTrue(any("CONDITIONAL LEVELS CALCULATED" in item for item in checked["warnings"]))
 
     def test_waiting_complete_core_levels_gets_tp2_calculated(self):
         result = buy_result(
