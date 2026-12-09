@@ -564,6 +564,25 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(quote["ask"], 4210.60)
         self.assertEqual(quote["age_seconds"], 30)
 
+    def test_live_quote_waits_for_another_invocation_to_publish_first_quote(self):
+        now = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
+        quote_payload = {
+            "symbol": "XAU/USD",
+            "price": "4210.50",
+            "bid": "4210.40",
+            "ask": "4210.60",
+            "quote_at": "2026-12-09T11:59:30Z",
+        }
+        empty_row = {"payload": {}, "updated_at": "2026-12-09T12:00:00Z"}
+        ready_row = {"payload": quote_payload, "updated_at": "2026-12-09T12:00:00Z"}
+        with patch.dict("os.environ", {"TWELVE_DATA_API_KEY": "test-key"}), \\
+             patch("handlers.chart_market_validation.read_shared_cache", side_effect=[empty_row, ready_row]), \\
+             patch("handlers.chart_market_validation.claim_shared_cache_refresh", return_value=False), \\
+             patch("handlers.chart_market_validation.time.sleep"):
+            quote = _load_live_quote("XAUUSD", now)
+        self.assertEqual(quote["price"], 4210.50)
+        self.assertEqual(quote["age_seconds"], 30)
+
     def test_stale_live_quote_is_rejected_instead_of_using_old_candle_close(self):
         now = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
         response = MagicMock()
