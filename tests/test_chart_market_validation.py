@@ -598,6 +598,79 @@ class ChartMarketValidationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "stale"):
                 _load_live_quote("XAUUSD", now)
 
+    def test_candle_only_validation_returns_conditional_levels_without_live_quote(self):
+        data = market_context()
+        data["status"] = "CANDLES_READY"
+        data["reference_price"] = 3833.0847
+        data["as_of"] = "2026-12-09T22:00:00Z"
+        data["message"] = "The latest live quote is stale or has an invalid timestamp."
+        frame = data["timeframes"]["15M"]
+        frame["atr14"] = 30.58253928571425
+        frame["trend"] = "BULLISH"
+        frame["recent_swing_low"] = {"price": 3822.7761}
+
+        result = buy_result(
+            setup_status="WAITING",
+            order_type="WAIT",
+            observed_current_price=3833.06,
+            entry_price=0,
+            stop_price=0,
+            take_profit_1_price=0,
+            take_profit_2_price=0,
+            entry="",
+            stop_loss="",
+            take_profit_1="",
+            take_profit_2="",
+            risk_reward="",
+        )
+        checked = validate_chart_analysis(result, data, "SCALP")
+
+        self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["setup_status"], "WAITING")
+        self.assertEqual(checked["order_type"], "WAIT")
+        self.assertEqual(checked["market_data_status"], "CANDLES_READY")
+        self.assertEqual(checked["market_validation_status"], "CANDLE_ONLY_CONDITIONAL")
+        self.assertAlmostEqual(checked["entry_price"], 3822.7761)
+        self.assertAlmostEqual(checked["stop_price"], 3796.7809416071427)
+        self.assertAlmostEqual(checked["take_profit_1_price"], 3864.3687534285714)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 3887.763998321428)
+        self.assertTrue(all(checked[key] for key in (
+            "entry", "stop_loss", "take_profit_1", "take_profit_2", "risk_reward"
+        )))
+        self.assertTrue(any("CANDLE-ONLY CONDITIONAL LEVELS" in item for item in checked["warnings"]))
+
+    def test_chart_market_context_preserves_fresh_candles_when_quote_is_stale(self):
+        now = datetime.now(timezone.utc)
+        frame_4h = {
+            "as_of": "2026-12-09T20:00:00Z",
+            "close": 4200.0,
+            "atr14": 10.0,
+            "trend": "BULLISH",
+            "recent_swing_high": {"price": 4210.0},
+            "recent_swing_low": {"price": 4190.0},
+            "candles": [],
+        }
+        frame_15m = {
+            "as_of": "2026-12-09T21:45:00Z",
+            "close": 4201.0,
+            "atr14": 2.0,
+            "trend": "BULLISH",
+            "recent_swing_high": {"price": 4205.0},
+            "recent_swing_low": {"price": 4198.0},
+            "candles": [],
+        }
+        quote_error = RuntimeError("The latest live quote is stale or has an invalid timestamp.")
+        with patch.dict("os.environ", {"TWELVE_DATA_API_KEY": "test-key"}), \
+             patch("handlers.chart_market_validation._timeframe_context", side_effect=[frame_4h, frame_15m]), \
+             patch("handlers.chart_market_validation._load_live_quote", side_effect=quote_error):
+            context = build_chart_market_context("XAUUSD")
+
+        self.assertEqual(context["status"], "CANDLES_READY")
+        self.assertEqual(context["reference_price"], 4201.0)
+        self.assertEqual(context["timeframes"]["4H"], frame_4h)
+        self.assertEqual(context["timeframes"]["15M"], frame_15m)
+        self.assertIn("stale", context["message"])
+
     def test_chart_market_context_uses_live_quote_not_completed_candle_close(self):
         now = datetime.now(timezone.utc)
         frame = {
