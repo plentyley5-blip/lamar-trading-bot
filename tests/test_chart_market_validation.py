@@ -497,13 +497,7 @@ class ChartMarketValidationTests(unittest.TestCase):
             "ask": "4210.60",
             "last_update_at": "2026-12-09T11:59:30Z",
         }).encode()
-        with patch.dict("os.environ", {"TWELVE_DATA_API_KEY": "test-key"}), \\
-             patch("handlers.chart_market_validation.read_shared_cache", return_value=None), \\
-             patch("handlers.chart_market_validation.claim_shared_cache_refresh", return_value=True), \\
-             patch("handlers.chart_market_validation.claim_provider_credits", return_value=1), \\
-             patch("handlers.chart_market_validation.write_shared_cache"), \\
-             patch("handlers.chart_market_validation.release_shared_cache_refresh"), \\
-             patch("handlers.chart_market_validation.urllib.request.urlopen", return_value=response):
+        with patch.dict("os.environ", {"TWELVE_DATA_API_KEY": "test-key"}), patch("handlers.chart_market_validation.read_shared_cache", return_value=None), patch("handlers.chart_market_validation.claim_shared_cache_refresh", return_value=True), patch("handlers.chart_market_validation.claim_provider_credits", return_value=1), patch("handlers.chart_market_validation.write_shared_cache"), patch("handlers.chart_market_validation.release_shared_cache_refresh"), patch("handlers.chart_market_validation.urllib.request.urlopen", return_value=response):
             quote = _load_live_quote("XAUUSD", now)
         self.assertEqual(quote["price"], 4210.50)
         self.assertEqual(quote["bid"], 4210.40)
@@ -518,13 +512,7 @@ class ChartMarketValidationTests(unittest.TestCase):
             "close": "4210.50",
             "last_update_at": "2026-12-09T11:50:00Z",
         }).encode()
-        with patch.dict("os.environ", {"TWELVE_DATA_API_KEY": "test-key"}), \\
-             patch("handlers.chart_market_validation.read_shared_cache", return_value=None), \\
-             patch("handlers.chart_market_validation.claim_shared_cache_refresh", return_value=True), \\
-             patch("handlers.chart_market_validation.claim_provider_credits", return_value=1), \\
-             patch("handlers.chart_market_validation.write_shared_cache"), \\
-             patch("handlers.chart_market_validation.release_shared_cache_refresh"), \\
-             patch("handlers.chart_market_validation.urllib.request.urlopen", return_value=response):
+        with patch.dict("os.environ", {"TWELVE_DATA_API_KEY": "test-key"}), patch("handlers.chart_market_validation.read_shared_cache", return_value=None), patch("handlers.chart_market_validation.claim_shared_cache_refresh", return_value=True), patch("handlers.chart_market_validation.claim_provider_credits", return_value=1), patch("handlers.chart_market_validation.write_shared_cache"), patch("handlers.chart_market_validation.release_shared_cache_refresh"), patch("handlers.chart_market_validation.urllib.request.urlopen", return_value=response):
             with self.assertRaisesRegex(RuntimeError, "stale"):
                 _load_live_quote("XAUUSD", now)
 
@@ -544,9 +532,7 @@ class ChartMarketValidationTests(unittest.TestCase):
             "as_of": now.isoformat().replace("+00:00", "Z"),
             "age_seconds": 0, "spread": 0.2,
         }
-        with patch.dict("os.environ", {"TWELVE_DATA_API_KEY": "test-key"}), \\
-             patch("handlers.chart_market_validation._timeframe_context", return_value=frame), \\
-             patch("handlers.chart_market_validation._load_live_quote", return_value=quote):
+        with patch.dict("os.environ", {"TWELVE_DATA_API_KEY": "test-key"}), patch("handlers.chart_market_validation._timeframe_context", return_value=frame), patch("handlers.chart_market_validation._load_live_quote", return_value=quote):
             context = build_chart_market_context("XAUUSD")
         self.assertEqual(context["reference_price"], 4212.5)
         self.assertEqual(context["price_basis"], "timestamped Twelve Data quote; not the user's broker bid/ask")
