@@ -690,7 +690,31 @@ def validate_chart_analysis(result, market_context, trade_focus):
         return _validate_screenshot_only(result, market_context)
     if data_status != "READY":
         message = str(market_context.get("message") or "No fresh independent market reference is available.")
-        return _reject(result, message + " Refresh the market feed and analyse again; no actionable trade is issued.", "UNAVAILABLE")
+        signal = str(result.get("signal") or "").upper()
+        setup = str(result.get("setup_status") or "").upper()
+        if signal in {"BUY", "SELL"} and setup in {"READY", "WAITING", "LATE ENTRY"}:
+            # A provider outage must not erase a valid screenshot-based
+            # directional read or turn its confidence into zero. It only
+            # prevents price verification and executable order construction.
+            result["setup_status"] = "WAITING"
+            result["order_type"] = "WAIT"
+            _clear_levels(result)
+            warnings = result.get("warnings")
+            if not isinstance(warnings, list):
+                warnings = []
+            warning = (
+                "DIRECTIONAL READ ONLY — independent market data is unavailable. "
+                "The chart-based direction is retained, but exact levels and any "
+                "executable order are withheld until a fresh quote and candle feed return."
+            )
+            if warning not in warnings:
+                warnings.append(warning)
+            result["warnings"] = warnings
+            result["market_validation_status"] = "DIRECTIONAL_ONLY_UNAVAILABLE"
+            result["market_validation_reasons"] = [message]
+            result["explanation"] = (str(result.get("explanation") or "").strip() + " " + warning + " " + message).strip()
+            return result
+        return _reject(result, message + " No directional setup was confirmed from the screenshots; no actionable trade is issued.", "UNAVAILABLE")
 
     frames = market_context.get("timeframes") or {}
     frame_4h = frames.get("4H") or {}
