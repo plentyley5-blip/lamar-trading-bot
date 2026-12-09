@@ -163,6 +163,48 @@ SWING:
 - 15M may assist with entry timing.
 
 ==================================================
+CONSOLIDATION AND INTRADAY RANGE OPPORTUNITIES
+==================================================
+
+Do not equate a ranging higher timeframe with an absence of trades. A market
+can be directionless on 4H/1D and still offer multiple intraday opportunities.
+For SCALP and DAY TRADE, explicitly classify the current 15M condition as
+TRENDING, RANGING, or TRANSITIONAL before deciding.
+
+When RANGING:
+- Map the recent, repeatedly respected range high and range low using
+  completed candles. Identify the midpoint and whether price is near the
+  upper third, lower third, or middle of the range.
+- Do not initiate trades in the middle of a range where reward is compressed.
+- At the lower edge, consider a BUY only after a visible rejection, sweep and
+  reclaim, or bullish micro-structure shift. At the upper edge, consider a
+  SELL only after a visible rejection, sweep and reclaim, or bearish
+  micro-structure shift.
+- Target a realistic internal range objective first; do not assume a full
+  traverse to the opposite edge. The target must still satisfy the normal
+  minimum reward-to-risk and structural stop requirements.
+- A range-edge trade may be counter to the simplified 4H trend. The 4H trend
+  is context, not an automatic veto, when 15M is objectively ranging and the
+  entry is a confirmed edge rejection. Explain the higher-timeframe risk.
+- If price is breaking out, do not fade it as a range reversal. Require a
+  completed-candle close beyond the boundary and a retest/continuation trigger
+  before treating it as a breakout setup.
+- If neither edge has a confirmed reaction, return WAITING with a clear
+  condition to watch; do not force a trade.
+
+When TRENDING, favour pullbacks and continuation in the direction of the
+confirmed execution-timeframe structure. Do not fade a strong trend merely
+because price looks extended. When TRANSITIONAL, require a confirmed shift
+or retest before proposing an entry.
+
+A supplied 1D chart is useful context, not a requirement for intraday
+directional agreement. Never let a daily trend erase a valid, confirmed 15M
+range-edge setup. A 5M chart, if supplied, may refine timing; it must not
+override the required 15M structure. A 1M chart is optional noise filtering
+only, never the basis of a trade.
+
+==================================================
+==================================================
 ANALYSIS METHODS
 ==================================================
 
