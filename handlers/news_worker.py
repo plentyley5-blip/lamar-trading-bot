@@ -16,7 +16,7 @@ from api.user_security import get_supabase_service_key, get_supabase_url, get_ow
 from handlers.news import fetch as fetch_calendar
 from handlers.news_signal import (
     RELATED, TZ, parse_event_dt, verify_event, validate_candles,
-    ai_assess, assess_news_lifecycle
+    ai_assess, assess_news_lifecycle, _event_key as setup_event_key
 )
 from handlers.geopolitical_context import get_geopolitical_context
 from handlers.market_candles import _candles
@@ -189,8 +189,9 @@ def _assess(job):
     if stage not in ("PRE_NEWS", "POST_NEWS"):
         raise ValueError("Invalid scheduled news stage.")
 
+    selected_event_key = setup_event_key(event, parse_event_dt(event))
     setup_query = urllib.parse.urlencode({
-        "select": "user_id", "event_key": "eq." + str(job.get("event_key", "")),
+        "select": "user_id", "event_key": "eq." + selected_event_key,
         "instrument": "eq." + symbol, "setup_status": "eq.STAGED", "limit": "1000",
     })
     saved_setups = _request("GET", "/rest/v1/lm_news_trade_setups?" + setup_query)
