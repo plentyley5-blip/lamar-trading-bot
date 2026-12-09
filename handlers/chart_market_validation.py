@@ -478,7 +478,17 @@ def _derive_waiting_reference_levels(result, signal, current, swing, atr, max_pe
     anchor_key = "recent_swing_low" if side == "BUY" else "recent_swing_high"
     anchor = _price((swing.get(anchor_key) or {}).get("price"))
     if anchor is None:
-        return False
+        # Use the extreme of the last 12 completed execution candles when
+        # no three-candle pivot exists. This remains conditional planning
+        # only; all distance, ATR, stop-buffer and R:R checks still apply.
+        bars = swing.get("candles") if isinstance(swing.get("candles"), list) else []
+        recent = [bar for bar in bars[-12:] if isinstance(bar, dict)]
+        field = "low" if side == "BUY" else "high"
+        values = [_price(bar.get(field)) for bar in recent]
+        values = [value for value in values if value is not None]
+        if not values:
+            return False
+        anchor = min(values) if side == "BUY" else max(values)
     distance = abs(current - anchor)
     if distance <= 0 or distance > max_pending_distance:
         return False
@@ -871,6 +881,11 @@ def validate_chart_analysis(result, market_context, trade_focus):
     required_structure_buffer = _MIN_STRUCTURE_BUFFER_ATR * execution_atr
     if signal == "BUY":
         swing_low = _price((swing.get("recent_swing_low") or {}).get("price"))
+        if swing_low is None:
+            bars = swing.get("candles") if isinstance(swing.get("candles"), list) else []
+            lows = [_price(bar.get("low")) for bar in bars[-12:] if isinstance(bar, dict)]
+            lows = [value for value in lows if value is not None]
+            swing_low = min(lows) if lows else None
         if swing_low is None or stop > swing_low - required_structure_buffer + 1e-9:
             return _reject(
                 result,
@@ -879,6 +894,11 @@ def validate_chart_analysis(result, market_context, trade_focus):
             )
     else:
         swing_high = _price((swing.get("recent_swing_high") or {}).get("price"))
+        if swing_high is None:
+            bars = swing.get("candles") if isinstance(swing.get("candles"), list) else []
+            highs = [_price(bar.get("high")) for bar in bars[-12:] if isinstance(bar, dict)]
+            highs = [value for value in highs if value is not None]
+            swing_high = max(highs) if highs else None
         if swing_high is None or stop < swing_high + required_structure_buffer - 1e-9:
             return _reject(
                 result,
