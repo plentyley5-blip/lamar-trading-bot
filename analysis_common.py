@@ -328,9 +328,15 @@ stop closer, widen risk, reduce the reward-to-risk floor, or chase price to
 make the signal appear actionable. Do not express an unmeasured numeric
 probability that price will revisit an entry.
 
-For WAITING, use LIMIT or STOP only when the above timing evidence exists;
-otherwise use WAIT and provide no entry/SL/TP levels. For LATE ENTRY, the
-original entry has already passed. Offer a fresh second-chance LIMIT/STOP only
+For WAITING, use LIMIT or STOP only when the above timing evidence exists.
+When direction and structural levels remain valid but entry timing is not met,
+use setup_status WAITING and order_type WAIT, and include exact conditional
+entry, stop, TP1 and TP2 planning levels only when each is structurally
+defensible and passes the same geometry and risk rules as an order. State the
+trigger condition and clearly label these as reference levels only; WAIT is
+not an active or pending order. If any level cannot be defended exactly, leave
+that field empty and its numeric field at 0. Never return literal N/A.
+For LATE ENTRY, the original entry has already passed. Offer a fresh second-chance LIMIT/STOP only
 if a distinct nearby pullback or continuation trigger is supported by current
 visible structure. Label it as a NEW pending entry, state that the original
 opportunity was missed, and never suggest a market entry. If no valid
@@ -573,12 +579,12 @@ setup_status MUST be one of: READY, WAITING, LATE ENTRY, INVALID, NO_SETUP.
 order_type MUST be one of: MARKET, LIMIT, STOP, WAIT, NONE.
 
 READY: the latest visible price is inside the valid entry area and confirmation is complete; use MARKET only when that is genuinely true.
-WAITING: the setup is valid but its pullback/retest/breakout confirmation has not occurred; use LIMIT or STOP only when a defensible pending level exists, otherwise WAIT.
+WAITING: the setup is directionally valid but its entry trigger or confirmation is still outstanding. Use LIMIT or STOP only when a defensible pending order is supported. If no order is justified but exact conditional planning levels remain defensible and pass every risk check, use order_type WAIT and return those levels as references only; otherwise leave them empty.
 LATE ENTRY: price has already moved away from the original entry. Never use MARKET. A fresh LIMIT/STOP is allowed only when a separate, structurally justified second-chance entry exists. Otherwise use WAIT and state that no order should be placed.
 INVALID: the setup has been structurally invalidated.
 NO_SETUP: no coherent setup can be justified from the supplied charts.
 
-For WAITING, a LIMIT/STOP order must include a defensible entry, stop and at least TP1; a mere touch of a zone is not automatically LATE ENTRY when a valid retest/confirmation is still pending. For LATE ENTRY, if no valid second-chance pending level exists, use WAIT and clearly warn that the original entry has passed. For INVALID and NO_SETUP, order_type MUST be NONE and signal MUST be NO TRADE. Do not place or suggest an order from unreadable prices or poor-quality charts.
+For WAITING LIMIT/STOP orders, include a defensible entry, stop and at least TP1. A WAIT response is never an order; it may include exact conditional planning levels only when they independently satisfy all structural and risk checks. Never use N/A as a price. A mere touch of a zone is not automatically LATE ENTRY when a valid retest/confirmation is still pending. For LATE ENTRY, if no valid second-chance pending level exists, use WAIT and clearly warn that the original entry has passed. For INVALID and NO_SETUP, order_type MUST be NONE and signal MUST be NO TRADE. Do not place or suggest an order from unreadable prices or poor-quality charts.
 
 Return ONLY valid JSON matching the supplied schema.
 
@@ -1283,7 +1289,7 @@ def create_background_response(
         "For DAY TRADE, combine 4H context with 15M confirmation.\n"
         "For SWING, make the 4H chart the primary structural timeframe and provide a multi-session holding horizon, not a scalp.\n"
         "Identify confirmed/developing classical chart patterns and use Candle Range Theory only when a clear higher-timeframe range sweep and close-back-inside are visible.\n"
-        "ENTRY TIMING OVERRIDE: do not assume any old zone will be revisited. For LIMIT, require a nearby confirmed execution-timeframe swing/structure anchor and evidence that the latest closed candles are already pulling back toward it (or that price is already very close). For STOP, require a nearby unbroken 12-candle range boundary with the trigger just beyond that boundary. If these conditions are not visible in the supplied completed candles, use WAIT and clear all entry/SL/TP levels. Never make up a probability of a return.\n"
+        "ENTRY TIMING OVERRIDE: do not assume any old zone will be revisited. For LIMIT, require a nearby confirmed execution-timeframe swing/structure anchor and evidence that the latest closed candles are already pulling back toward it (or that price is already very close). For STOP, require a nearby unbroken 12-candle range boundary with the trigger just beyond that boundary. If these conditions are not visible in the supplied completed candles, use WAIT, never place or stage an order, and include exact conditional planning levels only when they remain structurally defensible and pass every risk check. Clearly say what confirmation is still required; otherwise leave unsupported levels empty. Never make up a probability of a return.\n"
         "Do not automatically return NO TRADE.\n"
         "Return the strongest justified decision: BUY, SELL, or NO TRADE."
     )
@@ -1769,6 +1775,13 @@ def parse_completed_response(
     stop_price = _safe_price(result.get("stop_price"))
     tp1_price = _safe_price(result.get("take_profit_1_price"))
     tp2_price = _safe_price(result.get("take_profit_2_price"))
+
+    def _display_price_value(value, exact_price):
+        label = _clean_string(value)
+        if label.upper() in {"N/A", "NA", "NONE", "NOT AVAILABLE", "UNKNOWN", "—", "-"}:
+            return format(exact_price, ".10g") if exact_price > 0 else ""
+        return label
+
     if chart_quality_status == "UNUSABLE":
         details = "; ".join(chart_quality_issues) or "The required screenshot(s) are not clear enough to read candles and price levels reliably."
         warning = (
@@ -1991,32 +2004,16 @@ def parse_completed_response(
         "take_profit_2_price": tp2_price,
 
         "entry":
-            _clean_string(
-                result.get(
-                    "entry"
-                )
-            ),
+            _display_price_value(result.get("entry"), entry_price),
 
         "stop_loss":
-            _clean_string(
-                result.get(
-                    "stop_loss"
-                )
-            ),
+            _display_price_value(result.get("stop_loss"), stop_price),
 
         "take_profit_1":
-            _clean_string(
-                result.get(
-                    "take_profit_1"
-                )
-            ),
+            _display_price_value(result.get("take_profit_1"), tp1_price),
 
         "take_profit_2":
-            _clean_string(
-                result.get(
-                    "take_profit_2"
-                )
-            ),
+            _display_price_value(result.get("take_profit_2"), tp2_price),
 
         "risk_reward":
             _clean_string(

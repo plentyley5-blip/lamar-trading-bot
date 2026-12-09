@@ -429,14 +429,26 @@ def _entry_timing_evidence(frame, signal, current, atr):
     }
 
 
-def _withhold_pending_entry(result, reason, status="ENTRY_TIMING_NOT_CONFIRMED"):
-    """Keep the directional view but do not publish an unsubstantiated order."""
+def _withhold_pending_entry(
+    result, reason, status="ENTRY_TIMING_NOT_CONFIRMED",
+    retain_reference_levels=False,
+):
+    """Withhold an order; retain only already-validated conditional levels when requested."""
     result["setup_status"] = "WAITING"
     result["order_type"] = "WAIT"
-    _clear_levels(result)
+    if not retain_reference_levels:
+        _clear_levels(result)
     warnings = result.get("warnings")
     if not isinstance(warnings, list):
         warnings = []
+    if retain_reference_levels:
+        conditional_note = (
+            "CONDITIONAL LEVELS ONLY — NOT AN ORDER: these validated prices are "
+            "planning references. Do not place or stage an order until the stated "
+            "entry confirmation occurs; recheck all levels against the live chart."
+        )
+        if conditional_note not in warnings:
+            warnings.append(conditional_note)
     warning = "ENTRY TIMING — NO PENDING ORDER ISSUED: " + reason
     if warning not in warnings:
         warnings.append(warning)
@@ -494,9 +506,9 @@ def validate_chart_analysis(result, market_context, trade_focus):
         result["market_validation_status"] = "NOT_ACTIONABLE"
         result["market_validation_reasons"] = []
         return result
-    if order_type not in {"MARKET", "LIMIT", "STOP"}:
+    if order_type not in {"MARKET", "LIMIT", "STOP", "WAIT"}:
         result["market_validation_status"] = "WAITING"
-        result["market_validation_reasons"] = ["The AI did not propose a fully specified executable order."]
+        result["market_validation_reasons"] = ["No executable order was proposed."]
         return result
 
     # If the visible chart's stated current price is materially different from
@@ -557,6 +569,13 @@ def validate_chart_analysis(result, market_context, trade_focus):
     target = _price(result.get("take_profit_1_price"))
     target2 = _price(result.get("take_profit_2_price"))
     if None in (entry, stop, target):
+        if order_type == "WAIT":
+            _clear_levels(result)
+            result["market_validation_status"] = "WAITING_NO_REFERENCE_LEVELS"
+            result["market_validation_reasons"] = [
+                "No complete set of exact, defensible conditional planning levels was supplied; no order is available."
+            ]
+            return result
         return _reject(result, "The proposed entry, stop and TP1 must all be exact numeric prices.", "MISSING_LEVELS")
 
     if signal == "BUY" and not (stop < entry < target):
@@ -661,6 +680,7 @@ def validate_chart_analysis(result, market_context, trade_focus):
                 return _withhold_pending_entry(
                     result,
                     "The latest completed candles do not show an active pullback toward the proposed limit zone. Do not assume price will return; wait for a fresh retest or a nearby continuation trigger.",
+                    retain_reference_levels=True,
                 )
 
         elif order_type == "STOP":
@@ -681,6 +701,18 @@ def validate_chart_analysis(result, market_context, trade_focus):
 
     result["observed_current_price"] = current
     result["risk_reward"] = "1:{}".format(round(ratio, 2))
+    if order_type == "WAIT":
+        warnings = result.get("warnings")
+        if not isinstance(warnings, list):
+            warnings = []
+        conditional_note = (
+            "CONDITIONAL LEVELS ONLY — NOT AN ORDER: do not place or stage an "
+            "order until the stated entry confirmation occurs; recheck all levels "
+            "against the live chart."
+        )
+        if conditional_note not in warnings:
+            warnings.append(conditional_note)
+        result["warnings"] = warnings
     result["market_validation_status"] = "PASSED"
     result["market_validation_reasons"] = [
         "Reference price and timestamps verified against completed Twelve Data candles.",
@@ -688,4 +720,8 @@ def validate_chart_analysis(result, market_context, trade_focus):
         "Stop clears the confirmed execution-timeframe swing by at least 0.15 ATR14.",
         "Stop distance is at least 0.80 ATR14 and TP1 reward-to-risk is at least 1.50R.",
     ]
+    if order_type == "WAIT":
+        result["market_validation_reasons"].append(
+            "Conditional planning levels passed validation; order_type WAIT is not executable."
+        )
     return result

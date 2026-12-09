@@ -109,6 +109,23 @@ class ChartAnalysisDecisionTests(unittest.TestCase):
         self.assertLessEqual(result["confidence"], 60)
         self.assertTrue(any("SCREENSHOT QUALITY LIMITED" in item for item in result["warnings"]))
 
+    def test_waiting_setup_shows_exact_conditional_prices_instead_of_na(self):
+        result = self.parse(self.make_result(
+            setup_status="WAITING",
+            order_type="WAIT",
+            entry="N/A",
+            stop_loss="N/A",
+            take_profit_1="N/A",
+            take_profit_2="N/A",
+        ))
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["setup_status"], "WAITING")
+        self.assertEqual(result["order_type"], "WAIT")
+        self.assertEqual(result["entry"], "1.08")
+        self.assertEqual(result["stop_loss"], "1.077")
+        self.assertEqual(result["take_profit_1"], "1.086")
+        self.assertEqual(result["take_profit_2"], "1.09")
+
     def test_late_entry_can_offer_a_valid_second_chance_pending_limit(self):
         result = self.parse(self.make_result(
             signal="SELL",
