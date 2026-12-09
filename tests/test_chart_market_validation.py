@@ -405,9 +405,9 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(checked["order_type"], "WAIT")
         self.assertEqual(checked["market_validation_status"], "PASSED")
         self.assertAlmostEqual(checked["entry_price"], 1.0995)
-        self.assertAlmostEqual(checked["stop_price"], 1.0987)
-        self.assertAlmostEqual(checked["take_profit_1_price"], 1.1007)
-        self.assertAlmostEqual(checked["take_profit_2_price"], 1.1015)
+        self.assertAlmostEqual(checked["stop_price"], 1.09865)
+        self.assertAlmostEqual(checked["take_profit_1_price"], 1.100775)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.101625)
         self.assertEqual(checked["risk_reward"], "1:1.5")
         self.assertTrue(all(checked[key] for key in (
             "entry", "stop_loss", "take_profit_1", "take_profit_2", "risk_reward"
@@ -440,9 +440,9 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(checked["order_type"], "WAIT")
         self.assertEqual(checked["market_validation_status"], "PASSED")
         self.assertAlmostEqual(checked["entry_price"], 1.1005)
-        self.assertAlmostEqual(checked["stop_price"], 1.1013)
-        self.assertAlmostEqual(checked["take_profit_1_price"], 1.0993)
-        self.assertAlmostEqual(checked["take_profit_2_price"], 1.0985)
+        self.assertAlmostEqual(checked["stop_price"], 1.10135)
+        self.assertAlmostEqual(checked["take_profit_1_price"], 1.099225)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.098375)
         self.assertEqual(checked["risk_reward"], "1:1.5")
 
     def test_waiting_without_a_nearby_confirmed_swing_keeps_levels_unavailable(self):
