@@ -655,17 +655,18 @@ def validate_chart_analysis(result, market_context, trade_focus):
     stop = _price(result.get("stop_price"))
     target = _price(result.get("take_profit_1_price"))
     target2 = _price(result.get("take_profit_2_price"))
+    if order_type == "WAIT" and setup == "WAITING" and (
+        None in (entry, stop, target) or target2 is None
+    ):
+        derived = _derive_waiting_reference_levels(
+            result, signal, current, swing, execution_atr, max_pending_distance
+        )
+        if derived:
+            entry = _price(result.get("entry_price"))
+            stop = _price(result.get("stop_price"))
+            target = _price(result.get("take_profit_1_price"))
+            target2 = _price(result.get("take_profit_2_price"))
     if None in (entry, stop, target):
-        if order_type == "WAIT" and setup == "WAITING":
-            derived = _derive_waiting_reference_levels(
-                result, signal, current, swing, execution_atr, max_pending_distance
-            )
-            if derived:
-                entry = _price(result.get("entry_price"))
-                stop = _price(result.get("stop_price"))
-                target = _price(result.get("take_profit_1_price"))
-                target2 = _price(result.get("take_profit_2_price"))
-        if None in (entry, stop, target):
             if order_type == "WAIT":
                 _clear_levels(result)
                 result["market_validation_status"] = "WAITING_NO_REFERENCE_LEVELS"
