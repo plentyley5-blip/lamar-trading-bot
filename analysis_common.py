@@ -1349,6 +1349,10 @@ def create_background_response(
     ).encode("utf-8")
 
     failures = []
+    # The shared Vercel router function has a 60-second hard ceiling. Reserve
+    # time for the independent provider instead of allowing Gemini retries to
+    # consume the entire invocation budget.
+    provider_deadline = time.monotonic() + 54.0
     model_chain = []
     if key:
         for model in (GEMINI_MODEL,) + GEMINI_FALLBACK_MODELS:
@@ -1358,7 +1362,6 @@ def create_background_response(
     # Gemini model rotation is useful for model-specific overloads, but all
     # Gemini models still share one provider and one credential/quota.
     if key:
-        total_deadline = time.monotonic() + 42.0
         for model_index, model in enumerate(model_chain):
             model_url = GEMINI_API_BASE + model + ":generateContent"
             request = urllib.request.Request(
@@ -1373,11 +1376,11 @@ def create_background_response(
             )
             attempts = 2 if model_index == 0 else 1
             for attempt in range(attempts):
-                remaining = total_deadline - time.monotonic()
-                if remaining <= 1.0:
+                remaining = provider_deadline - time.monotonic()
+                if remaining <= 22.0:
                     break
                 try:
-                    with urllib.request.urlopen(request, timeout=min(12.0, remaining)) as response:
+                    with urllib.request.urlopen(request, timeout=min(9.0, remaining - 18.0)) as response:
                         data = json.loads(response.read().decode("utf-8"))
                     if not isinstance(data, dict):
                         raise RuntimeError("Gemini returned an invalid response.")
@@ -1399,7 +1402,7 @@ def create_background_response(
                         except (TypeError, ValueError, AttributeError):
                             pass
                         delay = min(1.5, max(0.0, retry_after)) if retry_after is not None else random.uniform(0.4, 0.9)
-                        if time.monotonic() + delay + 1.0 < total_deadline:
+                        if time.monotonic() + delay + 1.0 < provider_deadline:
                             time.sleep(delay)
                             continue
                     break
@@ -1414,8 +1417,8 @@ def create_background_response(
                 except (json.JSONDecodeError, RuntimeError) as exc:
                     failures.append("Gemini {} invalid response: {}".format(model, str(exc)[:240]))
                     break
-            if time.monotonic() >= total_deadline:
-                failures.append("Gemini model rotation reached its bounded time budget.")
+            if provider_deadline - time.monotonic() <= 22.0:
+                failures.append("Gemini model rotation stopped early to preserve time for independent provider failover.")
                 break
     else:
         failures.append("Gemini skipped: GEMINI_API_KEY is not configured.")
@@ -1477,7 +1480,10 @@ def create_background_response(
             method="POST",
         )
         try:
-            with urllib.request.urlopen(openai_request, timeout=32.0) as response:
+            remaining = provider_deadline - time.monotonic()
+            if remaining <= 3.0:
+                raise TimeoutError("The shared analysis time budget was exhausted before independent-provider failover.")
+            with urllib.request.urlopen(openai_request, timeout=min(25.0, remaining - 2.0)) as response:
                 openai_data = json.loads(response.read().decode("utf-8"))
             choices = openai_data.get("choices") if isinstance(openai_data, dict) else None
             message = choices[0].get("message", {}) if isinstance(choices, list) and choices else {}
