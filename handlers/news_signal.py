@@ -352,7 +352,7 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None,higher_timeframe
     # Keep the Gemini structured-output contract deliberately small and simple.
     # Direction, relevance and confidence are validated and normalised server-side.
     schema={"type":"object","properties":{
-      "signal":{"type":"string","enum":(["BUY","SELL"] if stage=="PRE_NEWS" else ["BUY","SELL","WAIT"])},
+      "signal":{"type":"string","enum":(["BUY","SELL","WAIT"] if stage=="PRE_NEWS" else ["BUY","SELL","WAIT"])},
       "confidence":{"type":"integer"},
       "trend_structure":{"type":"string"},"event_bias":{"type":"string"},
       "confirmed_factors":{"type":"array","items":{"type":"string"}},
