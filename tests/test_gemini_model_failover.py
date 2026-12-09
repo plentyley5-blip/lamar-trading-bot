@@ -167,7 +167,21 @@ class GeminiModelFailoverTests(unittest.TestCase):
         self.assertEqual(mocked.call_count, 5)
 
 
-    def test_gemini_network_timeout_switches_directly_to_openai(self):
+    def test_gemini_read_timeout_tries_next_gemini_model_before_openai(self):
+        gemini_payload = {"candidates": [{"content": {"parts": [{"text": "gemini recovered"}]}}]}
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-gemini-key", "OPENAI_API_KEY": "test-openai-key"}):
+            with patch.object(
+                analysis_common.urllib.request,
+                "urlopen",
+                side_effect=[TimeoutError("read timed out"), _Response(gemini_payload)],
+            ) as mocked:
+                result = self._call()
+        self.assertEqual(result, gemini_payload)
+        self.assertEqual(mocked.call_count, 2)
+        self.assertIn("gemini-3.1-flash-lite:generateContent", mocked.call_args_list[1].args[0].full_url)
+        self.assertGreaterEqual(mocked.call_args_list[0].kwargs["timeout"], 12.0)
+
+    def test_all_gemini_read_timeouts_still_try_independent_provider(self):
         openai_payload = {
             "choices": [{"message": {"content": json.dumps({"signal": "NO TRADE"})}}]
         }
@@ -175,12 +189,17 @@ class GeminiModelFailoverTests(unittest.TestCase):
             with patch.object(
                 analysis_common.urllib.request,
                 "urlopen",
-                side_effect=[TimeoutError("read timed out"), _Response(openai_payload)],
+                side_effect=[
+                    TimeoutError("read timed out"),
+                    TimeoutError("read timed out"),
+                    TimeoutError("read timed out"),
+                    _Response(openai_payload),
+                ],
             ) as mocked:
                 result = self._call()
         self.assertEqual(result["candidates"][0]["content"]["parts"][0]["text"], openai_payload["choices"][0]["message"]["content"])
-        self.assertEqual(mocked.call_count, 2)
-        self.assertEqual(mocked.call_args_list[1].args[0].full_url, "https://api.openai.com/v1/chat/completions")
+        self.assertEqual(mocked.call_count, 4)
+        self.assertEqual(mocked.call_args_list[-1].args[0].full_url, "https://api.openai.com/v1/chat/completions")
 
     def test_customer_status_hides_raw_provider_error_details(self):
         message = analysis_status._public_failure_message(
