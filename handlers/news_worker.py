@@ -1,6 +1,7 @@
 """Scheduled high-impact news assessment worker."""
 import hashlib
 import hmac
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import time
@@ -201,13 +202,17 @@ def _assess(job):
         return {"results": [], "market_data_age_seconds": None, "reason": "no_user_selected_setup"}
 
     api_key = os.environ.get("TWELVE_DATA_API_KEY", "").strip()
-    bundle = {}
-    for interval in ("15min", "1h", "4h"):
+    intervals = ("15min", "1h", "4h")
+    for _ in intervals:
         if claim_provider_credits(1, credit_limit=8, window_seconds=60) < 1:
             raise RuntimeError("The shared market-data credit allowance is temporarily used. Retry next cycle.")
-        candle_data = _candles(symbol, interval, api_key)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = {interval: pool.submit(_candles, symbol, interval, api_key) for interval in intervals}
+        raw_bundle = {interval: futures[interval].result() for interval in intervals}
+    bundle = {}
+    for interval in intervals:
         bundle[interval], interval_age = validate_candles(
-            candle_data.get("candles"), candle_data.get("updated_at"), False, interval
+            raw_bundle[interval].get("candles"), raw_bundle[interval].get("updated_at"), False, interval
         )
         if interval == "15min":
             age = interval_age
