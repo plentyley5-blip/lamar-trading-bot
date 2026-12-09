@@ -506,7 +506,7 @@ class ChartMarketValidationTests(unittest.TestCase):
 
     def test_stale_live_quote_is_rejected_instead_of_using_old_candle_close(self):
         now = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
-        response = unittest.mock.MagicMock()
+        response = MagicMock()
         response.__enter__.return_value.read.return_value = json.dumps({
             "symbol": "XAU/USD",
             "close": "4210.50",
