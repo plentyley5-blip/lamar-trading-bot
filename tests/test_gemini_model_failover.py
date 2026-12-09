@@ -66,7 +66,7 @@ class GeminiModelFailoverTests(unittest.TestCase):
         self.assertIn("gemini-3.1-flash-lite:generateContent", second_url)
 
     def test_all_gemini_models_unavailable_is_not_reported_as_no_trade(self):
-        with patch.dict(os.environ, {"OPENAI_API_KEY": ""}):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-gemini-key", "OPENAI_API_KEY": ""}):
             with patch.object(analysis_common, "api_key", return_value="test-gemini-key"):
                 with patch.object(
                     analysis_common.urllib.request,
