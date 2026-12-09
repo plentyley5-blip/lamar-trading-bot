@@ -1138,9 +1138,9 @@ def _entry_already_crossed(order_type, entry, tp1, current_price):
     return True
 
 
-def _build_pre_news_setup(user_id, event, symbol, rows, event_dt, claim, precomputed_outlook=None, shared_geo=None):
+def _build_pre_news_setup(user_id, event, symbol, rows, event_dt, claim, precomputed_outlook=None, shared_geo=None, higher_timeframes=None):
     geo = shared_geo if isinstance(shared_geo, dict) else get_geopolitical_context(event["currency"])
-    outlook = precomputed_outlook if isinstance(precomputed_outlook, dict) else ai_assess(event, symbol, "PRE_NEWS", rows, geo)
+    outlook = precomputed_outlook if isinstance(precomputed_outlook, dict) else ai_assess(event, symbol, "PRE_NEWS", rows, geo, higher_timeframes)
     signal = outlook["signal"]
     levels = trade_limit_levels(rows, signal, outlook.get("key_zones", [])) if signal in ("BUY", "SELL") and outlook["setup_qualified"] else None
     current_price = rows[-1]["close"]
@@ -1341,7 +1341,7 @@ def _validate_post_news(user_id, event, symbol, rows, event_dt, row, precomputed
     )
 
 
-def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_assessment=None, shared_geo=None):
+def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_assessment=None, shared_geo=None, higher_timeframes=None):
     user_id = str(user["id"])
     event_dt = parse_event_dt(event)
     now = _now()
@@ -1395,7 +1395,7 @@ def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_ass
                 return _setup_response(claim, "PRE_NEWS", message="The original pre-news setup is already being generated or has been saved.")
             raise RuntimeError("A unique pre-news setup could not be reserved.")
         try:
-            return _build_pre_news_setup(user_id, event, symbol, rows, event_dt, claim, precomputed_assessment, shared_geo)
+            return _build_pre_news_setup(user_id, event, symbol, rows, event_dt, claim, precomputed_assessment, shared_geo, higher_timeframes)
         except Exception:
             _db_request(
                 "PATCH",
@@ -1485,8 +1485,7 @@ class handler(BaseHTTPRequestHandler):
                 if interval=="15min": age=interval_age
             rows=bundle["15min"]
             geo=get_geopolitical_context(currency)
-            outlook=ai_assess(event,symbol,"PRE_NEWS",rows,geo,{"1h":bundle["1h"],"4h":bundle["4h"]}) if _now()<event_dt else None
-            output=assess_news_lifecycle(user,event,symbol,rows,age,precomputed_assessment=outlook,shared_geo=geo)
+            output=assess_news_lifecycle(user,event,symbol,rows,age,shared_geo=geo,higher_timeframes={"1h":bundle["1h"],"4h":bundle["4h"]})
             output.setdefault("market_data_age_seconds", age)
             output.setdefault("current_price", fmt(rows[-1]["close"]))
             output.setdefault("warning", "News signals are conditional and never guarantee a market outcome.")
