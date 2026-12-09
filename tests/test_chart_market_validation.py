@@ -212,6 +212,39 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(checked["order_type"], "LIMIT")
         self.assertEqual(checked["market_validation_status"], "PASSED")
 
+    def test_buy_limit_is_checked_against_ask_not_midpoint(self):
+        data = market_context()
+        data["quote_bid"] = 1.1000
+        data["quote_ask"] = 1.1002
+        data["timeframes"]["15M"]["recent_swing_low"] = {"price": 1.1000}
+        result = buy_result(
+            setup_status="WAITING",
+            order_type="LIMIT",
+            entry_price=1.1001,
+            stop_price=1.0990,
+            take_profit_1_price=1.1020,
+            take_profit_2_price=1.1030,
+        )
+        checked = validate_chart_analysis(result, data, "SCALP")
+        self.assertEqual(checked["order_type"], "LIMIT")
+        self.assertEqual(checked["market_entry_reference_price"], 1.1002)
+
+    def test_buy_limit_already_above_ask_is_rejected_as_crossed(self):
+        data = market_context()
+        data["quote_bid"] = 1.1000
+        data["quote_ask"] = 1.1002
+        result = buy_result(
+            setup_status="WAITING",
+            order_type="LIMIT",
+            entry_price=1.1003,
+            stop_price=1.0990,
+            take_profit_1_price=1.1023,
+            take_profit_2_price=1.1033,
+        )
+        checked = validate_chart_analysis(result, data, "SCALP")
+        self.assertEqual(checked["signal"], "NO TRADE")
+        self.assertEqual(checked["market_validation_status"], "ENTRY_ALREADY_CROSSED")
+
     def test_limit_order_already_crossed_is_rejected(self):
         result = buy_result(
             setup_status="WAITING",
