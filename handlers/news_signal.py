@@ -1179,7 +1179,7 @@ def _build_pre_news_setup(user_id, event, symbol, rows, event_dt, claim, precomp
         "current_price": fmt(current_price),
         "warning": warning,
         "geopolitical_intelligence": outlook.get("geopolitical_intelligence", {}),
-        "headline": ("PRE-NEWS " + signal + " · HELD FOR POST-NEWS CONFIRMATION") if levels else ("PRE-NEWS " + signal + " BIAS"),
+        "headline": ("PRE-NEWS " + signal + " · CONDITIONAL LIMIT PLAN") if levels else ("PRE-NEWS " + signal + " BIAS"),
     }
     values = {
         "signal": signal,
@@ -1193,7 +1193,7 @@ def _build_pre_news_setup(user_id, event, symbol, rows, event_dt, claim, precomp
         "setup_payload": payload,
         "pre_news_generated_at": _iso(_now()),
         "expires_at": _iso(event_dt + timedelta(minutes=20)),
-        "execution_status": "HELD_FOR_POST_NEWS_CONFIRMATION" if levels else "NOT_QUEUED",
+        "execution_status": "MANUAL_ONLY" if levels else "NOT_QUEUED",
     }
     saved = _complete_setup(claim, values)
     return _setup_response(saved, "PRE_NEWS", message=warning)
@@ -1368,18 +1368,8 @@ def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_ass
         }
 
     if signal_time <= now < event_dt:
-        # The queue now collapses same-time release metrics into one assessment
-        # per instrument and prioritizes PRE_NEWS jobs. Permit the assessment to
-        # finish later in the five-minute pre-release window, but never after release.
-        if (now - signal_time).total_seconds() > 240 and not stored:
-            return {
-                "instrument": symbol, "stage": "PRE_NEWS",
-                "signal": "UPCOMING", "confidence": 0,
-                "setup_status": "PRE_NEWS_WINDOW_MISSED",
-                "headline": "PRE-NEWS SIGNAL WINDOW MISSED",
-                "event_at": _iso(event_dt),
-                "warning": "The final one-hour setup window was missed. This event will not produce a late replacement setup.",
-            }
+        # The selected user may request the setup at any point in the final
+        # 60-minute window, right up until the scheduled release time.
         if stored:
             if stored.get("setup_status") == "GENERATING":
                 return {
