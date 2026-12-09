@@ -4,8 +4,12 @@ Twelve Data OHLC is reference data, not the user's broker quote. This module
 uses completed candles only, records source timestamps, and refuses to treat
 stale provider data as fresh. It never claims an order was filled.
 """
+import json
 import math
 import os
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta, timezone
 
 from handlers.market_candles import SYMBOLS, _candles
@@ -91,6 +95,95 @@ def _load_interval(symbol, interval):
     if isinstance(payload, dict) and isinstance(payload.get("candles"), list):
         return payload
     raise RuntimeError("No recent market candle data is available.")
+
+
+def _quote_timestamp(value):
+    """Parse Twelve Data quote timestamps without treating missing time as fresh."""
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.fromtimestamp(float(value), timezone.utc)
+        except (ValueError, OverflowError, OSError):
+            return None
+    return _parse_time(value)
+
+
+def _load_live_quote(symbol, now):
+    """Fetch a timestamped Twelve Data quote; never substitute a candle close."""
+    provider_symbol = SYMBOLS.get(symbol)
+    if not provider_symbol:
+        raise ValueError("No verified quote symbol is configured for this instrument.")
+    api_key = os.environ.get("TWELVE_DATA_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("Live quote credentials are not configured.")
+
+    cache_key = "chart_live_quote_" + symbol
+    cached = None
+    try:
+        cached = read_shared_cache(cache_key)
+    except SharedCacheError:
+        cached = None
+    cached_payload = cached.get("payload") if isinstance(cached, dict) else None
+    cache_stamp = _parse_time(cached.get("updated_at")) if isinstance(cached, dict) else None
+    cache_age = (now - cache_stamp).total_seconds() if cache_stamp else float("inf")
+    if isinstance(cached_payload, dict) and cache_age <= 10:
+        quote = cached_payload
+    else:
+        owns_refresh = False
+        try:
+            owns_refresh = claim_shared_cache_refresh(cache_key, lock_seconds=12)
+        except SharedCacheError:
+            owns_refresh = False
+        if owns_refresh:
+            try:
+                if claim_provider_credits(1, credit_limit=8, window_seconds=60) < 1:
+                    raise RuntimeError("The live quote provider credit allowance is temporarily used.")
+                query = urllib.parse.urlencode({"symbol": provider_symbol})
+                request = urllib.request.Request(
+                    "https://api.twelvedata.com/quote?" + query,
+                    headers={"Accept": "application/json", "Authorization": "apikey " + api_key},
+                )
+                with urllib.request.urlopen(request, timeout=8) as response:
+                    payload = json.loads(response.read().decode("utf-8", errors="replace"))
+                if not isinstance(payload, dict) or payload.get("status") == "error" or payload.get("code"):
+                    raise RuntimeError(str((payload or {}).get("message") or "The quote provider returned an error.")[:180])
+                quote = {
+                    "symbol": str(payload.get("symbol") or provider_symbol),
+                    "price": payload.get("close") or payload.get("price") or payload.get("last"),
+                    "bid": payload.get("bid"),
+                    "ask": payload.get("ask"),
+                    "quote_at": payload.get("last_update_at") or payload.get("timestamp") or payload.get("datetime"),
+                }
+                write_shared_cache(cache_key, quote)
+            except (urllib.error.URLError, TimeoutError) as exc:
+                raise RuntimeError("The live quote provider is temporarily unavailable.") from exc
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise RuntimeError("The quote provider returned invalid data.") from exc
+            finally:
+                release_shared_cache_refresh(cache_key)
+        elif isinstance(cached_payload, dict):
+            quote = cached_payload
+        else:
+            raise RuntimeError("No timestamped live quote is available.")
+
+    price = _number(quote.get("price"))
+    quote_at = _quote_timestamp(quote.get("quote_at"))
+    if price is None or price <= 0 or quote_at is None:
+        raise RuntimeError("The quote is missing a valid price or timestamp.")
+    age = (now - quote_at).total_seconds()
+    if age < -30 or age > 180:
+        raise RuntimeError("The latest live quote is stale or has an invalid timestamp.")
+    bid = _number(quote.get("bid"))
+    ask = _number(quote.get("ask"))
+    if bid is not None and ask is not None and (bid <= 0 or ask < bid or ask <= 0):
+        raise RuntimeError("The quote provider returned an invalid bid/ask spread.")
+    return {
+        "price": price,
+        "bid": bid,
+        "ask": ask,
+        "as_of": quote_at.isoformat().replace("+00:00", "Z"),
+        "age_seconds": max(0, int(age)),
+        "spread": (ask - bid) if bid is not None and ask is not None else None,
+    }
 
 
 def _true_ranges(candles):
@@ -243,13 +336,18 @@ def build_chart_market_context(instrument, trade_focus=None):
     try:
         context_4h = _timeframe_context(symbol, "4h", now)
         context_15m = _timeframe_context(symbol, "15min", now)
+        live_quote = _load_live_quote(symbol, now)
         return {
             "status": "READY",
             "provider": "Twelve Data",
-            "price_basis": "latest completed 15M candle close; not a broker bid/ask quote",
+            "price_basis": "timestamped Twelve Data quote; not the user's broker bid/ask",
             "instrument": symbol,
-            "as_of": context_15m["as_of"],
-            "reference_price": context_15m["close"],
+            "as_of": live_quote["as_of"],
+            "reference_price": live_quote["price"],
+            "quote_age_seconds": live_quote["age_seconds"],
+            "quote_bid": live_quote["bid"],
+            "quote_ask": live_quote["ask"],
+            "quote_spread": live_quote["spread"],
             "timeframes": {"4H": context_4h, "15M": context_15m},
         }
     except (ValueError, RuntimeError, SharedCacheError) as exc:
@@ -575,12 +673,15 @@ def validate_chart_analysis(result, market_context, trade_focus):
     frame_4h = frames.get("4H") or {}
     frame_15m = frames.get("15M") or {}
     current = _price(market_context.get("reference_price"))
+    quote_side = "quote_ask" if str(result.get("signal") or "").upper() == "BUY" else "quote_bid"
+    entry_reference = _price(market_context.get(quote_side)) or current
     atr_15m = _price(frame_15m.get("atr14"))
     atr_4h = _price(frame_4h.get("atr14"))
     if current is None or atr_15m is None or atr_4h is None:
         return _reject(result, "The independent candle feed did not contain valid price and volatility measurements.", "INVALID_DATA")
 
     result["market_reference_price"] = current
+    result["market_entry_reference_price"] = entry_reference
     result["market_atr_15m"] = atr_15m
     result["market_atr_4h"] = atr_4h
     result["market_trend_4h"] = str(frame_4h.get("trend") or "RANGE")
@@ -725,7 +826,8 @@ def validate_chart_analysis(result, market_context, trade_focus):
             "POOR_RISK_REWARD",
         )
 
-    distance = abs(entry - current)
+    # A buy is triggered on the ask and a sell on the bid when supplied.
+    distance = abs(entry - entry_reference)
     if order_type == "MARKET":
         market_tolerance = (0.35 if trade_focus != "SWING" else 0.75) * execution_atr
         if distance > market_tolerance:
@@ -737,15 +839,15 @@ def validate_chart_analysis(result, market_context, trade_focus):
             return result
     elif order_type in {"LIMIT", "STOP"}:
         correct_side = (
-            (signal == "BUY" and order_type == "LIMIT" and entry < current)
-            or (signal == "SELL" and order_type == "LIMIT" and entry > current)
-            or (signal == "BUY" and order_type == "STOP" and entry > current)
-            or (signal == "SELL" and order_type == "STOP" and entry < current)
+            (signal == "BUY" and order_type == "LIMIT" and entry < entry_reference)
+            or (signal == "SELL" and order_type == "LIMIT" and entry > entry_reference)
+            or (signal == "BUY" and order_type == "STOP" and entry > entry_reference)
+            or (signal == "SELL" and order_type == "STOP" and entry < entry_reference)
         )
         if not correct_side:
             return _reject(result, "The pending-order entry is already crossed or is on the wrong side of the independent reference price.", "ENTRY_ALREADY_CROSSED")
 
-        timing = _entry_timing_evidence(swing, signal, current, execution_atr)
+        timing = _entry_timing_evidence(swing, signal, entry_reference, execution_atr)
         if not timing.get("available"):
             return _withhold_pending_entry(
                 result,

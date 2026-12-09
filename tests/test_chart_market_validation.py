@@ -1,8 +1,9 @@
+import json
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from handlers.chart_market_validation import _timeframe_context, validate_chart_analysis
+from handlers.chart_market_validation import _load_live_quote, _timeframe_context, build_chart_market_context, validate_chart_analysis
 
 
 def _buy_pullback_candles():
@@ -210,6 +211,39 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(checked["signal"], "BUY")
         self.assertEqual(checked["order_type"], "LIMIT")
         self.assertEqual(checked["market_validation_status"], "PASSED")
+
+    def test_buy_limit_is_checked_against_ask_not_midpoint(self):
+        data = market_context()
+        data["quote_bid"] = 1.1000
+        data["quote_ask"] = 1.1002
+        data["timeframes"]["15M"]["recent_swing_low"] = {"price": 1.1000}
+        result = buy_result(
+            setup_status="WAITING",
+            order_type="LIMIT",
+            entry_price=1.1001,
+            stop_price=1.0990,
+            take_profit_1_price=1.1020,
+            take_profit_2_price=1.1030,
+        )
+        checked = validate_chart_analysis(result, data, "SCALP")
+        self.assertEqual(checked["order_type"], "LIMIT")
+        self.assertEqual(checked["market_entry_reference_price"], 1.1002)
+
+    def test_buy_limit_already_above_ask_is_rejected_as_crossed(self):
+        data = market_context()
+        data["quote_bid"] = 1.1000
+        data["quote_ask"] = 1.1002
+        result = buy_result(
+            setup_status="WAITING",
+            order_type="LIMIT",
+            entry_price=1.1003,
+            stop_price=1.0990,
+            take_profit_1_price=1.1023,
+            take_profit_2_price=1.1033,
+        )
+        checked = validate_chart_analysis(result, data, "SCALP")
+        self.assertEqual(checked["signal"], "NO TRADE")
+        self.assertEqual(checked["market_validation_status"], "ENTRY_ALREADY_CROSSED")
 
     def test_limit_order_already_crossed_is_rejected(self):
         result = buy_result(
@@ -484,6 +518,59 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(checked["order_type"], "WAIT")
         self.assertAlmostEqual(checked["take_profit_2_price"], 1.1025)
         self.assertTrue(checked["take_profit_2"])
+
+
+    def test_live_quote_uses_timestamped_provider_price_and_bid_ask(self):
+        now = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps({
+            "symbol": "XAU/USD",
+            "close": "4210.50",
+            "bid": "4210.40",
+            "ask": "4210.60",
+            "last_update_at": "2026-12-09T11:59:30Z",
+        }).encode()
+        with patch.dict("os.environ", {"TWELVE_DATA_API_KEY": "test-key"}), patch("handlers.chart_market_validation.read_shared_cache", return_value=None), patch("handlers.chart_market_validation.claim_shared_cache_refresh", return_value=True), patch("handlers.chart_market_validation.claim_provider_credits", return_value=1), patch("handlers.chart_market_validation.write_shared_cache"), patch("handlers.chart_market_validation.release_shared_cache_refresh"), patch("handlers.chart_market_validation.urllib.request.urlopen", return_value=response):
+            quote = _load_live_quote("XAUUSD", now)
+        self.assertEqual(quote["price"], 4210.50)
+        self.assertEqual(quote["bid"], 4210.40)
+        self.assertEqual(quote["ask"], 4210.60)
+        self.assertEqual(quote["age_seconds"], 30)
+
+    def test_stale_live_quote_is_rejected_instead_of_using_old_candle_close(self):
+        now = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps({
+            "symbol": "XAU/USD",
+            "close": "4210.50",
+            "last_update_at": "2026-12-09T11:50:00Z",
+        }).encode()
+        with patch.dict("os.environ", {"TWELVE_DATA_API_KEY": "test-key"}), patch("handlers.chart_market_validation.read_shared_cache", return_value=None), patch("handlers.chart_market_validation.claim_shared_cache_refresh", return_value=True), patch("handlers.chart_market_validation.claim_provider_credits", return_value=1), patch("handlers.chart_market_validation.write_shared_cache"), patch("handlers.chart_market_validation.release_shared_cache_refresh"), patch("handlers.chart_market_validation.urllib.request.urlopen", return_value=response):
+            with self.assertRaisesRegex(RuntimeError, "stale"):
+                _load_live_quote("XAUUSD", now)
+
+    def test_chart_market_context_uses_live_quote_not_completed_candle_close(self):
+        now = datetime.now(timezone.utc)
+        frame = {
+            "as_of": "2026-12-09T11:45:00Z",
+            "close": 4200.0,
+            "atr14": 10.0,
+            "trend": "BULLISH",
+            "recent_swing_high": {"price": 4210.0},
+            "recent_swing_low": {"price": 4190.0},
+            "candles": [],
+        }
+        quote = {
+            "price": 4212.5, "bid": 4212.4, "ask": 4212.6,
+            "as_of": now.isoformat().replace("+00:00", "Z"),
+            "age_seconds": 0, "spread": 0.2,
+        }
+        with patch.dict("os.environ", {"TWELVE_DATA_API_KEY": "test-key"}), patch("handlers.chart_market_validation._timeframe_context", return_value=frame), patch("handlers.chart_market_validation._load_live_quote", return_value=quote):
+            context = build_chart_market_context("XAUUSD")
+        self.assertEqual(context["reference_price"], 4212.5)
+        self.assertEqual(context["price_basis"], "timestamped Twelve Data quote; not the user's broker bid/ask")
+        self.assertEqual(context["quote_bid"], 4212.4)
+        self.assertEqual(context["timeframes"]["15M"]["close"], 4200.0)
 
 
 if __name__ == "__main__":

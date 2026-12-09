@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - high-impact-news-original-setup
+      - fix/chart-live-quote-entry-validation
   pull_request:
     branches:
       - main
