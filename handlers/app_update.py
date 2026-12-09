@@ -28,7 +28,7 @@ SHA256_RE = re.compile(r"^[a-fA-F0-9]{64}$")
 
 
 def _respond(handler, status, payload):
-    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    raw = b"" if status == 204 else json.dumps(payload, separators=(",", ":")).encode("utf-8")
     handler.send_response(status)
     handler.send_header("Content-Type", "application/json; charset=utf-8")
     handler.send_header("Cache-Control", "no-store, max-age=0")
