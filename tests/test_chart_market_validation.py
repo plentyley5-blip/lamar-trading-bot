@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
-from handlers.chart_market_validation import _load_live_quote, _timeframe_context, build_chart_market_context, validate_chart_analysis
+from handlers.chart_market_validation import _load_live_quote, _quote_timestamp, _timeframe_context, build_chart_market_context, validate_chart_analysis
 
 
 def _buy_pullback_candles():
@@ -520,6 +520,11 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertTrue(checked["take_profit_2"])
 
 
+    def test_quote_timestamp_accepts_unix_timestamp_strings(self):
+        parsed = _quote_timestamp("1796814000")
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed.tzinfo, timezone.utc)
+
     def test_live_quote_uses_timestamped_provider_price_and_bid_ask(self):
         now = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
         response = MagicMock()
@@ -568,6 +573,7 @@ class ChartMarketValidationTests(unittest.TestCase):
         with patch.dict("os.environ", {"TWELVE_DATA_API_KEY": "test-key"}), patch("handlers.chart_market_validation._timeframe_context", return_value=frame), patch("handlers.chart_market_validation._load_live_quote", return_value=quote):
             context = build_chart_market_context("XAUUSD")
         self.assertEqual(context["reference_price"], 4212.5)
+        self.assertEqual(context["quote_as_of"], quote["as_of"])
         self.assertEqual(context["price_basis"], "timestamped Twelve Data quote; not the user's broker bid/ask")
         self.assertEqual(context["quote_bid"], 4212.4)
         self.assertEqual(context["timeframes"]["15M"]["close"], 4200.0)
