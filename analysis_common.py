@@ -1567,7 +1567,7 @@ def create_background_response(
         "Compare the screenshot's latest price to this reference. If the screenshot appears materially stale or inconsistent, return NO TRADE and explain why. "
         "Use the independently calculated ATR and recent swing points to challenge stop distance and structural invalidation. "
         "Do not create a pending limit/stop solely because price might return; require a nearby, structurally defensible level and a realistic distance relative to ATR. "
-        "If market data status is not READY, do not propose an executable market or pending order; return NO TRADE and state the data limitation.\n\n"
+        "If market data status is not READY, STILL complete the full screenshot-based directional analysis. Missing provider data is not proof that no setup exists and must not by itself produce NO TRADE or confidence 0. If the screenshots show a coherent BUY or SELL setup, return that direction with setup_status WAITING and order_type WAIT; do not issue an executable order, do not invent live prices, and leave unsupported numeric levels empty. The backend will withhold levels until fresh independent data returns. Use NO TRADE only when the chart evidence itself has no coherent direction, the chart is unusable, or the instruments do not match.\n\n"
         "IMAGE 1 = required 4H chart.\n"
         "IMAGE 2 = required 15M chart.\n"
         "Optional chart screenshots, when supplied, are separately labelled by timeframe.\n\n"
