@@ -522,9 +522,9 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None,higher_timeframe
             break
     if not any(ch.isdigit() for ch in invalidation_text):
         invalidation_text=("No reliable numeric invalidation level is visible in the supplied candles. "
-                           "Reassess with fresh 1-minute candles; do not guess a boundary.")
-    elif "1-minute" not in invalidation_text.lower() and "1 min" not in invalidation_text.lower():
-        invalidation_text += (" Treat a break as confirmed only after a completed 1-minute candle close; "
+                           "Reassess with fresh completed 15-minute candles; do not guess a boundary.")
+    elif "15-minute" not in invalidation_text.lower() and "15 min" not in invalidation_text.lower():
+        invalidation_text += (" Treat a break as confirmed only after a completed 15-minute candle close; "
                               "a wick alone does not count.")
     invalidation_text=("Invalidation condition: " + invalidation_text)[:320]
     if stage == "PRE_NEWS":
@@ -533,7 +533,7 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None,higher_timeframe
         reasons=reasons[:3]
         reasons.append(
             "Post-release confirmation: Wait until the release and the initial five-minute reaction have passed. "
-            "Then reassess fresh 1-minute candles. If conditional levels are shown, require a completed 1-minute "
+            "Then reassess fresh completed 15-minute candles. If conditional levels are shown, require a completed 15-minute "
             "close through the entry level and a hold/retest; a wick or first spike is not confirmation. "
             "If the outlook is WAIT or levels are absent, remain WAIT."
         )
@@ -967,7 +967,7 @@ def _ensure_saved_ai_zones(user_id, event, symbol, rows, row):
 
 
 def _pre_news_zone_snapshot(event, symbol, rows):
-    """Analyse chart zones before T-5 without creating a news trade signal.
+    """Analyse chart zones without creating a news trade signal.
 
     Results are shared by event/instrument and cached for two minutes so the
     15-second Android refresh loop does not trigger a new AI request each time.
@@ -1377,7 +1377,7 @@ def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_ass
                 "setup_status": "PRE_NEWS_WINDOW_MISSED",
                 "headline": "PRE-NEWS SIGNAL WINDOW MISSED",
                 "event_at": _iso(event_dt),
-                "warning": "The T-5 generation window was missed. This event will not produce a late replacement setup.",
+                "warning": "The final one-hour setup window was missed. This event will not produce a late replacement setup.",
             }
         if stored:
             if stored.get("setup_status") == "GENERATING":
