@@ -385,5 +385,106 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(result["market_validation_status"], "STRUCTURAL_STOP")
 
 
+    def test_waiting_buy_without_ai_levels_gets_verified_conditional_levels(self):
+        result = buy_result(
+            setup_status="WAITING",
+            order_type="WAIT",
+            entry_price=0,
+            stop_price=0,
+            take_profit_1_price=0,
+            take_profit_2_price=0,
+            entry="",
+            stop_loss="",
+            take_profit_1="",
+            take_profit_2="",
+            risk_reward="",
+        )
+        checked = validate_chart_analysis(result, market_context(), "SCALP")
+        self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["setup_status"], "WAITING")
+        self.assertEqual(checked["order_type"], "WAIT")
+        self.assertEqual(checked["market_validation_status"], "PASSED")
+        self.assertAlmostEqual(checked["entry_price"], 1.0995)
+        self.assertAlmostEqual(checked["stop_price"], 1.09865)
+        self.assertAlmostEqual(checked["take_profit_1_price"], 1.10086)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.101625)
+        self.assertEqual(checked["risk_reward"], "1:1.6")
+        self.assertTrue(all(checked[key] for key in (
+            "entry", "stop_loss", "take_profit_1", "take_profit_2", "risk_reward"
+        )))
+        self.assertTrue(any("CONDITIONAL LEVELS CALCULATED" in item for item in checked["warnings"]))
+        self.assertTrue(any("CONDITIONAL LEVELS ONLY" in item for item in checked["warnings"]))
+
+    def test_waiting_sell_without_ai_levels_gets_verified_conditional_levels(self):
+        data = market_context()
+        data["timeframes"]["4H"]["trend"] = "BEARISH"
+        data["timeframes"]["15M"]["trend"] = "BEARISH"
+        data["timeframes"]["15M"]["recent_swing_high"] = {"price": 1.1005}
+        result = buy_result(
+            setup_status="WAITING",
+            order_type="WAIT",
+            entry_price=0,
+            stop_price=0,
+            take_profit_1_price=0,
+            take_profit_2_price=0,
+            entry="",
+            stop_loss="",
+            take_profit_1="",
+            take_profit_2="",
+            risk_reward="",
+        )
+        result["signal"] = "SELL"
+        checked = validate_chart_analysis(result, data, "SCALP")
+        self.assertEqual(checked["signal"], "SELL")
+        self.assertEqual(checked["setup_status"], "WAITING")
+        self.assertEqual(checked["order_type"], "WAIT")
+        self.assertEqual(checked["market_validation_status"], "PASSED")
+        self.assertAlmostEqual(checked["entry_price"], 1.1005)
+        self.assertAlmostEqual(checked["stop_price"], 1.10135)
+        self.assertAlmostEqual(checked["take_profit_1_price"], 1.09914)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.098375)
+        self.assertEqual(checked["risk_reward"], "1:1.6")
+
+    def test_waiting_without_a_nearby_confirmed_swing_keeps_levels_unavailable(self):
+        data = market_context()
+        data["timeframes"]["15M"]["recent_swing_low"] = None
+        result = buy_result(
+            setup_status="WAITING",
+            order_type="WAIT",
+            entry_price=0,
+            stop_price=0,
+            take_profit_1_price=0,
+            take_profit_2_price=0,
+            entry="",
+            stop_loss="",
+            take_profit_1="",
+            take_profit_2="",
+            risk_reward="",
+        )
+        checked = validate_chart_analysis(result, data, "SCALP")
+        self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["setup_status"], "WAITING")
+        self.assertEqual(checked["order_type"], "WAIT")
+        self.assertEqual(checked["market_validation_status"], "WAITING_NO_REFERENCE_LEVELS")
+        self.assertEqual(checked["entry"], "")
+        self.assertEqual(checked["stop_loss"], "")
+        self.assertEqual(checked["take_profit_1"], "")
+        self.assertEqual(checked["take_profit_2"], "")
+        self.assertEqual(checked["risk_reward"], "")
+
+    def test_waiting_complete_core_levels_gets_tp2_calculated(self):
+        result = buy_result(
+            setup_status="WAITING",
+            order_type="WAIT",
+            take_profit_2_price=0,
+            take_profit_2="",
+        )
+        checked = validate_chart_analysis(result, market_context(), "SCALP")
+        self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["order_type"], "WAIT")
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.1025)
+        self.assertTrue(checked["take_profit_2"])
+
+
 if __name__ == "__main__":
     unittest.main()
