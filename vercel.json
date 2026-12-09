@@ -90,6 +90,10 @@
       "destination": "/api/router?route=app_release_announcement"
     },
     {
+      "source": "/api/app_update",
+      "destination": "/api/router?route=app_update"
+    },
+    {
       "source": "/api/subscription_access",
       "destination": "/api/router?route=subscription_access"
     },
