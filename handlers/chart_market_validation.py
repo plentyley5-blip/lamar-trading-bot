@@ -10,6 +10,7 @@ import os
 import urllib.error
 import urllib.parse
 import urllib.request
+import time
 from datetime import datetime, timedelta, timezone
 
 from handlers.market_candles import SYMBOLS, _candles
@@ -160,10 +161,25 @@ def _load_live_quote(symbol, now):
                 raise RuntimeError("The quote provider returned invalid data.") from exc
             finally:
                 release_shared_cache_refresh(cache_key)
-        elif isinstance(cached_payload, dict):
+        elif isinstance(cached_payload, dict) and cached_payload.get("price"):
             quote = cached_payload
         else:
-            raise RuntimeError("No timestamped live quote is available.")
+            # Another invocation may be fetching the first quote for this
+            # symbol. Wait briefly for its shared-cache write instead of
+            # immediately converting normal lock contention into NO TRADE.
+            quote = None
+            for _ in range(8):
+                time.sleep(0.5)
+                try:
+                    latest = read_shared_cache(cache_key)
+                except SharedCacheError:
+                    latest = None
+                latest_payload = latest.get("payload") if isinstance(latest, dict) else None
+                if isinstance(latest_payload, dict) and latest_payload.get("price"):
+                    quote = latest_payload
+                    break
+            if quote is None:
+                raise RuntimeError("The live quote refresh is still in progress or unavailable; retry shortly.")
 
     price = _number(quote.get("price"))
     quote_at = _quote_timestamp(quote.get("quote_at"))
