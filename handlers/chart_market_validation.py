@@ -126,7 +126,7 @@ def _load_live_quote(symbol, now):
     cached_payload = cached.get("payload") if isinstance(cached, dict) else None
     cache_stamp = _parse_time(cached.get("updated_at")) if isinstance(cached, dict) else None
     cache_age = (now - cache_stamp).total_seconds() if cache_stamp else float("inf")
-    if isinstance(cached_payload, dict) and cache_age <= 10:
+    if isinstance(cached_payload, dict) and cached_payload.get("price") and cache_age <= 10:
         quote = cached_payload
     else:
         owns_refresh = False
