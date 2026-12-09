@@ -1178,7 +1178,14 @@ def create_background_response(
     It uses the standard Gemini generateContent API directly.
     """
 
-    key = api_key()
+    # A Gemini outage must not prevent an independently credentialed
+    # provider from processing the same chart-analysis request.
+    key = os.getenv("GEMINI_API_KEY", "").strip()
+    openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+    if not key and not openai_key:
+        raise RuntimeError(
+            "AI_ANALYSIS_UNAVAILABLE: No AI provider credentials are configured for LM Analyzer."
+        )
 
     instrument = validate_instrument(
         instrument
@@ -1341,90 +1348,188 @@ def create_background_response(
         default=json_default,
     ).encode("utf-8")
 
-    # Try separate Gemini model capacity pools in sequence. A 503 on one
-    # model does not automatically mean every Gemini model is unavailable.
-    # Never call an unconfigured/exhausted third-party provider as a fallback.
-    model_chain = []
-    for model in (GEMINI_MODEL,) + GEMINI_FALLBACK_MODELS:
-        if model and model not in model_chain:
-            model_chain.append(model)
-
     failures = []
-    total_deadline = time.monotonic() + 48.0
-    for model_index, model in enumerate(model_chain):
-        model_url = GEMINI_API_BASE + model + ":generateContent"
-        request = urllib.request.Request(
-            model_url,
-            data=body,
+    model_chain = []
+    if key:
+        for model in (GEMINI_MODEL,) + GEMINI_FALLBACK_MODELS:
+            if model and model not in model_chain:
+                model_chain.append(model)
+
+    # Gemini model rotation is useful for model-specific overloads, but all
+    # Gemini models still share one provider and one credential/quota.
+    if key:
+        total_deadline = time.monotonic() + 42.0
+        for model_index, model in enumerate(model_chain):
+            model_url = GEMINI_API_BASE + model + ":generateContent"
+            request = urllib.request.Request(
+                model_url,
+                data=body,
+                headers={
+                    "x-goog-api-key": key,
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+                method="POST",
+            )
+            attempts = 2 if model_index == 0 else 1
+            for attempt in range(attempts):
+                remaining = total_deadline - time.monotonic()
+                if remaining <= 1.0:
+                    break
+                try:
+                    with urllib.request.urlopen(request, timeout=min(12.0, remaining)) as response:
+                        data = json.loads(response.read().decode("utf-8"))
+                    if not isinstance(data, dict):
+                        raise RuntimeError("Gemini returned an invalid response.")
+                    print("LM Analyzer chart analysis provider=gemini model={} status=success".format(model))
+                    return data
+                except urllib.error.HTTPError as exc:
+                    raw_error = b""
+                    try:
+                        raw_error = exc.read()
+                    except Exception:
+                        pass
+                    message = _gemini_error_message(raw_error) or "upstream request failed"
+                    failures.append("Gemini {} HTTP {}: {}".format(model, exc.code, message[:240]))
+                    transient = exc.code in {408, 425, 429} or 500 <= exc.code <= 599
+                    if transient and attempt < attempts - 1:
+                        retry_after = None
+                        try:
+                            retry_after = float(exc.headers.get("Retry-After", ""))
+                        except (TypeError, ValueError, AttributeError):
+                            pass
+                        delay = min(1.5, max(0.0, retry_after)) if retry_after is not None else random.uniform(0.4, 0.9)
+                        if time.monotonic() + delay + 1.0 < total_deadline:
+                            time.sleep(delay)
+                            continue
+                    break
+                except (urllib.error.URLError, TimeoutError) as exc:
+                    failures.append("Gemini {} network/timeout: {}".format(model, str(getattr(exc, "reason", exc))[:240]))
+                    if attempt < attempts - 1:
+                        delay = random.uniform(0.4, 0.9)
+                        if time.monotonic() + delay + 1.0 < total_deadline:
+                            time.sleep(delay)
+                            continue
+                    break
+                except (json.JSONDecodeError, RuntimeError) as exc:
+                    failures.append("Gemini {} invalid response: {}".format(model, str(exc)[:240]))
+                    break
+            if time.monotonic() >= total_deadline:
+                failures.append("Gemini model rotation reached its bounded time budget.")
+                break
+    else:
+        failures.append("Gemini skipped: GEMINI_API_KEY is not configured.")
+
+    # Independent provider fallback. This uses its own OpenAI credential and
+    # quota; it is not another Gemini model and is therefore genuine provider
+    # failover. GPT-5 mini accepts image inputs and strict JSON-schema output.
+    if openai_key:
+        openai_model = os.getenv("OPENAI_ANALYSIS_MODEL", "gpt-5-mini").strip() or "gpt-5-mini"
+        openai_content = []
+        for part in content_parts:
+            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                openai_content.append({"type": "text", "text": part["text"]})
+            elif isinstance(part, dict) and isinstance(part.get("inline_data"), dict):
+                inline = part["inline_data"]
+                mime = str(inline.get("mime_type") or "image/jpeg")
+                encoded = str(inline.get("data") or "")
+                if encoded:
+                    openai_content.append({
+                        "type": "image_url",
+                        "image_url": {
+                            "url": "data:{};base64,{}".format(mime, encoded),
+                            "detail": "high",
+                        },
+                    })
+
+        openai_payload = {
+            "model": openai_model,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "You are LM Analyzer's independent chart-analysis provider. "
+                        "Follow all supplied trading, safety, instrument-verification, "
+                        "market-data and output instructions exactly. Return only the "
+                        "requested JSON object; do not add Markdown or commentary."
+                    ),
+                },
+                {"role": "user", "content": openai_content},
+            ],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "lm_chart_analysis",
+                    "strict": True,
+                    "schema": OUTPUT_SCHEMA,
+                },
+            },
+            "max_completion_tokens": 4096,
+        }
+        openai_request = urllib.request.Request(
+            "https://api.openai.com/v1/chat/completions",
+            data=json.dumps(openai_payload, separators=(",", ":"), default=json_default).encode("utf-8"),
             headers={
-                "x-goog-api-key": key,
+                "Authorization": "Bearer " + openai_key,
                 "Content-Type": "application/json",
                 "Accept": "application/json",
             },
             method="POST",
         )
-
-        # Two short attempts for the primary model; one attempt per alternate
-        # model. Keep the total request bounded for the background worker.
-        attempts = 2 if model_index == 0 else 1
-        for attempt in range(attempts):
-            remaining = total_deadline - time.monotonic()
-            if remaining <= 1.0:
-                break
-            timeout = min(12.0, remaining)
+        try:
+            with urllib.request.urlopen(openai_request, timeout=32.0) as response:
+                openai_data = json.loads(response.read().decode("utf-8"))
+            choices = openai_data.get("choices") if isinstance(openai_data, dict) else None
+            message = choices[0].get("message", {}) if isinstance(choices, list) and choices else {}
+            output_text = message.get("content") if isinstance(message, dict) else None
+            if not isinstance(output_text, str) or not output_text.strip():
+                refusal = message.get("refusal") if isinstance(message, dict) else None
+                raise RuntimeError("OpenAI returned no analysis content{}".format(
+                    (": " + str(refusal)[:180]) if refusal else "."
+                ))
+            # Normalize to the response shape already consumed by the existing
+            # parser; downstream validation/reconciliation stays provider-neutral.
+            normalized = {
+                "candidates": [{
+                    "content": {"parts": [{"text": output_text}]},
+                    "finishReason": "STOP",
+                }]
+            }
+            print("LM Analyzer chart analysis provider=openai model={} status=success".format(openai_model))
+            return normalized
+        except urllib.error.HTTPError as exc:
+            raw_error = b""
             try:
-                with urllib.request.urlopen(request, timeout=timeout) as response:
-                    data = json.loads(response.read().decode("utf-8"))
-                if not isinstance(data, dict):
-                    raise RuntimeError("Gemini returned an invalid response.")
-                print("LM Analyzer chart analysis provider=gemini model={} status=success".format(model))
-                return data
+                raw_error = exc.read()
+            except Exception:
+                pass
+            try:
+                error_data = json.loads(raw_error.decode("utf-8", errors="replace")) if raw_error else {}
+            except Exception:
+                error_data = {}
+            error = error_data.get("error", {}) if isinstance(error_data, dict) else {}
+            error_code = str(error.get("code") or error.get("type") or "").strip()
+            error_message = str(error.get("message") or "upstream request failed").strip()
+            if exc.code == 429 and error_code in {"insufficient_quota", "billing_hard_limit_reached"}:
+                failures.append("OpenAI HTTP 429: account quota/credits exhausted; independent provider key exists but cannot generate until billing is restored.")
+            else:
+                failures.append("OpenAI HTTP {}{}: {}".format(
+                    exc.code,
+                    (" (" + error_code + ")") if error_code else "",
+                    error_message[:260],
+                ))
+        except (urllib.error.URLError, TimeoutError) as exc:
+            failures.append("OpenAI network/timeout: {}".format(str(getattr(exc, "reason", exc))[:240]))
+        except (json.JSONDecodeError, RuntimeError, KeyError, IndexError, TypeError) as exc:
+            failures.append("OpenAI invalid response: {}".format(str(exc)[:260]))
+    else:
+        failures.append("OpenAI skipped: OPENAI_API_KEY is not configured.")
 
-            except urllib.error.HTTPError as exc:
-                raw_error = b""
-                try:
-                    raw_error = exc.read()
-                except Exception:
-                    pass
-                message = _gemini_error_message(raw_error) or "upstream request failed"
-                failures.append("Gemini {} HTTP {}: {}".format(model, exc.code, message[:240]))
-                transient = exc.code in {408, 425, 429} or 500 <= exc.code <= 599
-                if transient and attempt < attempts - 1:
-                    retry_after = None
-                    try:
-                        retry_after = float(exc.headers.get("Retry-After", ""))
-                    except (TypeError, ValueError, AttributeError):
-                        pass
-                    delay = min(2.0, max(0.0, retry_after)) if retry_after is not None else random.uniform(0.7, 1.3)
-                    if time.monotonic() + delay + 1.0 < total_deadline:
-                        time.sleep(delay)
-                        continue
-                break
-
-            except (urllib.error.URLError, TimeoutError) as exc:
-                failures.append("Gemini {} network/timeout: {}".format(model, str(getattr(exc, "reason", exc))[:240]))
-                if attempt < attempts - 1:
-                    delay = random.uniform(0.7, 1.3)
-                    if time.monotonic() + delay + 1.0 < total_deadline:
-                        time.sleep(delay)
-                        continue
-                break
-
-            except (json.JSONDecodeError, RuntimeError) as exc:
-                failures.append("Gemini {} invalid response: {}".format(model, str(exc)[:240]))
-                break
-
-        if time.monotonic() >= total_deadline:
-            break
-
-    summary = " | ".join(failures[-3:]) or "Gemini request time budget was exhausted."
-    print("LM Analyzer chart analysis unavailable; provider=gemini models_tried={} errors={}".format(
-        ",".join(model_chain), summary[:900]
-    ))
+    summary = " | ".join(failures[-5:]) or "All configured provider time budgets were exhausted."
+    print("LM Analyzer chart analysis unavailable; provider_chain=gemini,openai errors={}".format(summary[:1200]))
     raise RuntimeError(
-        "AI_ANALYSIS_UNAVAILABLE: All configured Gemini models are unavailable and no independent AI provider is configured. "
-        "No trade decision was generated. Configure and enable a separately credentialed non-Gemini provider for LM Analyzer, then retry. "
-        "GEMINI_API_KEY alone cannot provide provider-wide failover. Details: " + summary[:900]
+        "AI_ANALYSIS_UNAVAILABLE: LM Analyzer tried its configured independent AI providers but none returned a valid analysis. "
+        "No trade decision was generated. " + summary[:1200]
     )
 
 # ============================================================
