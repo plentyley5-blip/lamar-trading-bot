@@ -6,6 +6,7 @@ import urllib.error
 from unittest.mock import patch
 
 import analysis_common
+from handlers import analysis_status
 
 
 class _Response:
@@ -164,6 +165,31 @@ class GeminiModelFailoverTests(unittest.TestCase):
         self.assertIn("OpenAI HTTP 429", str(raised.exception))
         self.assertIn("quota/credits exhausted", str(raised.exception))
         self.assertEqual(mocked.call_count, 5)
+
+
+    def test_gemini_network_timeout_switches_directly_to_openai(self):
+        openai_payload = {
+            "choices": [{"message": {"content": json.dumps({"signal": "NO TRADE"})}}]
+        }
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-gemini-key", "OPENAI_API_KEY": "test-openai-key"}):
+            with patch.object(
+                analysis_common.urllib.request,
+                "urlopen",
+                side_effect=[TimeoutError("read timed out"), _Response(openai_payload)],
+            ) as mocked:
+                result = self._call()
+        self.assertEqual(result["candidates"][0]["content"]["parts"][0]["text"], openai_payload["choices"][0]["message"]["content"])
+        self.assertEqual(mocked.call_count, 2)
+        self.assertEqual(mocked.call_args_list[1].args[0].full_url, "https://api.openai.com/v1/chat/completions")
+
+    def test_customer_status_hides_raw_provider_error_details(self):
+        message = analysis_status._public_failure_message(
+            "AI_ANALYSIS_UNAVAILABLE: Gemini HTTP 503; OpenAI HTTP 429 insufficient_quota"
+        )
+        self.assertIn("couldn't complete this analysis", message)
+        self.assertIn("failed attempt was not counted", message)
+        self.assertNotIn("Gemini HTTP", message)
+        self.assertNotIn("insufficient_quota", message)
 
 
 if __name__ == "__main__":
