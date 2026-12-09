@@ -99,7 +99,7 @@ def _load_interval(symbol, interval):
 
 def _quote_timestamp(value):
     """Parse Twelve Data quote timestamps without treating missing time as fresh."""
-    if isinstance(value, (int, float)):
+    if isinstance(value, (int, float)) or str(value or "").strip().isdigit():
         try:
             return datetime.fromtimestamp(float(value), timezone.utc)
         except (ValueError, OverflowError, OSError):
@@ -343,6 +343,7 @@ def build_chart_market_context(instrument, trade_focus=None):
             "price_basis": "timestamped Twelve Data quote; not the user's broker bid/ask",
             "instrument": symbol,
             "as_of": live_quote["as_of"],
+            "quote_as_of": live_quote["as_of"],
             "reference_price": live_quote["price"],
             "quote_age_seconds": live_quote["age_seconds"],
             "quote_bid": live_quote["bid"],
