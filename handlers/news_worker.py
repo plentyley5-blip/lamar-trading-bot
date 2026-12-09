@@ -194,8 +194,6 @@ def _assess(job):
         return {"results": [], "market_data_age_seconds": None, "reason": "no_active_subscribers"}
 
     api_key = os.environ.get("TWELVE_DATA_API_KEY", "").strip()
-    if claim_provider_credits(1, credit_limit=8, window_seconds=60) < 1:
-        raise RuntimeError("The shared market-data credit allowance is temporarily used. Retry next cycle.")
     bundle = {}
     for interval in ("15min", "1h", "4h"):
         if claim_provider_credits(1, credit_limit=8, window_seconds=60) < 1:
