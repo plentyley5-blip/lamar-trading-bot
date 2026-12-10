@@ -1331,6 +1331,8 @@ def _continuous_monitoring_result(user_id, event, symbol, rows, market_age, asse
             notification_type = "ENTRY_TRIGGERED"
         elif preserve_existing and opposing_refresh:
             notification_type = "RISK_WARNING"
+        elif old_active and old_direction != signal and not preserve_existing:
+            notification_type = "DIRECTION_REVERSED"
         elif not old_active:
             notification_type = "NEW_SIGNAL"
         elif old_levels != new_levels and not preserve_existing:
