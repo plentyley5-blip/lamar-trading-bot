@@ -145,7 +145,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         self.assertEqual(result["stage"], "CONTINUOUS")
         monitor.assert_called_once()
 
-    def test_fresh_independent_opposite_assessment_replaces_old_direction(self):
+    def test_opposing_assessment_does_not_replace_valid_existing_direction(self):
         original = {
             "id": "setup-1", "user_id": self.user["id"],
             "event_key": news._event_key(self.event, self.event_at),
@@ -192,10 +192,10 @@ class NewsTradeLifecycleTests(unittest.TestCase):
 
         self.assertEqual(result["setup_status"], "STAGED")
         self.assertEqual(result["signal"], "BUY")
-        self.assertEqual(result["entry"], "1.1010")
-        self.assertEqual(result["stop_loss"], "1.0990")
-        self.assertEqual(result["take_profit_1"], "1.1040")
-        self.assertEqual(result["take_profit_2"], "1.1060")
+        self.assertEqual(result["entry"], "1.101")
+        self.assertEqual(result["stop_loss"], "1.099")
+        self.assertEqual(result["take_profit_1"], "1.104")
+        self.assertEqual(result["take_profit_2"], "1.106")
         self.assertNotEqual(result["notification_type"], "DIRECTION_REVERSED")
         self.assertEqual(result["stage"], "CONTINUOUS")
         self.assertEqual(result["confirmed_evidence"], ["PRICE_STRUCTURE", "MOMENTUM"])
@@ -285,8 +285,8 @@ class NewsTradeLifecycleTests(unittest.TestCase):
 
         self.assertEqual(result["setup_status"], "STAGED")
         self.assertEqual(result["signal"], "BUY")
-        self.assertEqual(result["entry"], "1.1010")
-        self.assertEqual(result["stop_loss"], "1.0990")
+        self.assertEqual(result["entry"], "1.101")
+        self.assertEqual(result["stop_loss"], "1.099")
 
     def test_entry_touch_is_reported_without_claiming_broker_fill(self):
         original = {
@@ -325,7 +325,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
 
         self.assertEqual(result["setup_status"], "ENTRY_TRIGGERED")
         self.assertEqual(result["signal"], "BUY")
-        self.assertEqual(result["entry"], "1.1010")
+        self.assertEqual(result["entry"], "1.101")
         self.assertIn("fill is NOT verified", result["warning"])
 
     def test_trade_levels_reject_a_trigger_already_touched_by_latest_candle_wick(self):
