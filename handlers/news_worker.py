@@ -378,7 +378,7 @@ def _process_one():
         ))
         backoff = 60 if "credit allowance" in lowered else 30
         retry_at = now + timedelta(seconds=backoff)
-        can_retry = retryable and attempts < 12 and retry_at < expires
+        can_retry = retryable and attempts < 150 and retry_at < expires
         status = "pending" if can_retry else "failed"
         patch = {
             "status": status,
