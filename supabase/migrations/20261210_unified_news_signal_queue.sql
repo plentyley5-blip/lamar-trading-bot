@@ -1,14 +1,15 @@
 -- LM Analyzer unified high-impact news monitoring queue.
--- Retain historical queue rows under ARCHIVED without retaining their old phase semantics.
+-- Legacy PRE/POST records remain as skipped audit history only; the worker
+-- creates and claims new work exclusively as CONTINUOUS.
 
 ALTER TABLE public.lm_news_signal_jobs
   DROP CONSTRAINT IF EXISTS lm_news_signal_jobs_stage_check;
 
--- Remove the old three-column unique constraint. The continuous queue receives
--- its own partial unique index below; archived audit rows may share keys.
 ALTER TABLE public.lm_news_signal_jobs
-  DROP CONSTRAINT IF EXISTS lm_news_signal_jobs_event_key_instrument_stage_key;
+  ADD CONSTRAINT lm_news_signal_jobs_stage_check
+  CHECK (stage IN ('PRE_NEWS', 'POST_NEWS', 'CONTINUOUS'));
 
+-- Stop old phase-specific jobs from competing with the unified worker.
 UPDATE public.lm_news_signal_jobs
 SET status = 'skipped',
     error = 'Superseded by the unified continuous news monitor.',
@@ -17,21 +18,10 @@ SET status = 'skipped',
 WHERE stage IN ('PRE_NEWS', 'POST_NEWS')
   AND status IN ('pending', 'processing');
 
--- Preserve prior records for audit, but replace their former phase labels.
-UPDATE public.lm_news_signal_jobs
-SET stage = 'ARCHIVED',
-    updated_at = now()
-WHERE stage IN ('PRE_NEWS', 'POST_NEWS');
+-- The existing UNIQUE(event_key, instrument, stage) key is intentionally
+-- retained because the Supabase REST upsert uses those exact conflict columns.
+-- New queue rows use only CONTINUOUS; old records are never claimed.
 
-ALTER TABLE public.lm_news_signal_jobs
-  ADD CONSTRAINT lm_news_signal_jobs_stage_check
-  CHECK (stage IN ('CONTINUOUS', 'ARCHIVED'));
-
-CREATE UNIQUE INDEX IF NOT EXISTS lm_news_signal_jobs_continuous_unique
-  ON public.lm_news_signal_jobs (event_key, instrument)
-  WHERE stage = 'CONTINUOUS';
-
--- The claim routine is phase-neutral and only takes current continuous jobs.
 CREATE OR REPLACE FUNCTION public.claim_lm_news_signal_job()
 RETURNS SETOF public.lm_news_signal_jobs
 LANGUAGE plpgsql
