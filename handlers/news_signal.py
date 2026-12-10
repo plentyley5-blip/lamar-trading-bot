@@ -1035,12 +1035,12 @@ def _setup_response(row, stage="CONTINUOUS", *, message="", validation=None, not
         risk_reward = 0.0
     if status == "EXPIRED":
         headline = "EVENT MONITORING WINDOW ENDED"
-    elif stale or status == "DATA_UNAVAILABLE":
-        headline = "MARKET DATA UNAVAILABLE · SIGNAL WITHHELD"
+    elif stale:
+        headline = "MARKET DATA STALE · STORED LEVELS FOR REFERENCE ONLY"
+    elif status == "DATA_UNAVAILABLE":
+        headline = "SETUP UNVERIFIED · STORED LEVELS FOR REFERENCE ONLY"
     elif status == "ENTRY_TRIGGERED":
         headline = "ENTRY LEVEL TOUCHED · FILL NOT VERIFIED"
-    elif status == "DATA_UNAVAILABLE":
-        headline = "MARKET DATA STALE · STORED LEVELS FOR REFERENCE ONLY"
     elif active:
         headline = signal + " SIGNAL · VALIDATED LEVELS"
     elif status == "INVALIDATED":
@@ -1070,7 +1070,7 @@ def _setup_response(row, stage="CONTINUOUS", *, message="", validation=None, not
         "key_zones": data.get("key_zones", []),
         "key_zones_status": data.get("key_zones_status", "AVAILABLE" if data.get("key_zones") else "NOT_ANALYSED"),
         "setup_status": status,
-        "order_type": (row.get("order_type") or "NONE") if active else "NONE",
+        "order_type": (row.get("order_type") or "NONE") if active and status != "ENTRY_TRIGGERED" else "NONE",
         "entry": entry, "stop_loss": stop,
         "take_profit_1": tp1, "take_profit_2": tp2,
         "risk_reward": risk_reward,
@@ -1271,7 +1271,7 @@ def _continuous_monitoring_result(user_id, event, symbol, rows, market_age, asse
         confidence = evidence_score(existing.get("confidence") or 0)
         if old_price_state == "ENTRY_TRIGGERED":
             warning = (
-                "The stored entry price has been touched by the latest completed candle. This confirms a price trigger only; broker fill is NOT verified. "
+                "A completed candle since the prior assessment touched the stored entry price. This confirms a price trigger only; broker fill is NOT verified. "
                 "Check the live quote and execution manually. Do not treat this as a pending order."
             )
         elif old_price_state in ("AMBIGUOUS", "DATA_UNAVAILABLE"):
