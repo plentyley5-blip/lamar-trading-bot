@@ -24,11 +24,11 @@ from handlers.market_candles import _candles
 from service_cache import claim_provider_credits
 
 LOCAL = ZoneInfo("Africa/Kampala")
-PRE_MINUTES = 60
-POST_MINUTES = 15
-POST_WINDOW_HOURS = 1
-# Supabase Cron invokes this worker every 10 seconds. Keep one instrument per
-# invocation to protect the Vercel execution window and provider-credit budget.
+MONITOR_BEFORE_HOURS = 2
+MONITOR_AFTER_HOURS = 3
+RESCAN_SECONDS = 90
+# Supabase Cron invokes this worker every 10 seconds. Each instrument review
+# consumes three Twelve Data calls; shared provider credits cap the real scan rate.
 MAX_JOBS_PER_RUN = 1
 
 
@@ -68,56 +68,62 @@ def _enqueue_upcoming_events():
     events = fetch_calendar()
     now = datetime.now(LOCAL)
     jobs = []
+    actual_events = {}
     for event in events:
         currency = str(event.get("currency", "")).upper()
         if currency not in RELATED:
             continue
         event_dt = parse_event_dt(event)
-        if event_dt < now - timedelta(hours=POST_WINDOW_HOURS):
+        # Keep the complete event cycle in one queue. The calendar feed may
+        # publish an event well before the scheduled release; begin monitoring
+        # in advance and stop after its market-reaction window ends.
+        if event_dt < now - timedelta(hours=MONITOR_AFTER_HOURS):
+            continue
+        if event_dt > now + timedelta(hours=MONITOR_BEFORE_HOURS):
             continue
         key = _event_key(event)
+        expires_at = event_dt + timedelta(hours=MONITOR_AFTER_HOURS)
+        if expires_at <= now:
+            continue
         for symbol in _instruments(currency):
-            pre_due = event_dt - timedelta(minutes=PRE_MINUTES)
-            post_due = event_dt + timedelta(minutes=POST_MINUTES)
-            # PRE_NEWS setups are created only after an authenticated user
-            # selects this exact event/instrument inside the final 60-minute window.
-            # Do not pre-generate or push plans for every related instrument.
-            if now <= event_dt + timedelta(minutes=20):
-                jobs.append({
-                    "event_key": key, "event_data": event, "instrument": symbol,
-                    "stage": "POST_NEWS", "due_at": post_due.isoformat(),
-                    "expires_at": (event_dt + timedelta(minutes=20)).isoformat(),
-                })
+            jobs.append({
+                "event_key": key,
+                "event_data": event,
+                "instrument": symbol,
+                "stage": "CONTINUOUS",
+                "due_at": now.astimezone(timezone.utc).isoformat(),
+                "expires_at": expires_at.astimezone(timezone.utc).isoformat(),
+            })
+        if str(event.get("actual", "")).strip():
+            actual_events[key] = event
+
     if jobs:
         conflict_query = urllib.parse.urlencode({
             "on_conflict": "event_key,instrument,stage",
         })
-        # New jobs only. Merging the calendar payload every poll overwrote
-        # retry due_at/status and repeatedly pulled the same waiting job to
-        # the front of the queue, starving later instruments.
-        _request("POST", "/rest/v1/lm_news_signal_jobs?" + conflict_query,
-                 jobs, prefer="resolution=ignore-duplicates,return=minimal")
+        _request(
+            "POST",
+            "/rest/v1/lm_news_signal_jobs?" + conflict_query,
+            jobs,
+            prefer="resolution=ignore-duplicates,return=minimal",
+        )
 
-        # Refresh only POST event data when the calendar publisher has supplied
-        # a real actual value. Preserve queue state, retry due_at and attempts.
-        actual_events = {}
-        for candidate in jobs:
-            event = candidate.get("event_data") or {}
-            actual = str(event.get("actual", "")).strip()
-            if candidate.get("stage") == "POST_NEWS" and actual:
-                actual_events[candidate["event_key"]] = event
-        for event_key, event in actual_events.items():
-            lookup = urllib.parse.urlencode({
-                "select": "id,status",
-                "event_key": "eq." + event_key,
-                "stage": "eq.POST_NEWS",
-                "status": "in.(pending,processing)",
+    # Refresh the calendar values on existing in-flight jobs without resetting
+    # their retry counters, lock, or scheduled rescan time.
+    for event_key, event in actual_events.items():
+        lookup = urllib.parse.urlencode({
+            "select": "id,status",
+            "event_key": "eq." + event_key,
+            "stage": "eq.CONTINUOUS",
+            "status": "in.(pending,processing)",
+        })
+        existing = _request("GET", "/rest/v1/lm_news_signal_jobs?" + lookup)
+        for row in existing or []:
+            _patch_job(row["id"], {
+                "event_data": event,
+                "updated_at": now.astimezone(timezone.utc).isoformat(),
             })
-            existing = _request("GET", "/rest/v1/lm_news_signal_jobs?" + lookup)
-            for row in existing or []:
-                _patch_job(row["id"], {"event_data": event, "updated_at": now.astimezone(timezone.utc).isoformat()})
     return len(jobs)
-
 
 def _claim_job():
     result = _request("POST", "/rest/v1/rpc/claim_lm_news_signal_job", {})
@@ -158,11 +164,8 @@ def _active_subscriber_ids():
 
 
 def _assess(job):
-    """Run one shared market/news assessment and persist the same setup lifecycle per subscriber."""
+    """Assess one event/instrument independently for every eligible subscriber."""
     raw_event = job.get("event_data") or {}
-    # Rebuild the same-time macro release bundle from the already-cached calendar.
-    # One assessment per instrument now covers NFP, wages and unemployment data
-    # released together instead of queueing duplicate AI jobs for each headline.
     target_dt = parse_event_dt(raw_event)
     related_events = []
     for candidate in fetch_calendar():
@@ -184,22 +187,19 @@ def _assess(job):
         })
     event = verify_event({**raw_event, "related_events": related_events[:8]})
     symbol = str(job.get("instrument", "")).upper()
-    stage = str(job.get("stage", ""))
+    if str(job.get("stage", "")).upper() != "CONTINUOUS":
+        raise ValueError("Invalid continuous news-signal job.")
     if symbol not in _instruments(event.get("currency")):
         raise ValueError("Instrument is not related to the event currency.")
-    if stage not in ("PRE_NEWS", "POST_NEWS"):
-        raise ValueError("Invalid scheduled news stage.")
 
-    selected_event_key = setup_event_key(event, parse_event_dt(event))
-    setup_query = urllib.parse.urlencode({
-        "select": "user_id", "event_key": "eq." + selected_event_key,
-        "instrument": "eq." + symbol, "setup_status": "eq.STAGED", "limit": "1000",
-    })
-    saved_setups = _request("GET", "/rest/v1/lm_news_trade_setups?" + setup_query)
-    selected_user_ids = {str(x.get("user_id", "")).strip() for x in (saved_setups or []) if x.get("user_id")}
-    user_ids = [uid for uid in _active_subscriber_ids() if uid in selected_user_ids]
+    user_ids = _active_subscriber_ids()
     if not user_ids:
-        return {"results": [], "market_data_age_seconds": None, "reason": "no_user_selected_setup"}
+        return {
+            "event_key": job.get("event_key"), "instrument": symbol,
+            "event_title": event.get("title", ""), "event_currency": event.get("currency", ""),
+            "stage": "CONTINUOUS", "results": [],
+            "reason": "no_active_subscribers",
+        }
 
     api_key = os.environ.get("TWELVE_DATA_API_KEY", "").strip()
     intervals = ("15min", "1h", "4h")
@@ -210,18 +210,23 @@ def _assess(job):
         futures = {interval: pool.submit(_candles, symbol, interval, api_key) for interval in intervals}
         raw_bundle = {interval: futures[interval].result() for interval in intervals}
     bundle = {}
+    age = None
     for interval in intervals:
         bundle[interval], interval_age = validate_candles(
-            raw_bundle[interval].get("candles"), raw_bundle[interval].get("updated_at"), False, interval
+            raw_bundle[interval].get("candles"),
+            raw_bundle[interval].get("updated_at"),
+            False,
+            interval,
         )
         if interval == "15min":
             age = interval_age
     rows = bundle["15min"]
 
-    # One identical evidence review is shared across users for this exact
-    # event/instrument/stage; each user still receives a separate immutable DB setup.
     geo = get_geopolitical_context(event.get("currency"))
-    assessment = ai_assess(event, symbol, stage, rows, geo, {"1h": bundle["1h"], "4h": bundle["4h"]})
+    assessment = ai_assess(
+        event, symbol, "CONTINUOUS", rows, geo,
+        {"1h": bundle["1h"], "4h": bundle["4h"]},
+    )
     results = []
     for user_id in user_ids:
         try:
@@ -229,73 +234,61 @@ def _assess(job):
                 {"id": user_id}, event, symbol, rows, age,
                 precomputed_assessment=assessment,
                 shared_geo=geo,
+                higher_timeframes={"1h": bundle["1h"], "4h": bundle["4h"]},
             )
             results.append({"user_id": user_id, "result": result})
         except Exception as exc:
-            results.append({
-                "user_id": user_id,
-                "error": str(exc)[:180],
-            })
+            results.append({"user_id": user_id, "error": str(exc)[:180]})
     return {
         "event_key": job.get("event_key"),
         "instrument": symbol,
         "event_title": event.get("title", ""),
         "event_currency": event.get("currency", ""),
-        "stage": stage,
+        "stage": "CONTINUOUS",
         "market_data_age_seconds": age,
         "results": results,
     }
 
-
 def _notify_lifecycle(job, assessed):
-    stage = str((job.get("stage") or "")).upper()
     groups = {}
     for item in assessed.get("results", []):
         result = item.get("result") if isinstance(item, dict) else None
         if not isinstance(result, dict):
             continue
-        status = str(result.get("setup_status", ""))
-        signal = str(result.get("signal", ""))
-        if stage == "PRE_NEWS" and status == "STAGED" and signal in ("BUY", "SELL"):
-            kind = "PRE_NEWS_STAGED"
-        elif stage == "POST_NEWS" and status == "CONFIRMED":
-            kind = "POST_NEWS_CONFIRMED"
-        elif stage == "POST_NEWS" and status == "INVALIDATED":
-            kind = "POST_NEWS_INVALIDATED"
-        else:
+        kind = str(result.get("notification_type", "")).upper()
+        if kind not in ("NEW_SIGNAL", "LEVELS_CHANGED", "DIRECTION_REVERSED", "INVALIDATED"):
             continue
+        signal = str(result.get("signal", "WAIT"))
         key = (
-            kind, signal, str(result.get("order_type", "")),
-            str(result.get("entry", "")), str(result.get("stop_loss", "")),
-            str(result.get("take_profit_1", "")), str(result.get("take_profit_2", "")),
-            str(result.get("setup_id", "")),
+            kind, signal, str(result.get("entry", "")),
+            str(result.get("stop_loss", "")), str(result.get("take_profit_1", "")),
+            str(result.get("take_profit_2", "")), str(result.get("setup_id", "")),
         )
         groups.setdefault(key, {"user_ids": [], "result": result})
         groups[key]["user_ids"].append(str(item.get("user_id", "")))
 
     sent = 0
     for key, group in groups.items():
-        kind, signal, order_type, entry, stop, tp1, tp2, setup_id = key
+        kind, signal, entry, stop, tp1, tp2, setup_id = key
         result = group["result"]
         instrument = str(result.get("instrument", job.get("instrument", "")))
-        if kind == "PRE_NEWS_STAGED":
-            title = "{} PRE-NEWS {} · {}".format(instrument, signal, order_type.replace("_", " "))
-            body = (
-                "PRE-NEWS CONDITIONAL LIMIT PLAN — not a guaranteed fill or outcome. Recheck live quote, spread and risk before placement. "
-                "Then recheck live broker price, spread and risk manually. Entry {} | SL {} | TP1 {} | TP2 {}"
-            ).format(entry, stop, tp1, tp2)
-        elif kind == "POST_NEWS_CONFIRMED":
-            title = "{} {} · NEWS CONFIRMED".format(instrument, signal)
-            body = (
-                "Post-news evidence confirmed the original pre-news direction. Keep managing the original setup manually in MT5; "
-                "LM Analyzer does not execute trades. Entry {} | SL {} | TP1 {} | TP2 {}"
-            ).format(entry, stop, tp1, tp2)
+        if kind == "INVALIDATED":
+            title = "{} NEWS SIGNAL INVALIDATED".format(instrument)
+            body = "The latest market evidence invalidated the previous setup. Its levels have been withdrawn. Do not use the old entry or targets."
+        elif kind == "DIRECTION_REVERSED":
+            title = "{} FRESH {} SIGNAL · DIRECTION CHANGED".format(instrument, signal)
+            body = "A fresh independent evaluation validated a new direction. Recheck the current quote and spread before any manual action."
+        elif kind == "LEVELS_CHANGED":
+            title = "{} {} SIGNAL · LEVELS UPDATED".format(instrument, signal)
+            body = "The validated trade levels changed after fresh market evidence. Replace any old plan only after checking the current chart."
         else:
-            title = "{} PRE-NEWS SETUP INVALIDATED".format(instrument)
-            body = "The post-news reaction contradicted the original setup. Cancel any pending order you placed manually. No reverse trade has been created."
+            title = "{} {} NEWS SIGNAL VALIDATED".format(instrument, signal)
+            body = "A fresh event-linked setup passed the current evidence and price-risk checks. This is a conditional analysis, not a guaranteed outcome."
+        if kind != "INVALIDATED":
+            body += " Entry {} | SL {} | TP1 {} | TP2 {}".format(entry, stop, tp1, tp2)
         geo = result.get("geopolitical_intelligence") or {}
         if geo.get("used_as_confirmation") and geo.get("summary"):
-            body += " | Geo context: " + str(geo["summary"])[:110]
+            body += " | Geopolitical context: " + str(geo["summary"])[:100]
         user_ids = list(dict.fromkeys(x for x in group["user_ids"] if x))
         push = notify_user_ids(
             user_ids,
@@ -307,7 +300,7 @@ def _notify_lifecycle(job, assessed):
                 "job_id": str(job.get("id", "")),
                 "setup_id": setup_id,
                 "instrument": instrument,
-                "stage": "PRE_NEWS" if kind == "PRE_NEWS_STAGED" else "POST_NEWS",
+                "stage": "CONTINUOUS",
                 "event_title": str(result.get("event_title", job.get("event_data", {}).get("title", ""))),
                 "event_currency": str(result.get("event_currency", job.get("event_data", {}).get("currency", ""))),
                 "event_date": str(job.get("event_data", {}).get("date", "")),
@@ -315,7 +308,7 @@ def _notify_lifecycle(job, assessed):
                 "signal": signal,
                 "setup_status": str(result.get("setup_status", "")),
                 "manual_execution_only": True,
-                "order_type": order_type,
+                "notification_kind": kind,
                 "entry": entry,
                 "stop_loss": stop,
                 "take_profit_1": tp1,
@@ -326,7 +319,6 @@ def _notify_lifecycle(job, assessed):
         ) if user_ids else {"sent": 0, "failed": 0}
         sent += int(push.get("sent", 0) or 0)
     return sent
-
 
 def _process_one():
     job = _claim_job()
@@ -339,53 +331,42 @@ def _process_one():
         expires = now - timedelta(seconds=1)
     if expires <= now:
         _patch_job(job["id"], {
-            "status": "skipped", "error": "Assessment window expired.",
-            "updated_at": now.isoformat(), "locked_at": None,
+            "status": "completed",
+            "error": "Continuous event-monitoring window ended.",
+            "updated_at": now.isoformat(),
+            "locked_at": None,
         })
-        return {"processed": True, "status": "skipped"}
+        return {"processed": True, "status": "completed"}
 
     try:
         assessed = _assess(job)
-        results = assessed.get("results", [])
-        waiting_flags = []
-        for item in results:
-            result = item.get("result") if isinstance(item, dict) else None
-            if not isinstance(result, dict):
-                continue
-            setup_state = str(result.get("setup_status", ""))
-            validation = result.get("post_news_validation") if isinstance(result.get("post_news_validation"), dict) else {}
-            validation_state = str(validation.get("status", ""))
-            waiting_flags.append(
-                setup_state in ("WAITING_FOR_T_MINUS_5", "WAITING_FOR_INITIAL_REACTION")
-                or validation_state in ("WAITING_FOR_INITIAL_REACTION", "WAITING_FOR_ACTUAL_DATA", "NOT_CONFIRMED")
-                or result.get("stage") == "PRE_NEWS_SCHEDULED"
-            )
-        waiting = bool(waiting_flags) and all(waiting_flags)
-        if waiting and now < expires:
-            retry_at = min(expires, now + timedelta(seconds=15))
+        sent = _notify_lifecycle(job, assessed)
+        next_due = datetime.now(timezone.utc) + timedelta(seconds=RESCAN_SECONDS)
+        if next_due < expires:
             _patch_job(job["id"], {
                 "status": "pending",
-                "due_at": retry_at.isoformat(),
+                "due_at": next_due.isoformat(),
                 "locked_at": None,
                 "error": None,
                 "result": assessed,
-                "updated_at": now.isoformat(),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "notification_sent": bool(job.get("notification_sent")) or sent > 0,
             })
-            return {"processed": True, "status": "rescheduled", "next_attempt_at": retry_at.isoformat()}
-
-        sent = _notify_lifecycle(job, assessed) if not bool(job.get("notification_sent")) else 0
+            return {
+                "processed": True, "status": "rescheduled",
+                "next_attempt_at": next_due.isoformat(),
+                "users_assessed": len(assessed.get("results", [])),
+                "notifications_sent": sent,
+            }
         _patch_job(job["id"], {
             "status": "completed",
             "result": assessed,
             "error": None,
-            "notification_sent": sent > 0 or bool(job.get("notification_sent")),
+            "notification_sent": bool(job.get("notification_sent")) or sent > 0,
             "updated_at": datetime.now(timezone.utc).isoformat(),
             "locked_at": None,
         })
-        return {
-            "processed": True, "status": "completed",
-            "users_assessed": len(results), "notifications_sent": sent,
-        }
+        return {"processed": True, "status": "completed", "notifications_sent": sent}
     except Exception as exc:
         attempts = int(job.get("attempt_count") or 1)
         error_text = str(exc)[:240]
@@ -395,8 +376,9 @@ def _process_one():
             "http 503", "overloaded", "timed out", "timeout",
             "connection reset", "try again",
         ))
-        retry_at = now + timedelta(seconds=30)
-        can_retry = retryable and attempts < 8 and retry_at < expires
+        backoff = 60 if "credit allowance" in lowered else 30
+        retry_at = now + timedelta(seconds=backoff)
+        can_retry = retryable and attempts < 12 and retry_at < expires
         status = "pending" if can_retry else "failed"
         patch = {
             "status": status,
@@ -408,12 +390,10 @@ def _process_one():
             patch["due_at"] = retry_at.isoformat()
         _patch_job(job["id"], patch)
         return {
-            "processed": True,
-            "status": status,
+            "processed": True, "status": status,
             "retry_at": retry_at.isoformat() if can_retry else None,
             "error": error_text[:160],
         }
-
 
 class handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
