@@ -816,7 +816,7 @@ def _complete_setup(row, values):
     latest = _load_setup(row["user_id"], row["event_key"], row["instrument"])
     if latest:
         return latest
-    raise RuntimeError("The pre-news setup could not be saved.")
+    raise RuntimeError("The continuous news signal could not be saved.")
 
 
 def _order_type(signal, entry, current_price):
@@ -878,6 +878,10 @@ def _setup_response(row, stage="CONTINUOUS", *, message="", validation=None, not
         "trend_structure": data.get("trend_structure", "Waiting for current market-structure evidence."),
         "event_bias": data.get("event_bias", "The market is being monitored; no directional edge is currently validated."),
         "reasons": data.get("reasons", []),
+        "confirmed_evidence": data.get("confirmed_factors", []),
+        "conflicting_evidence": data.get("conflicting_factors", []),
+        "severe_conflict": bool(data.get("severe_conflict", False)),
+        "severe_conflict_reason": data.get("severe_conflict_reason", ""),
         "invalidation": data.get("invalidation", ""),
         "key_zones": data.get("key_zones", []),
         "key_zones_status": data.get("key_zones_status", "AVAILABLE" if data.get("key_zones") else "NOT_ANALYSED"),
@@ -1044,6 +1048,10 @@ def _continuous_monitoring_result(user_id, event, symbol, rows, market_age, asse
         "trend_structure": str((assessment or {}).get("trend_structure", ""))[:240],
         "event_bias": str((assessment or {}).get("event_bias", ""))[:300],
         "reasons": (assessment or {}).get("reasons", [])[:4],
+        "confirmed_factors": (assessment or {}).get("confirmed_factors", [])[:12],
+        "conflicting_factors": (assessment or {}).get("conflicting_factors", [])[:12],
+        "severe_conflict": bool((assessment or {}).get("severe_conflict", False)),
+        "severe_conflict_reason": str((assessment or {}).get("severe_conflict_reason", ""))[:320],
         "invalidation": str((assessment or {}).get("invalidation", ""))[:320],
         "key_zones": (assessment or {}).get("key_zones", [])[:12],
         "key_zones_status": "AVAILABLE" if (assessment or {}).get("key_zones") else "NONE",
