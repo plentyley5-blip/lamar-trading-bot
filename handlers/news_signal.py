@@ -1342,27 +1342,34 @@ def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_ass
     return _continuous_monitoring_result(user_id, event, symbol, rows, market_age, assessment, geo)
 
 
-class handler(BaseHTTPRequestHandler):
-    def _authorized_user(self):
-        try:
-            user = verify_access_token(extract_bearer_token(self))
-        except Exception as exc:
-            return None, (401, {"error": str(exc) or "Sign in to request a news assessment."})
-        user_id = str(user.get("id", "")).strip() if isinstance(user, dict) else ""
-        if not user_id:
-            return None, (401, {"error": "A valid signed-in session is required."})
-        if not is_owner_user(user) and not has_active_subscription(user_id):
-            return None, (403, {
-                "error": "An active LM Analyzer subscription is required to access High Impact News AI signals.",
-                "premium_feature": "high_impact_news"
-            })
-        return user, None
+def _authorized_user(request):
+    """Authorize a request without relying on the router's handler instance.
 
+    The shared Vercel router dispatches endpoint methods using its own
+    BaseHTTPRequestHandler instance, so endpoint instance methods are not
+    available on the request object. Keep this helper module-level.
+    """
+    try:
+        user = verify_access_token(extract_bearer_token(request))
+    except Exception as exc:
+        return None, (401, {"error": str(exc) or "Sign in to request a news assessment."})
+    user_id = str(user.get("id", "")).strip() if isinstance(user, dict) else ""
+    if not user_id:
+        return None, (401, {"error": "A valid signed-in session is required."})
+    if not is_owner_user(user) and not has_active_subscription(user_id):
+        return None, (403, {
+            "error": "An active LM Analyzer subscription is required to access High Impact News AI signals.",
+            "premium_feature": "high_impact_news"
+        })
+    return user, None
+
+
+class handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         json_response(self, 204, {})
 
     def do_GET(self):
-        user, error = self._authorized_user()
+        user, error = _authorized_user(self)
         if error:
             json_response(self, error[0], error[1])
             return
@@ -1401,7 +1408,7 @@ class handler(BaseHTTPRequestHandler):
             json_response(self, 503, {"error": "The news-signal board is temporarily unavailable."})
 
     def do_POST(self):
-        user, error = self._authorized_user()
+        user, error = _authorized_user(self)
         if error:
             json_response(self, error[0], error[1])
             return
