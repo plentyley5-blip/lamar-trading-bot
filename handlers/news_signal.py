@@ -656,24 +656,31 @@ def trade_levels(rows,signal):
     prior=rows[-6:-1]
     swing=rows[-11:-1]
     price=rows[-1]["close"]
+    current_bar = rows[-1]
     if signal=="BUY":
         entry=max(x["high"] for x in prior)+volatility*.10
         stop=min(x["low"] for x in swing)-volatility*.20
         risk=entry-stop
-        reached=price>=entry
+        # A completed candle high crossing the trigger means the pending
+        # breakout entry has already traded, even if the close fell back below.
+        reached=price>=entry or current_bar["high"]>=entry
+        stop_breached=current_bar["low"]<=stop
         tp1,tp2=entry+risk*1.5,entry+risk*2.5
-        late = price>=tp1 or price-entry>volatility*.75
+        late = price>=tp1 or current_bar["high"]>=tp1 or price-entry>volatility*.75
     else:
         entry=min(x["low"] for x in prior)-volatility*.10
         stop=max(x["high"] for x in swing)+volatility*.20
         risk=stop-entry
-        reached=price<=entry
+        # A completed candle low crossing the trigger means the pending
+        # breakdown entry has already traded, even if the close recovered.
+        reached=price<=entry or current_bar["low"]<=entry
+        stop_breached=current_bar["high"]>=stop
         tp1,tp2=entry-risk*1.5,entry-risk*2.5
-        late = price<=tp1 or entry-price>volatility*.75
-    if risk<=0 or risk<volatility*MIN_NEWS_STOP_ATR or risk>volatility*MAX_NEWS_STOP_ATR:
+        late = price<=tp1 or current_bar["low"]<=tp1 or entry-price>volatility*.75
+    if risk<=0 or risk<volatility*MIN_NEWS_STOP_ATR or risk>volatility*MAX_NEWS_STOP_ATR or stop_breached:
         return None
     return {"entry":fmt(entry),"stop_loss":fmt(stop),"take_profit_1":fmt(tp1),"take_profit_2":fmt(tp2),
-            "entry_reached":reached,"late_entry":late,"current_price":fmt(price)}
+            "entry_reached":reached,"late_entry":late,"stop_breached":stop_breached,"current_price":fmt(price)}
 
 
 SETUP_SELECT = (
