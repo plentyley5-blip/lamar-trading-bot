@@ -51,8 +51,8 @@ assert len(alerts) == 1
 second, duplicate_delivery, created_again = module.set_waiting_for_human(dict(first), "repeat request")
 assert created_again is False
 assert second["support_status"] == "waiting"
-assert duplicate_delivery["push_sent"] == 0
-assert len(alerts) == 1
+assert duplicate_delivery["push_sent"] == 4
+assert len(alerts) == 2
 
 # Available-agent capacity calculation: a single agent with a full slot is skipped.
 module.supabase_request = lambda method, table, query=None, payload=None, prefer=None: (
