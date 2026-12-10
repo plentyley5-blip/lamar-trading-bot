@@ -21,6 +21,10 @@ from api.user_security import (
 )
 from handlers.subscription_access import has_active_subscription
 from handlers.geopolitical_context import get_geopolitical_context
+from service_cache import (
+    SharedCacheError, read_shared_cache, claim_shared_cache_refresh,
+    write_shared_cache, release_shared_cache_refresh,
+)
 
 TZ = ZoneInfo("Africa/Kampala")
 MODEL = "gemini-3.5-flash-lite"
@@ -56,6 +60,7 @@ MIN_CONFIRMED_FACTORS = 2
 MAX_UNCALIBRATED_EVIDENCE_SCORE = 85
 MIN_NEWS_STOP_ATR = 0.80
 MAX_NEWS_STOP_ATR = 3.00
+ZONE_ANALYSIS_CACHE_SECONDS = 120
 
 
 def evidence_score(value):
@@ -835,6 +840,170 @@ def _order_type(signal, entry, current_price):
 def _setup_payload_from_row(row):
     value = row.get("setup_payload")
     return value if isinstance(value, dict) else {}
+
+
+def _ensure_saved_ai_zones(user_id, event, symbol, rows, row):
+    """Backfill missing chart zones without changing the latest signal or trade levels."""
+    payload = _setup_payload_from_row(row)
+    existing = payload.get("key_zones")
+    if isinstance(existing, list) and existing:
+        return row
+    if str(row.get("setup_status", "")).upper() == "GENERATING":
+        return row
+    checked_at = payload.get("key_zones_checked_at")
+    if checked_at and _age_seconds(checked_at) < 180:
+        return row
+
+    row_id = str(row.get("id", "")).strip()
+    original_updated_at = str(row.get("updated_at", "")).strip()
+    setup_status = str(row.get("setup_status", "")).strip()
+    if not row_id or not original_updated_at or not setup_status:
+        return row
+
+    checked_stamp = _iso(_now())
+    reserved_payload = dict(payload)
+    reserved_payload["key_zones_checked_at"] = checked_stamp
+    reserved_payload["key_zones_status"] = "ANALYSING"
+    try:
+        claimed_rows = _db_request(
+            "PATCH",
+            _db_query(
+                "lm_news_trade_setups",
+                id="eq." + row_id,
+                updated_at="eq." + original_updated_at,
+                setup_status="eq." + setup_status,
+                select=SETUP_SELECT,
+            ),
+            {"setup_payload": reserved_payload, "updated_at": checked_stamp},
+            prefer="return=representation",
+        )
+    except Exception as exc:
+        print("Saved news chart-zone refresh could not be reserved:", str(exc)[:160])
+        return row
+    if not isinstance(claimed_rows, list) or not claimed_rows:
+        latest = _load_setup(user_id, str(row.get("event_key", "")), symbol)
+        return latest or row
+
+    claimed = claimed_rows[0]
+    try:
+        assessment = ai_assess(event, symbol, "ZONE_ONLY", rows, {})
+        zones = assessment.get("key_zones") if isinstance(assessment, dict) else []
+        zones = zones if isinstance(zones, list) else []
+    except Exception as exc:
+        print("Saved news chart-zone analysis is temporarily unavailable:", str(exc)[:160])
+        failed_payload = dict(_setup_payload_from_row(claimed))
+        failed_payload["key_zones_status"] = "UNAVAILABLE"
+        failed_payload["key_zones_checked_at"] = checked_stamp
+        try:
+            failed_rows = _db_request(
+                "PATCH",
+                _db_query(
+                    "lm_news_trade_setups",
+                    id="eq." + row_id,
+                    updated_at="eq." + str(claimed.get("updated_at", checked_stamp)),
+                    select=SETUP_SELECT,
+                ),
+                {"setup_payload": failed_payload, "updated_at": _iso(_now())},
+                prefer="return=representation",
+            )
+            if isinstance(failed_rows, list) and failed_rows:
+                return failed_rows[0]
+        except Exception as save_exc:
+            print("Saved news chart-zone failure status could not be stored:", str(save_exc)[:160])
+        return claimed
+
+    completed_payload = dict(_setup_payload_from_row(claimed))
+    completed_payload["key_zones"] = zones
+    completed_payload["key_zones_status"] = "AVAILABLE" if zones else "NONE"
+    completed_payload["key_zones_checked_at"] = checked_stamp
+    claimed_updated_at = str(claimed.get("updated_at", checked_stamp))
+    try:
+        saved_rows = _db_request(
+            "PATCH",
+            _db_query(
+                "lm_news_trade_setups",
+                id="eq." + row_id,
+                updated_at="eq." + claimed_updated_at,
+                select=SETUP_SELECT,
+            ),
+            {"setup_payload": completed_payload, "updated_at": _iso(_now())},
+            prefer="return=representation",
+        )
+        if isinstance(saved_rows, list) and saved_rows:
+            return saved_rows[0]
+    except Exception as exc:
+        print("Saved news chart zones could not be stored:", str(exc)[:160])
+    return claimed
+
+
+def _continuous_zone_snapshot(event, symbol, rows):
+    """Cache pair-specific chart zones independently of signal direction and lifecycle."""
+    canonical = "|".join((
+        str(event.get("currency", "")).strip().upper(),
+        str(event.get("title", "")).strip().casefold(),
+        str(event.get("date", "")).strip(),
+        str(event.get("time", "")).strip(),
+        str(symbol).strip().upper(),
+    ))
+    cache_key = "news_zones_" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:40]
+
+    def cached_result(row):
+        payload = row.get("payload") if isinstance(row, dict) else None
+        if not isinstance(payload, dict) or not payload:
+            return None
+        zones = payload.get("key_zones") if isinstance(payload.get("key_zones"), list) else []
+        status = str(payload.get("key_zones_status", "AVAILABLE" if zones else "NOT_ANALYSED")).upper()
+        return {
+            "key_zones": zones[:12],
+            "key_zones_status": status,
+            "key_zones_checked_at": str(payload.get("key_zones_checked_at", row.get("updated_at", ""))),
+        }
+
+    try:
+        cached = read_shared_cache(cache_key)
+    except Exception as exc:
+        print("Continuous chart-zone cache read is unavailable:", str(exc)[:160])
+        cached = None
+    if isinstance(cached, dict):
+        result = cached_result(cached)
+        if result is not None and _age_seconds(cached.get("updated_at")) < ZONE_ANALYSIS_CACHE_SECONDS:
+            return result
+
+    try:
+        claimed = claim_shared_cache_refresh(cache_key, lock_seconds=60)
+    except Exception as exc:
+        print("Continuous chart-zone cache is unavailable:", str(exc)[:160])
+        return {"key_zones": [], "key_zones_status": "UNAVAILABLE"}
+    if not claimed:
+        try:
+            latest = read_shared_cache(cache_key)
+            result = cached_result(latest)
+            if result is not None and result.get("key_zones"):
+                return result
+        except Exception:
+            pass
+        return {"key_zones": [], "key_zones_status": "ANALYSING"}
+
+    checked_at = _iso(_now())
+    try:
+        assessment = ai_assess(event, symbol, "ZONE_ONLY", rows, {})
+        zones = assessment.get("key_zones") if isinstance(assessment, dict) else []
+        zones = zones if isinstance(zones, list) else []
+        result = {
+            "key_zones": zones[:12],
+            "key_zones_status": "AVAILABLE" if zones else "NONE",
+            "key_zones_checked_at": checked_at,
+        }
+        write_shared_cache(cache_key, result)
+        return result
+    except Exception as exc:
+        print("Continuous chart-zone analysis is temporarily unavailable:", str(exc)[:180])
+        result = {"key_zones": [], "key_zones_status": "UNAVAILABLE", "key_zones_checked_at": checked_at}
+        try:
+            write_shared_cache(cache_key, result)
+        except Exception:
+            release_shared_cache_refresh(cache_key)
+        return result
 
 
 def _setup_response(row, stage="CONTINUOUS", *, message="", validation=None, notification_type=""):
