@@ -248,6 +248,86 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         self.assertEqual(result["take_profit_1"], "")
         self.assertEqual(result["take_profit_2"], "")
 
+    def test_ai_wait_refresh_preserves_existing_setup_when_stop_is_intact(self):
+        original = {
+            "id": "setup-preserve", "user_id": self.user["id"],
+            "event_key": news._event_key(self.event, self.event_at),
+            "instrument": "EURUSD", "event_currency": "USD",
+            "event_title": self.event["title"], "event_at": self.event_at.isoformat(),
+            "signal": "BUY", "confidence": 76, "setup_status": "STAGED",
+            "order_type": "BUY_STOP", "entry": "1.1010", "stop_loss": "1.0990",
+            "take_profit_1": "1.1040", "take_profit_2": "1.1060",
+            "setup_payload": {"current_price": "1.1000"},
+            "execution_status": "MANUAL_ONLY", "updated_at": self.event_at.isoformat(),
+        }
+        assessment = {
+            "signal": "WAIT", "confidence": 30, "setup_qualified": False,
+            "confirmed_factors": ["PRICE_STRUCTURE"], "conflicting_factors": ["MOMENTUM"],
+            "severe_conflict": False, "trend_structure": "No new confirmation",
+            "event_bias": "Waiting for confirmation", "reasons": [],
+            "key_zones": [], "geopolitical_intelligence": {},
+        }
+        candles = [dict(row) for row in self.candles]
+        candles[-1].update({"high": 1.1005, "low": 1.0995})
+
+        def save(_method, _path, payload=None, **_kwargs):
+            return [dict(original, **payload)]
+
+        with (
+            patch.object(news, "_now", return_value=self.event_at + timedelta(minutes=10)),
+            patch.object(news, "_age_seconds", return_value=0),
+            patch.object(news, "_load_setup", return_value=original),
+            patch.object(news, "_db_request", side_effect=save),
+        ):
+            result = news._continuous_monitoring_result(
+                self.user["id"], self.event, "EURUSD", candles, 1, assessment, {},
+            )
+
+        self.assertEqual(result["setup_status"], "STAGED")
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["entry"], "1.1010")
+        self.assertEqual(result["stop_loss"], "1.0990")
+
+    def test_entry_touch_is_reported_without_claiming_broker_fill(self):
+        original = {
+            "id": "setup-triggered", "user_id": self.user["id"],
+            "event_key": news._event_key(self.event, self.event_at),
+            "instrument": "EURUSD", "event_currency": "USD",
+            "event_title": self.event["title"], "event_at": self.event_at.isoformat(),
+            "signal": "BUY", "confidence": 76, "setup_status": "STAGED",
+            "order_type": "BUY_STOP", "entry": "1.1010", "stop_loss": "1.0990",
+            "take_profit_1": "1.1040", "take_profit_2": "1.1060",
+            "setup_payload": {"current_price": "1.1000"},
+            "execution_status": "MANUAL_ONLY", "updated_at": self.event_at.isoformat(),
+        }
+        assessment = {
+            "signal": "WAIT", "confidence": 30, "setup_qualified": False,
+            "confirmed_factors": [], "conflicting_factors": [],
+            "severe_conflict": False, "trend_structure": "No new confirmation",
+            "event_bias": "Waiting for confirmation", "reasons": [],
+            "key_zones": [], "geopolitical_intelligence": {},
+        }
+        candles = [dict(row) for row in self.candles]
+        candles[-1].update({"high": 1.1015, "low": 1.0995})
+
+        def save(_method, _path, payload=None, **_kwargs):
+            return [dict(original, **payload)]
+
+        with (
+            patch.object(news, "_now", return_value=self.event_at + timedelta(minutes=10)),
+            patch.object(news, "_age_seconds", return_value=0),
+            patch.object(news, "_load_setup", return_value=original),
+            patch.object(news, "_db_request", side_effect=save),
+        ):
+            result = news._continuous_monitoring_result(
+                self.user["id"], self.event, "EURUSD", candles, 1, assessment, {},
+            )
+
+        self.assertEqual(result["setup_status"], "ENTRY_TRIGGERED")
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["entry"], "1.1010")
+        self.assertIn("fill is NOT verified", result["warning"])
+
     def test_trade_levels_reject_a_trigger_already_touched_by_latest_candle_wick(self):
         rows = []
         for index in range(29):
