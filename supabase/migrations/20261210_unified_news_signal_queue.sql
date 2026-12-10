@@ -1,15 +1,18 @@
 -- LM Analyzer unified high-impact news monitoring queue.
--- Legacy PRE/POST records remain as skipped audit history only; the worker
--- creates and claims new work exclusively as CONTINUOUS.
+-- Preserve old queue records in a restricted audit table. The active queue
+-- accepts and claims only CONTINUOUS jobs.
 
-ALTER TABLE public.lm_news_signal_jobs
-  DROP CONSTRAINT IF EXISTS lm_news_signal_jobs_stage_check;
+CREATE TABLE IF NOT EXISTS public.lm_news_signal_jobs_archive (
+  id bigint PRIMARY KEY,
+  archived_at timestamptz NOT NULL DEFAULT now(),
+  record jsonb NOT NULL
+);
 
-ALTER TABLE public.lm_news_signal_jobs
-  ADD CONSTRAINT lm_news_signal_jobs_stage_check
-  CHECK (stage IN ('PRE_NEWS', 'POST_NEWS', 'CONTINUOUS'));
+ALTER TABLE public.lm_news_signal_jobs_archive ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.lm_news_signal_jobs_archive FROM anon, authenticated;
 
--- Stop old phase-specific jobs from competing with the unified worker.
+-- Retire old pending jobs before archiving them. Completed/failed history is
+-- retained as well; no user signal rows or subscriptions are touched.
 UPDATE public.lm_news_signal_jobs
 SET status = 'skipped',
     error = 'Superseded by the unified continuous news monitor.',
@@ -18,9 +21,26 @@ SET status = 'skipped',
 WHERE stage IN ('PRE_NEWS', 'POST_NEWS')
   AND status IN ('pending', 'processing');
 
--- The existing UNIQUE(event_key, instrument, stage) key is intentionally
--- retained because the Supabase REST upsert uses those exact conflict columns.
--- New queue rows use only CONTINUOUS; old records are never claimed.
+INSERT INTO public.lm_news_signal_jobs_archive (id, record)
+SELECT job.id,
+       to_jsonb(job) || jsonb_build_object('stage', 'ARCHIVED')
+FROM public.lm_news_signal_jobs AS job
+WHERE job.stage IN ('PRE_NEWS', 'POST_NEWS')
+ON CONFLICT (id) DO NOTHING;
+
+-- Clear the active queue of the retired phase-specific jobs.
+DELETE FROM public.lm_news_signal_jobs
+WHERE stage IN ('PRE_NEWS', 'POST_NEWS');
+
+ALTER TABLE public.lm_news_signal_jobs
+  DROP CONSTRAINT IF EXISTS lm_news_signal_jobs_stage_check;
+
+ALTER TABLE public.lm_news_signal_jobs
+  ADD CONSTRAINT lm_news_signal_jobs_stage_check
+  CHECK (stage = 'CONTINUOUS');
+
+-- Retain the existing UNIQUE(event_key, instrument, stage) constraint:
+-- the REST worker uses those exact conflict columns for safe upserts.
 
 CREATE OR REPLACE FUNCTION public.claim_lm_news_signal_job()
 RETURNS SETOF public.lm_news_signal_jobs
@@ -59,4 +79,4 @@ END;
 $function$;
 
 COMMENT ON FUNCTION public.claim_lm_news_signal_job() IS
-  'Claims one phase-neutral CONTINUOUS high-impact news signal job.';
+  'Claims one unified CONTINUOUS high-impact news signal job.';
