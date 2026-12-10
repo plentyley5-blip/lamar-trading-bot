@@ -176,7 +176,7 @@ class NewsChartZoneTests(unittest.TestCase):
         ) as mocked_ai, patch(
             "handlers.news_signal.write_shared_cache"
         ) as mocked_write:
-            result = _pre_news_zone_snapshot({"currency": "USD", "title": "CPI", "date": "Mon 30 Nov 2026", "time": "15:30"}, "EURUSD", self.rows)
+            result = _continuous_zone_snapshot({"currency": "USD", "title": "CPI", "date": "Mon 30 Nov 2026", "time": "15:30"}, "EURUSD", self.rows)
         self.assertEqual(result["key_zones"], [zone])
         self.assertEqual(result["key_zones_status"], "AVAILABLE")
         self.assertEqual(mocked_ai.call_args.args[2], "ZONE_ONLY")
@@ -188,7 +188,7 @@ class NewsChartZoneTests(unittest.TestCase):
         ), patch(
             "handlers.news_signal.ai_assess"
         ) as mocked_ai:
-            result = _pre_news_zone_snapshot({"currency": "USD", "title": "CPI", "date": "Mon 30 Nov 2026", "time": "15:30"}, "EURUSD", self.rows)
+            result = _continuous_zone_snapshot({"currency": "USD", "title": "CPI", "date": "Mon 30 Nov 2026", "time": "15:30"}, "EURUSD", self.rows)
         self.assertEqual(result["key_zones_status"], "ANALYSING")
         mocked_ai.assert_not_called()
 
