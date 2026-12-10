@@ -326,6 +326,34 @@ def _notify_lifecycle(job, assessed):
         sent += int(push.get("sent", 0) or 0)
     return sent
 
+def _expire_event_signals(job):
+    """Withdraw any stored per-user levels when this event's queue window ends."""
+    now = datetime.now(timezone.utc).isoformat()
+    query = urllib.parse.urlencode({
+        "event_key": "eq." + str(job.get("event_key", "")),
+        "instrument": "eq." + str(job.get("instrument", "")).upper(),
+        "setup_status": "not.eq.EXPIRED",
+    })
+    values = {
+        "signal": "WAIT",
+        "confidence": 0,
+        "setup_status": "EXPIRED",
+        "order_type": "NONE",
+        "entry": None,
+        "stop_loss": None,
+        "take_profit_1": None,
+        "take_profit_2": None,
+        "execution_status": "NOT_QUEUED",
+        "updated_at": now,
+    }
+    _request(
+        "PATCH",
+        "/rest/v1/lm_news_trade_setups?" + query,
+        values,
+        prefer="return=minimal",
+    )
+
+
 def _process_one():
     job = _claim_job()
     if not job:
@@ -336,6 +364,17 @@ def _process_one():
     except (KeyError, TypeError, ValueError):
         expires = now - timedelta(seconds=1)
     if expires <= now:
+        try:
+            _expire_event_signals(job)
+        except Exception as exc:
+            _patch_job(job["id"], {
+                "status": "pending",
+                "due_at": (now + timedelta(seconds=60)).isoformat(),
+                "error": "Could not expire stored signal levels: " + str(exc)[:160],
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "locked_at": None,
+            })
+            return {"processed": True, "status": "expiry_retry"}
         _patch_job(job["id"], {
             "status": "completed",
             "error": "Continuous event-monitoring window ended.",
