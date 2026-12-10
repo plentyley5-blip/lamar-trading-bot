@@ -24,7 +24,7 @@ from handlers.market_candles import _candles
 from service_cache import claim_provider_credits
 
 LOCAL = ZoneInfo("Africa/Kampala")
-MONITOR_BEFORE_HOURS = 2
+MONITOR_BEFORE_HOURS = 12
 MONITOR_AFTER_HOURS = 3
 RESCAN_SECONDS = 90
 # Supabase Cron invokes this worker every 10 seconds. Each instrument review
