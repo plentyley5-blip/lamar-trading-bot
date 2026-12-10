@@ -353,6 +353,7 @@ def _process_one():
                 "status": "pending",
                 "due_at": next_due.isoformat(),
                 "locked_at": None,
+                "attempt_count": 0,
                 "error": None,
                 "result": assessed,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
