@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from unittest.mock import patch
 
 from service_cache import SharedCacheError
-from handlers.news_signal import normalize_key_zones, _ensure_saved_ai_zones, _pre_news_zone_snapshot
+from handlers.news_signal import normalize_key_zones, _ensure_saved_ai_zones, _continuous_zone_snapshot
 from handlers.market_candles import INTERVALS
 
 
@@ -150,7 +150,7 @@ class NewsChartZoneTests(unittest.TestCase):
         mocked_ai.assert_not_called()
 
 
-    def test_pre_t5_zone_analysis_uses_fresh_shared_cache(self):
+    def test_continuous_zone_analysis_uses_fresh_shared_cache(self):
         zone = {"kind": "SUPPLY", "lower": 100.2, "upper": 100.4, "label": "Supply"}
         cached = {
             "payload": {"key_zones": [zone], "key_zones_status": "AVAILABLE"},
@@ -161,13 +161,13 @@ class NewsChartZoneTests(unittest.TestCase):
         ) as mocked_claim, patch(
             "handlers.news_signal.ai_assess"
         ) as mocked_ai:
-            result = _pre_news_zone_snapshot({"currency": "USD", "title": "CPI", "date": "Mon 30 Nov 2026", "time": "15:30"}, "EURUSD", self.rows)
+            result = _continuous_zone_snapshot({"currency": "USD", "title": "CPI", "date": "Mon 30 Nov 2026", "time": "15:30"}, "EURUSD", self.rows)
         self.assertEqual(result["key_zones"], [zone])
         self.assertEqual(result["key_zones_status"], "AVAILABLE")
         mocked_claim.assert_not_called()
         mocked_ai.assert_not_called()
 
-    def test_pre_t5_zone_analysis_generates_zone_only_and_caches_result(self):
+    def test_continuous_zone_analysis_generates_zone_only_and_caches_result(self):
         zone = {"kind": "DEMAND", "lower": 99.6, "upper": 99.8, "label": "Demand"}
         with patch("handlers.news_signal.read_shared_cache", side_effect=SharedCacheError("missing")), patch(
             "handlers.news_signal.claim_shared_cache_refresh", return_value=True
@@ -176,19 +176,19 @@ class NewsChartZoneTests(unittest.TestCase):
         ) as mocked_ai, patch(
             "handlers.news_signal.write_shared_cache"
         ) as mocked_write:
-            result = _pre_news_zone_snapshot({"currency": "USD", "title": "CPI", "date": "Mon 30 Nov 2026", "time": "15:30"}, "EURUSD", self.rows)
+            result = _continuous_zone_snapshot({"currency": "USD", "title": "CPI", "date": "Mon 30 Nov 2026", "time": "15:30"}, "EURUSD", self.rows)
         self.assertEqual(result["key_zones"], [zone])
         self.assertEqual(result["key_zones_status"], "AVAILABLE")
         self.assertEqual(mocked_ai.call_args.args[2], "ZONE_ONLY")
         mocked_write.assert_called_once()
 
-    def test_pre_t5_zone_analysis_reports_analyzing_when_another_refresh_holds_lock(self):
+    def test_continuous_zone_analysis_reports_analyzing_when_another_refresh_holds_lock(self):
         with patch("handlers.news_signal.read_shared_cache", side_effect=SharedCacheError("missing")), patch(
             "handlers.news_signal.claim_shared_cache_refresh", return_value=False
         ), patch(
             "handlers.news_signal.ai_assess"
         ) as mocked_ai:
-            result = _pre_news_zone_snapshot({"currency": "USD", "title": "CPI", "date": "Mon 30 Nov 2026", "time": "15:30"}, "EURUSD", self.rows)
+            result = _continuous_zone_snapshot({"currency": "USD", "title": "CPI", "date": "Mon 30 Nov 2026", "time": "15:30"}, "EURUSD", self.rows)
         self.assertEqual(result["key_zones_status"], "ANALYSING")
         mocked_ai.assert_not_called()
 

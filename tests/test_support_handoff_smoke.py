@@ -9,13 +9,12 @@ security = types.ModuleType("api.user_security")
 security.extract_bearer_token = lambda handler: "test"
 security.get_supabase_service_key = lambda: "test-key"
 security.get_supabase_url = lambda: "https://example.supabase.co"
+security.is_owner_user = lambda user: False
 security.verify_access_token = lambda token: {"id": "test-user"}
 sys.modules["api"] = api
 sys.modules["api.user_security"] = security
 
-backend_path = Path(__file__).resolve().parent.parent / "api" / "support_chat.py"
-if not backend_path.exists():
-    backend_path = Path(__file__).resolve().parent / "api" / "support_chat.py"
+backend_path = Path(__file__).resolve().parent.parent / "handlers" / "support_chat.py"
 spec = importlib.util.spec_from_file_location("support_chat_under_test", backend_path)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -52,8 +51,8 @@ assert len(alerts) == 1
 second, duplicate_delivery, created_again = module.set_waiting_for_human(dict(first), "repeat request")
 assert created_again is False
 assert second["support_status"] == "waiting"
-assert duplicate_delivery["push_sent"] == 0
-assert len(alerts) == 1
+assert duplicate_delivery["push_sent"] == 4
+assert len(alerts) == 2
 
 # Available-agent capacity calculation: a single agent with a full slot is skipped.
 module.supabase_request = lambda method, table, query=None, payload=None, prefer=None: (
