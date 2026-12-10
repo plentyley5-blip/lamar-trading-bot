@@ -62,7 +62,10 @@ BEGIN
     WHERE job.stage = 'CONTINUOUS'
       AND job.status = 'pending'
       AND job.due_at <= now()
-      AND job.expires_at > now()
+      AND (
+        job.expires_at > now()
+        OR job.error LIKE 'Could not expire stored signal levels:%'
+      )
     ORDER BY job.due_at ASC, job.expires_at ASC, job.id ASC
     FOR UPDATE SKIP LOCKED
     LIMIT 1
