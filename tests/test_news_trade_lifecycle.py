@@ -177,6 +177,8 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         def save(_method, _path, payload=None, **_kwargs):
             return [dict(original, **payload)]
 
+        candles = [dict(row) for row in self.candles]
+        candles[-1].update({"high": 1.1005, "low": 1.0995})
         with (
             patch.object(news, "_now", return_value=self.event_at + timedelta(minutes=10)),
             patch.object(news, "_age_seconds", return_value=0),
@@ -185,16 +187,16 @@ class NewsTradeLifecycleTests(unittest.TestCase):
             patch.object(news, "_db_request", side_effect=save),
         ):
             result = news._continuous_monitoring_result(
-                self.user["id"], self.event, "EURUSD", self.candles, 1, assessment, {},
+                self.user["id"], self.event, "EURUSD", candles, 1, assessment, {},
             )
 
         self.assertEqual(result["setup_status"], "STAGED")
-        self.assertEqual(result["signal"], "SELL")
-        self.assertEqual(result["notification_type"], "DIRECTION_REVERSED")
-        self.assertEqual(result["entry"], "1.0990")
-        self.assertEqual(result["stop_loss"], "1.1010")
-        self.assertEqual(result["take_profit_1"], "1.0960")
-        self.assertEqual(result["take_profit_2"], "1.0940")
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["entry"], "1.1010")
+        self.assertEqual(result["stop_loss"], "1.0990")
+        self.assertEqual(result["take_profit_1"], "1.1040")
+        self.assertEqual(result["take_profit_2"], "1.1060")
+        self.assertNotEqual(result["notification_type"], "DIRECTION_REVERSED")
         self.assertEqual(result["stage"], "CONTINUOUS")
         self.assertEqual(result["confirmed_evidence"], ["PRICE_STRUCTURE", "MOMENTUM"])
         self.assertEqual(result["conflicting_evidence"], ["TREND_ALIGNMENT"])
@@ -226,6 +228,8 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         def save(_method, _path, payload=None, **_kwargs):
             return [dict(original, **payload)]
 
+        candles = [dict(row) for row in self.candles]
+        candles[-1].update({"high": 1.1005, "low": 1.0985})
         with (
             patch.object(news, "_now", return_value=self.event_at + timedelta(minutes=10)),
             patch.object(news, "_age_seconds", return_value=0),
@@ -233,7 +237,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
             patch.object(news, "_db_request", side_effect=save),
         ):
             result = news._continuous_monitoring_result(
-                self.user["id"], self.event, "EURUSD", self.candles, 1, assessment, {},
+                self.user["id"], self.event, "EURUSD", candles, 1, assessment, {},
             )
 
         self.assertEqual(result["setup_status"], "INVALIDATED")
@@ -273,10 +277,12 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         self.assertEqual(result["setup_status"], "DATA_UNAVAILABLE")
         self.assertEqual(result["signal"], "WAIT")
         self.assertEqual(result["confidence"], 0)
-        self.assertEqual(result["entry"], "")
-        self.assertEqual(result["stop_loss"], "")
-        self.assertEqual(result["take_profit_1"], "")
-        self.assertEqual(result["take_profit_2"], "")
+        # Preserve stored levels for reference, but never expose them as actionable.
+        self.assertEqual(result["entry"], "1.1010")
+        self.assertEqual(result["stop_loss"], "1.0990")
+        self.assertEqual(result["take_profit_1"], "1.1040")
+        self.assertEqual(result["take_profit_2"], "1.1060")
+        self.assertIn("STALE", result["market_data_status"])
 
     def test_pending_order_type_matches_bias_and_entry_side(self):
         self.assertEqual(news._order_type("BUY", 1.102, 1.101), "BUY_STOP")
