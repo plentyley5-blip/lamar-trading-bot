@@ -1011,15 +1011,19 @@ def _setup_response(row, stage="CONTINUOUS", *, message="", validation=None, not
     status = str(row.get("setup_status", "DIRECTIONAL_BIAS_ONLY")).upper()
     signal = str(row.get("signal", "WAIT")).upper()
     updated_at = str(row.get("updated_at", ""))
-    stale = _age_seconds(updated_at) > 600
-    if stale and status in ("STAGED", "CONFIRMED"):
+    # A setup's database update time is not market-data freshness. Preserve its
+    # stored levels for diagnosis when stale, but never present stale levels as actionable.
+    market_updated_at = data.get("market_data_updated_at") or updated_at
+    stale = _age_seconds(market_updated_at) > 600
+    if stale and status in ("STAGED", "CONFIRMED", "ENTRY_TRIGGERED"):
         signal = "WAIT"
         status = "DATA_UNAVAILABLE"
-    active = status in ("STAGED", "CONFIRMED") and not stale
-    entry = str(row.get("entry") or "") if active else ""
-    stop = str(row.get("stop_loss") or "") if active else ""
-    tp1 = str(row.get("take_profit_1") or "") if active else ""
-    tp2 = str(row.get("take_profit_2") or "") if active else ""
+    active = status in ("STAGED", "CONFIRMED", "ENTRY_TRIGGERED") and not stale
+    has_levels = all(row.get(k) is not None for k in ("entry", "stop_loss", "take_profit_1", "take_profit_2"))
+    entry = str(row.get("entry") or "") if has_levels else ""
+    stop = str(row.get("stop_loss") or "") if has_levels else ""
+    tp1 = str(row.get("take_profit_1") or "") if has_levels else ""
+    tp2 = str(row.get("take_profit_2") or "") if has_levels else ""
     risk_reward = 0.0
     try:
         if active:
@@ -1033,6 +1037,10 @@ def _setup_response(row, stage="CONTINUOUS", *, message="", validation=None, not
         headline = "EVENT MONITORING WINDOW ENDED"
     elif stale or status == "DATA_UNAVAILABLE":
         headline = "MARKET DATA UNAVAILABLE · SIGNAL WITHHELD"
+    elif status == "ENTRY_TRIGGERED":
+        headline = "ENTRY LEVEL TOUCHED · FILL NOT VERIFIED"
+    elif status == "DATA_UNAVAILABLE":
+        headline = "MARKET DATA STALE · STORED LEVELS FOR REFERENCE ONLY"
     elif active:
         headline = signal + " SIGNAL · VALIDATED LEVELS"
     elif status == "INVALIDATED":
@@ -1047,7 +1055,7 @@ def _setup_response(row, stage="CONTINUOUS", *, message="", validation=None, not
         "event_currency": row.get("event_currency", ""),
         "event_at": row.get("event_at", ""),
         "stage": "CONTINUOUS",
-        "signal": signal if active else "WAIT",
+        "signal": signal if active else ("WAIT" if stale else signal),
         "directional_bias": str(data.get("directional_bias", data.get("signal", "WAIT"))).upper(),
         "confidence": evidence_score(row.get("confidence") or 0) if active else 0,
         "confidence_note": "Evidence-strength score only; not a measured win rate or probability of profit.",
@@ -1188,8 +1196,76 @@ def _continuous_monitoring_result(user_id, event, symbol, rows, market_age, asse
 
     old_status = str(existing.get("setup_status", "")).upper() if existing else ""
     old_direction = str(existing.get("signal", "WAIT")).upper() if existing else "WAIT"
-    old_active = old_status in ("STAGED", "CONFIRMED")
-    if levels:
+    old_active = old_status in ("STAGED", "CONFIRMED", "ENTRY_TRIGGERED")
+
+    # Existing levels are immutable while their objective stop boundary remains
+    # intact. A weaker/failed AI refresh is not itself a market invalidation.
+    old_levels = None
+    old_price_state = "NONE"
+    if existing and old_active and old_direction in ("BUY", "SELL"):
+        try:
+            old_entry = float(existing["entry"])
+            old_stop = float(existing["stop_loss"])
+            old_tp1 = float(existing["take_profit_1"])
+            old_tp2 = float(existing["take_profit_2"])
+            bar = rows[-1]
+            if old_direction == "BUY":
+                stop_touched = float(bar["low"]) <= old_stop
+                entry_touched = float(bar["high"]) >= old_entry
+            else:
+                stop_touched = float(bar["high"]) >= old_stop
+                entry_touched = float(bar["low"]) <= old_entry
+            old_levels = {
+                "entry": fmt(old_entry), "stop_loss": fmt(old_stop),
+                "take_profit_1": fmt(old_tp1), "take_profit_2": fmt(old_tp2),
+                "entry_reached": entry_touched, "late_entry": False,
+                "stop_breached": stop_touched, "current_price": fmt(rows[-1]["close"]),
+            }
+            if stop_touched and entry_touched:
+                old_price_state = "AMBIGUOUS"
+            elif stop_touched:
+                old_price_state = "INVALIDATED"
+            elif entry_touched or old_status == "ENTRY_TRIGGERED":
+                old_price_state = "ENTRY_TRIGGERED"
+            else:
+                old_price_state = "STAGED"
+        except (TypeError, ValueError, KeyError):
+            old_levels = None
+            old_price_state = "UNVERIFIABLE"
+
+    # Do not replace a live setup with moving levels or an opposite AI opinion.
+    # Reversal is eligible only after the old stop/invalidation boundary is hit.
+    preserve_existing = bool(old_levels and old_price_state in ("STAGED", "ENTRY_TRIGGERED", "AMBIGUOUS"))
+    opposing_refresh = bool(preserve_existing and ai_direction in ("BUY", "SELL") and ai_direction != old_direction)
+    if preserve_existing:
+        levels = old_levels
+        signal = old_direction
+        state = "ENTRY_TRIGGERED" if old_price_state == "ENTRY_TRIGGERED" else (
+            "DATA_UNAVAILABLE" if old_price_state == "AMBIGUOUS" else old_status
+        )
+        order_type = existing.get("order_type") or "NONE"
+        confidence = evidence_score(existing.get("confidence") or 0)
+        if old_price_state == "ENTRY_TRIGGERED":
+            warning = (
+                "The stored entry price has been touched by the latest completed candle. This confirms a price trigger only; broker fill is NOT verified. "
+                "Check the live quote and execution manually. Do not treat this as a pending order."
+            )
+        elif old_price_state == "AMBIGUOUS":
+            warning = (
+                "The latest candle touched both the entry and stop boundaries. OHLC data cannot establish which happened first. "
+                "The setup is withheld pending a fresh lower-timeframe check; do not assume an entry or a loss."
+            )
+        elif opposing_refresh:
+            warning = (
+                "A fresh AI pass disagreed with the stored direction, but the existing setup's stop boundary has not been reached. "
+                "The original levels are retained; no automatic reversal is issued."
+            )
+        else:
+            warning = (
+                "The latest AI pass did not produce a safer replacement, but the existing setup's objective stop boundary remains intact. "
+                "Original validated levels are retained. This is conditional analysis, not a broker order."
+            )
+    elif levels:
         state = "STAGED"
         signal = ai_direction
         order_type = _order_type(signal, levels["entry"], rows[-1]["close"])
@@ -1199,15 +1275,18 @@ def _continuous_monitoring_result(user_id, event, symbol, rows, market_age, asse
             "This is a conditional analysis, not a guarantee or broker order."
         )
     else:
-        state = "INVALIDATED" if old_active else "DIRECTIONAL_BIAS_ONLY"
+        state = "INVALIDATED" if old_status in ("STAGED", "CONFIRMED", "ENTRY_TRIGGERED", "INVALIDATED") and old_price_state == "INVALIDATED" else (
+            "INVALIDATED" if old_status == "INVALIDATED" else "DIRECTIONAL_BIAS_ONLY"
+        )
         signal = "WAIT"
         order_type = "NONE"
         confidence = 0
-        warning = (
-            "The previous setup is no longer valid under the latest evidence. The old levels have been withdrawn; wait for a genuinely fresh assessment."
-            if old_active else
-            "Market monitoring continues. Current evidence or price geometry does not qualify a trade, so no entry, stop or target is displayed."
-        )
+        if old_price_state == "INVALIDATED":
+            warning = "The latest completed candle crossed the stored protective stop boundary. The previous setup is objectively invalidated; its levels are withdrawn."
+        elif old_price_state == "UNVERIFIABLE":
+            warning = "The stored setup levels could not be verified against current candles. No trade is issued until a fresh assessment succeeds."
+        else:
+            warning = "Market monitoring continues. Current evidence or price geometry does not qualify a new trade; no fresh entry is issued."
 
     new_levels = (
         str(levels["entry"]), str(levels["stop_loss"]),
@@ -1224,15 +1303,17 @@ def _continuous_monitoring_result(user_id, event, symbol, rows, market_age, asse
     old_warning_categories = _risk_warning_categories(old_warnings)
     new_warning_categories = _risk_warning_categories(new_warnings)
     if levels:
-        if old_active and old_direction != signal:
-            notification_type = "DIRECTION_REVERSED"
+        if state == "ENTRY_TRIGGERED" and old_status != "ENTRY_TRIGGERED":
+            notification_type = "ENTRY_TRIGGERED"
+        elif preserve_existing and opposing_refresh:
+            notification_type = "RISK_WARNING"
         elif not old_active:
             notification_type = "NEW_SIGNAL"
-        elif old_levels != new_levels:
+        elif old_levels != new_levels and not preserve_existing:
             notification_type = "LEVELS_CHANGED"
         elif new_warning_categories - old_warning_categories:
             notification_type = "RISK_WARNING"
-    elif old_active:
+    elif old_price_state == "INVALIDATED" or old_status == "INVALIDATED":
         notification_type = "INVALIDATED"
 
     expires_at = _iso(event_dt + timedelta(hours=3))
@@ -1284,7 +1365,7 @@ def _continuous_monitoring_result(user_id, event, symbol, rows, market_age, asse
 
     values = {
         "signal": signal, "confidence": confidence, "setup_status": state,
-        "order_type": order_type,
+        "order_type": order_type if state != "DATA_UNAVAILABLE" else "NONE",
         "entry": levels.get("entry") if levels else None,
         "stop_loss": levels.get("stop_loss") if levels else None,
         "take_profit_1": levels.get("take_profit_1") if levels else None,
