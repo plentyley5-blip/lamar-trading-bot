@@ -1,15 +1,14 @@
 -- LM Analyzer unified high-impact news monitoring queue.
--- Historical PRE_NEWS / POST_NEWS rows are retained for audit only; new work
--- is queued exclusively as CONTINUOUS. No setup, subscription or user data is deleted.
+-- Retain historical queue rows under ARCHIVED without retaining their old phase semantics.
 
 ALTER TABLE public.lm_news_signal_jobs
   DROP CONSTRAINT IF EXISTS lm_news_signal_jobs_stage_check;
 
+-- Remove the old three-column unique constraint. The continuous queue receives
+-- its own partial unique index below; archived audit rows may share keys.
 ALTER TABLE public.lm_news_signal_jobs
-  ADD CONSTRAINT lm_news_signal_jobs_stage_check
-  CHECK (stage IN ('PRE_NEWS', 'POST_NEWS', 'CONTINUOUS'));
+  DROP CONSTRAINT IF EXISTS lm_news_signal_jobs_event_key_instrument_stage_key;
 
--- Stop old phase-specific jobs from competing with the unified worker.
 UPDATE public.lm_news_signal_jobs
 SET status = 'skipped',
     error = 'Superseded by the unified continuous news monitor.',
@@ -18,8 +17,16 @@ SET status = 'skipped',
 WHERE stage IN ('PRE_NEWS', 'POST_NEWS')
   AND status IN ('pending', 'processing');
 
--- A single continuous job per event/instrument is sufficient. Keep a partial
--- unique index so archived phase rows do not block the new queue.
+-- Preserve prior records for audit, but replace their former phase labels.
+UPDATE public.lm_news_signal_jobs
+SET stage = 'ARCHIVED',
+    updated_at = now()
+WHERE stage IN ('PRE_NEWS', 'POST_NEWS');
+
+ALTER TABLE public.lm_news_signal_jobs
+  ADD CONSTRAINT lm_news_signal_jobs_stage_check
+  CHECK (stage IN ('CONTINUOUS', 'ARCHIVED'));
+
 CREATE UNIQUE INDEX IF NOT EXISTS lm_news_signal_jobs_continuous_unique
   ON public.lm_news_signal_jobs (event_key, instrument)
   WHERE stage = 'CONTINUOUS';
