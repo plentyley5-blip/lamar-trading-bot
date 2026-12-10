@@ -922,6 +922,24 @@ def _setup_response(row, stage="CONTINUOUS", *, message="", validation=None, not
 
 
 
+def _risk_warning_categories(items):
+    text = " ".join(str(x).lower() for x in (items or []))
+    categories = set()
+    if any(word in text for word in ("event volatility", "release volatility", "volatility spike", "fast market")):
+        categories.add("EVENT_VOLATILITY")
+    if any(word in text for word in ("spread", "slippage", "broker quote", "execution")):
+        categories.add("EXECUTION_RISK")
+    if any(word in text for word in ("conflicting", "opposing evidence", "mixed evidence")):
+        categories.add("CONFLICTING_EVIDENCE")
+    if any(word in text for word in ("stale", "delayed data", "data unavailable")):
+        categories.add("DATA_FRESHNESS")
+    if any(word in text for word in ("liquidity", "thin market", "low volume")):
+        categories.add("LIQUIDITY")
+    if text.strip() and not categories:
+        categories.add("GENERAL")
+    return categories
+
+
 def _continuous_monitoring_result(user_id, event, symbol, rows, market_age, assessment, shared_geo=None):
     event_dt = parse_event_dt(event)
     event_key = _event_key(event, event_dt)
@@ -991,6 +1009,11 @@ def _continuous_monitoring_result(user_id, event, symbol, rows, market_age, asse
         str(existing.get("take_profit_1") or ""), str(existing.get("take_profit_2") or "")
     ) if existing else ("", "", "", "")
     notification_type = ""
+    old_payload = existing.get("setup_payload") if isinstance(existing, dict) else {}
+    old_warnings = old_payload.get("risk_warnings", []) if isinstance(old_payload, dict) else []
+    new_warnings = (assessment or {}).get("risk_warnings") or []
+    old_warning_categories = _risk_warning_categories(old_warnings)
+    new_warning_categories = _risk_warning_categories(new_warnings)
     if levels:
         if old_active and old_direction != signal:
             notification_type = "DIRECTION_REVERSED"
@@ -998,6 +1021,8 @@ def _continuous_monitoring_result(user_id, event, symbol, rows, market_age, asse
             notification_type = "NEW_SIGNAL"
         elif old_levels != new_levels:
             notification_type = "LEVELS_CHANGED"
+        elif new_warning_categories - old_warning_categories:
+            notification_type = "RISK_WARNING"
     elif old_active:
         notification_type = "INVALIDATED"
 
