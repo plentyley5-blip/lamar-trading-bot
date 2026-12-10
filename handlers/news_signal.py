@@ -293,7 +293,7 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None,higher_timeframe
       "geopolitical_relevance (DIRECT, MATERIAL, WEAK, NONE, UNKNOWN), geopolitical_direction (SUPPORTS_BUY, SUPPORTS_SELL, NEUTRAL, CONFLICTING), "
       "geopolitical_confidence (integer 0-100), geopolitical_summary, geopolitical_channel, geopolitical_priced_in "
       "(NEW_INFORMATION, ONGOING_OR_ALREADY_REPORTED, UNCERTAIN, NOT_APPLICABLE), "
-      "reasons (2-4 short strings), invalidation. "
+      "reasons (2-4 short strings), invalidation, news_impact_explanation, actual_forecast_analysis, market_reaction, technical_analysis, entry_reasoning, stop_reasoning, tp1_reasoning, tp2_reasoning, confidence_explanation, risk_warnings. "
       "FLEXIBLE CONFLUENCE RULE: Do NOT require every indicator or market filter to agree. Judge the current chart context and select the strongest relevant confirmations. "
       "A setup may qualify when at least TWO independent factors genuinely support the same direction, including PRICE_STRUCTURE or MOMENTUM, "
       "and the evidence is coherent. Other factors may be NEUTRAL, unavailable, or mildly conflicting; do not reject a sound setup only because every optional factor is not aligned. "
@@ -328,8 +328,9 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None,higher_timeframe
       "Do not duplicate the same area under multiple labels. These are observed analysis zones, not editable objects. "
       "invalidation must state an observable price/structure condition and, when candles support it, the exact price boundary and direction. "
       "For a ranging market, identify both range boundaries if they are clear. Do not use the vague word 'Invalid' as the whole condition. "
-      "For PRE_NEWS, separate directional bias from a conditional setup; a BUY/SELL bias is not permission to enter before release confirmation. "
+      "Assess the instrument at any point in the event cycle. Do not reserve one direction for before release and another for after release. Re-evaluate the latest evidence from scratch each time. "
       "Explain the event transmission channel and the observed reaction without assuming the textbook currency response. Distinguish published actual/forecast/previous values from unavailable values. "
+      "EXPLANATION QUALITY: Fill every requested explanation field using evidence specific to this instrument and these candles. news_impact_explanation must explain the event transmission channel to this instrument and its currency legs. actual_forecast_analysis must compare the supplied actual, forecast and previous values without inventing missing figures. market_reaction must describe the observed response or explicitly say it is not yet observable. technical_analysis must describe observed trend, support/resistance, liquidity, momentum, volatility and timeframe alignment only when the candles support those claims. entry_reasoning must explain the current structural trigger that the server can calculate; stop_reasoning and target reasoning must explain the relevant swing/volatility geometry, not invent price numbers. confidence_explanation must identify evidence supporting and weakening the score. risk_warnings must contain only grounded risks such as visible event volatility or the general need to verify broker spread/slippage; never invent a spread, quote or news result. " +
       "SIMULTANEOUS RELEASE BUNDLE: when related_events are supplied, assess the primary event together with every same-time high-impact release metric. "
       "Compare each metric's actual, forecast and previous values as one macro release; explain how they reinforce or conflict. "
       "Do not treat a missing actual for one metric as an actual of zero, and do not count the same release shock multiple times."
@@ -353,7 +354,7 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None,higher_timeframe
     # Keep the Gemini structured-output contract deliberately small and simple.
     # Direction, relevance and confidence are validated and normalised server-side.
     schema={"type":"object","properties":{
-      "signal":{"type":"string","enum":(["BUY","SELL","WAIT"] if stage=="PRE_NEWS" else ["BUY","SELL","WAIT"])},
+      "signal":{"type":"string","enum":["BUY","SELL","WAIT"]},
       "confidence":{"type":"integer"},
       "news_impact_explanation":{"type":"string"},"actual_forecast_analysis":{"type":"string"},"market_reaction":{"type":"string"},
       "technical_analysis":{"type":"string"},"entry_reasoning":{"type":"string"},"stop_reasoning":{"type":"string"},
@@ -1490,78 +1491,4 @@ class handler(BaseHTTPRequestHandler):
             json_response(self, 500, {"error": "News-based assessment could not be completed."})
 
     def log_message(self, *_args):
-        return
-
-class handler(BaseHTTPRequestHandler):
-    def do_OPTIONS(self):
-        json_response(self,204,{})
-    def do_POST(self):
-        try:
-            user = verify_access_token(extract_bearer_token(self))
-        except Exception as exc:
-            json_response(self,401,{"error":str(exc) or "Sign in to request a news assessment."})
-            return
-        user_id = str(user.get("id", "")).strip() if isinstance(user, dict) else ""
-        if not user_id:
-            json_response(self,401,{"error":"A valid signed-in session is required."})
-            return
-        if not is_owner_user(user) and not has_active_subscription(user_id):
-            json_response(self,403,{"error":"An active LM Analyzer subscription is required to access High Impact News AI outlooks and signals.","premium_feature":"high_impact_news"})
-            return
-        try:
-            length=int(self.headers.get("Content-Length","0"))
-            if length<=0 or length>180000:
-                raise ValueError("The news assessment request is empty or too large.")
-            payload=json.loads(self.rfile.read(length).decode("utf-8"))
-            event=verify_event(payload.get("event"))
-            symbol=str(payload.get("instrument") or "").strip().upper()
-            currency=str(event.get("currency") or "").upper()
-            if symbol not in RELATED.get(currency,set()):
-                raise ValueError("This instrument is not related to the selected event currency.")
-            event_dt=parse_event_dt(event)
-            if _now() < event_dt-timedelta(hours=1):
-                seconds=max(0,int((event_dt-timedelta(hours=1)-_now()).total_seconds()))
-                json_response(self,200,{"instrument":symbol,"event_title":event["title"],"event_currency":currency,
-                    "stage":"PRE_NEWS_SCHEDULED","signal":"UPCOMING","confidence":0,
-                    "setup_status":"WAITING_FOR_T_MINUS_60","order_type":"NONE",
-                    "headline":"NO ENTRY FETCHED CURRENTLY","seconds_until_signal":seconds,
-                    "event_at":_iso(event_dt),"warning":"No entry is fetched until the event enters its final one-hour window."}); return
-            existing=_load_setup(user_id,_event_key(event,event_dt),symbol)
-            if existing and existing.get("setup_status") != "GENERATING":
-                output=_setup_response(existing,"PRE_NEWS",message="The selected event/instrument setup is already saved and will not be regenerated.")
-                json_response(self,200,output); return
-            if existing and existing.get("setup_status") == "GENERATING" and _age_seconds(existing.get("updated_at")) <= 120:
-                json_response(self,200,{"instrument":symbol,"stage":"PRE_NEWS","signal":"UPCOMING","confidence":0,
-                    "setup_status":"GENERATING","order_type":"NONE","headline":"PRE-NEWS SETUP BEING PREPARED",
-                    "event_at":_iso(event_dt),"warning":"This event/instrument setup is already being prepared."}); return
-            from handlers.market_candles import _candles
-            from service_cache import claim_provider_credits
-            api_key=os.environ.get("TWELVE_DATA_API_KEY","").strip()
-            intervals=("15min","1h","4h")
-            for _ in intervals:
-                if claim_provider_credits(1,credit_limit=8,window_seconds=60)<1:
-                    raise RuntimeError("The shared market-data credit allowance is temporarily used. Retry shortly.")
-            with ThreadPoolExecutor(max_workers=3) as pool:
-                futures={interval:pool.submit(_candles,symbol,interval,api_key) for interval in intervals}
-                bundle={interval:futures[interval].result() for interval in intervals}
-            validated={}
-            for interval in intervals:
-                validated[interval],interval_age=validate_candles(bundle[interval].get("candles"),bundle[interval].get("updated_at"),False,interval)
-                if interval=="15min": age=interval_age
-            bundle=validated
-            rows=bundle["15min"]
-            geo=get_geopolitical_context(currency)
-            output=assess_news_lifecycle(user,event,symbol,rows,age,shared_geo=geo,higher_timeframes={"1h":bundle["1h"],"4h":bundle["4h"]})
-            output.setdefault("market_data_age_seconds", age)
-            output.setdefault("current_price", fmt(rows[-1]["close"]))
-            output.setdefault("warning", "News signals are conditional and never guarantee a market outcome.")
-            json_response(self,200,output)
-        except ValueError as exc:
-            json_response(self,400,{"error":str(exc)})
-        except RuntimeError as exc:
-            json_response(self,503,{"error":str(exc) or "News assessment is unavailable."})
-        except Exception as exc:
-            print("news_signal error:",str(exc)[:220])
-            json_response(self,500,{"error":"News-based assessment could not be completed."})
-    def log_message(self,*_args):
         return
