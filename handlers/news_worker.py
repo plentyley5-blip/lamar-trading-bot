@@ -257,7 +257,7 @@ def _notify_lifecycle(job, assessed):
         if not isinstance(result, dict):
             continue
         kind = str(result.get("notification_type", "")).upper()
-        if kind not in ("NEW_SIGNAL", "LEVELS_CHANGED", "DIRECTION_REVERSED", "INVALIDATED"):
+        if kind not in ("NEW_SIGNAL", "LEVELS_CHANGED", "DIRECTION_REVERSED", "INVALIDATED", "RISK_WARNING"):
             continue
         signal = str(result.get("signal", "WAIT"))
         key = (
@@ -282,10 +282,14 @@ def _notify_lifecycle(job, assessed):
         elif kind == "LEVELS_CHANGED":
             title = "{} {} SIGNAL · LEVELS UPDATED".format(instrument, signal)
             body = "The validated trade levels changed after fresh market evidence. Replace any old plan only after checking the current chart."
+        elif kind == "RISK_WARNING":
+            title = "{} NEWS SIGNAL · NEW RISK WARNING".format(instrument)
+            warnings = result.get("risk_warnings") or []
+            body = "A new risk condition was detected: " + " | ".join(str(x)[:150] for x in warnings[:2])
         else:
             title = "{} {} NEWS SIGNAL VALIDATED".format(instrument, signal)
             body = "A fresh event-linked setup passed the current evidence and price-risk checks. This is a conditional analysis, not a guaranteed outcome."
-        if kind != "INVALIDATED":
+        if kind not in ("INVALIDATED", "RISK_WARNING"):
             body += " Entry {} | SL {} | TP1 {} | TP2 {}".format(entry, stop, tp1, tp2)
         geo = result.get("geopolitical_intelligence") or {}
         if geo.get("used_as_confirmation") and geo.get("summary"):
