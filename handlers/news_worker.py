@@ -73,6 +73,8 @@ def _enqueue_upcoming_events():
         currency = str(event.get("currency", "")).upper()
         if currency not in RELATED:
             continue
+        if str(event.get("impact", "")).strip().lower() != "high":
+            continue
         event_dt = parse_event_dt(event)
         # Keep the complete event cycle in one queue. The calendar feed may
         # publish an event well before the scheduled release; begin monitoring
