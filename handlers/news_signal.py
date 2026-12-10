@@ -1055,7 +1055,7 @@ def _setup_response(row, stage="CONTINUOUS", *, message="", validation=None, not
         "event_currency": row.get("event_currency", ""),
         "event_at": row.get("event_at", ""),
         "stage": "CONTINUOUS",
-        "signal": signal if active else ("WAIT" if stale else signal),
+        "signal": signal if active else "WAIT",
         "directional_bias": str(data.get("directional_bias", data.get("signal", "WAIT"))).upper(),
         "confidence": evidence_score(row.get("confidence") or 0) if active else 0,
         "confidence_note": "Evidence-strength score only; not a measured win rate or probability of profit.",
