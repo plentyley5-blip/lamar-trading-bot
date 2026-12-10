@@ -1,4 +1,4 @@
-"""Authenticated, news-only AI outlook and post-release setup endpoint."""
+"""Authenticated, unified continuous high-impact news signal endpoint."""
 import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -21,10 +21,6 @@ from api.user_security import (
 )
 from handlers.subscription_access import has_active_subscription
 from handlers.geopolitical_context import get_geopolitical_context
-from service_cache import (
-    SharedCacheError, read_shared_cache, claim_shared_cache_refresh,
-    write_shared_cache, release_shared_cache_refresh,
-)
 
 TZ = ZoneInfo("Africa/Kampala")
 MODEL = "gemini-3.5-flash-lite"
@@ -60,7 +56,6 @@ MIN_CONFIRMED_FACTORS = 2
 MAX_UNCALIBRATED_EVIDENCE_SCORE = 85
 MIN_NEWS_STOP_ATR = 0.80
 MAX_NEWS_STOP_ATR = 3.00
-ZONE_ANALYSIS_CACHE_SECONDS = 120
 
 
 def evidence_score(value):
@@ -654,48 +649,6 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None,higher_timeframe
     assessment["reasons"]=(assessment["reasons"][:3]+[note[:220]])
     return assessment
 
-def trade_limit_levels(rows, signal, key_zones):
-    """Create only a pullback LIMIT from a verified higher-timeframe reaction zone."""
-    if not rows or signal not in ("BUY", "SELL") or not isinstance(key_zones, list):
-        return None
-    volatility = atr(rows)
-    if not math.isfinite(volatility) or volatility <= 0:
-        return None
-    price = float(rows[-1]["close"])
-    candidates = []
-    for zone in key_zones:
-        try:
-            lower, upper = float(zone["lower"]), float(zone["upper"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        kind = str(zone.get("kind", "")).upper()
-        if signal == "BUY" and kind in ("SUPPORT", "DEMAND") and upper < price:
-            candidates.append((price-upper, lower, upper))
-        elif signal == "SELL" and kind in ("RESISTANCE", "SUPPLY") and lower > price:
-            candidates.append((lower-price, lower, upper))
-    if not candidates:
-        return None
-    _, lower, upper = min(candidates, key=lambda x:x[0])
-    entry = (lower+upper)/2.0
-    if signal == "BUY":
-        stop = lower-volatility*0.30
-        risk = entry-stop
-        order_type = "BUY_LIMIT"
-        tp1, tp2 = entry+risk*1.5, entry+risk*2.5
-    else:
-        stop = upper+volatility*0.30
-        risk = stop-entry
-        order_type = "SELL_LIMIT"
-        tp1, tp2 = entry-risk*1.5, entry-risk*2.5
-    if risk <= 0 or risk < volatility*MIN_NEWS_STOP_ATR or risk > volatility*MAX_NEWS_STOP_ATR:
-        return None
-    if abs(price-entry) < volatility*0.15:
-        return None
-    return {"entry":fmt(entry),"stop_loss":fmt(stop),"take_profit_1":fmt(tp1),
-            "take_profit_2":fmt(tp2),"entry_reached":False,"late_entry":False,
-            "current_price":fmt(price),"order_type":order_type}
-
-
 def trade_levels(rows,signal):
     volatility=atr(rows)
     if volatility<=0:
@@ -877,185 +830,6 @@ def _setup_payload_from_row(row):
     return value if isinstance(value, dict) else {}
 
 
-def _ensure_saved_ai_zones(user_id, event, symbol, rows, row):
-    """Backfill chart zones on an existing locked setup without changing its trade decision.
-
-    Older setup rows were saved before zone rendering was available. The directional
-    signal and any Entry/SL/TP values must remain immutable; only setup_payload.key_zones
-    is refreshed. Empty results are throttled for three minutes to avoid repeated AI calls.
-    """
-    payload = _setup_payload_from_row(row)
-    existing = payload.get("key_zones")
-    if isinstance(existing, list) and existing:
-        return row
-    if str(row.get("setup_status", "")).upper() == "GENERATING":
-        return row
-    checked_at = payload.get("key_zones_checked_at")
-    if checked_at and _age_seconds(checked_at) < 180:
-        return row
-
-    row_id = str(row.get("id", "")).strip()
-    original_updated_at = str(row.get("updated_at", "")).strip()
-    setup_status = str(row.get("setup_status", "")).strip()
-    if not row_id or not original_updated_at or not setup_status:
-        return row
-
-    checked_stamp = _iso(_now())
-    reserved_payload = dict(payload)
-    reserved_payload["key_zones_checked_at"] = checked_stamp
-    reserved_payload["key_zones_status"] = "ANALYSING"
-    try:
-        claimed_rows = _db_request(
-            "PATCH",
-            _db_query(
-                "lm_news_trade_setups",
-                id="eq." + row_id,
-                updated_at="eq." + original_updated_at,
-                setup_status="eq." + setup_status,
-                select=SETUP_SELECT,
-            ),
-            {"setup_payload": reserved_payload, "updated_at": checked_stamp},
-            prefer="return=representation",
-        )
-    except Exception as exc:
-        print("Saved news chart-zone refresh could not be reserved:", str(exc)[:160])
-        return row
-    if not isinstance(claimed_rows, list) or not claimed_rows:
-        latest = _load_setup(user_id, str(row.get("event_key", "")), symbol)
-        return latest or row
-
-    claimed = claimed_rows[0]
-    # This second AI pass exists only to backfill chart zones on a legacy setup.
-    # Its signal, confidence, reasons and trade levels are deliberately discarded.
-    try:
-        assessment = ai_assess(event, symbol, "ZONE_ONLY", rows, {})
-        zones = assessment.get("key_zones") if isinstance(assessment, dict) else []
-        zones = zones if isinstance(zones, list) else []
-    except Exception as exc:
-        print("Saved news chart-zone analysis is temporarily unavailable:", str(exc)[:160])
-        failed_payload = dict(_setup_payload_from_row(claimed))
-        failed_payload["key_zones_status"] = "UNAVAILABLE"
-        failed_payload["key_zones_checked_at"] = checked_stamp
-        try:
-            failed_rows = _db_request(
-                "PATCH",
-                _db_query(
-                    "lm_news_trade_setups",
-                    id="eq." + row_id,
-                    updated_at="eq." + str(claimed.get("updated_at", checked_stamp)),
-                    select=SETUP_SELECT,
-                ),
-                {"setup_payload": failed_payload, "updated_at": _iso(_now())},
-                prefer="return=representation",
-            )
-            if isinstance(failed_rows, list) and failed_rows:
-                return failed_rows[0]
-        except Exception as save_exc:
-            print("Saved news chart-zone failure status could not be stored:", str(save_exc)[:160])
-        return claimed
-
-    completed_payload = dict(_setup_payload_from_row(claimed))
-    completed_payload["key_zones"] = zones
-    completed_payload["key_zones_status"] = "AVAILABLE" if zones else "NONE"
-    completed_payload["key_zones_checked_at"] = checked_stamp
-    claimed_updated_at = str(claimed.get("updated_at", checked_stamp))
-    try:
-        saved_rows = _db_request(
-            "PATCH",
-            _db_query(
-                "lm_news_trade_setups",
-                id="eq." + row_id,
-                updated_at="eq." + claimed_updated_at,
-                select=SETUP_SELECT,
-            ),
-            {"setup_payload": completed_payload, "updated_at": _iso(_now())},
-            prefer="return=representation",
-        )
-        if isinstance(saved_rows, list) and saved_rows:
-            return saved_rows[0]
-    except Exception as exc:
-        print("Saved news chart zones could not be stored:", str(exc)[:160])
-    return claimed
-
-
-def _pre_news_zone_snapshot(event, symbol, rows):
-    """Analyse chart zones without creating a news trade signal.
-
-    Results are shared by event/instrument and cached for two minutes so the
-    15-second Android refresh loop does not trigger a new AI request each time.
-    """
-    canonical = "|".join((
-        str(event.get("currency", "")).strip().upper(),
-        str(event.get("title", "")).strip().casefold(),
-        str(event.get("date", "")).strip(),
-        str(event.get("time", "")).strip(),
-        str(symbol).strip().upper(),
-    ))
-    cache_key = "news_zones_" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:40]
-
-    cached = None
-    try:
-        cached = read_shared_cache(cache_key)
-    except Exception as exc:
-        # A cache outage must not block the live chart or its scheduled news state.
-        print("Pre-news chart-zone cache read is unavailable:", str(exc)[:160])
-        cached = None
-
-    def cached_result(row):
-        payload = row.get("payload") if isinstance(row, dict) else None
-        if not isinstance(payload, dict) or not payload:
-            return None
-        zones = payload.get("key_zones") if isinstance(payload.get("key_zones"), list) else []
-        status = str(payload.get("key_zones_status", "AVAILABLE" if zones else "NOT_ANALYSED")).upper()
-        return {
-            "key_zones": zones[:12],
-            "key_zones_status": status,
-            "key_zones_checked_at": str(payload.get("key_zones_checked_at", row.get("updated_at", ""))),
-        }
-
-    if isinstance(cached, dict):
-        result = cached_result(cached)
-        if result is not None and _age_seconds(cached.get("updated_at")) < ZONE_ANALYSIS_CACHE_SECONDS:
-            return result
-
-    try:
-        claimed = claim_shared_cache_refresh(cache_key, lock_seconds=60)
-    except Exception as exc:
-        print("Pre-news chart-zone cache is unavailable:", str(exc)[:160])
-        return {"key_zones": [], "key_zones_status": "UNAVAILABLE"}
-
-    if not claimed:
-        try:
-            latest = read_shared_cache(cache_key)
-            result = cached_result(latest)
-            if result is not None and result.get("key_zones"):
-                return result
-        except Exception:
-            pass
-        return {"key_zones": [], "key_zones_status": "ANALYSING"}
-
-    checked_at = _iso(_now())
-    try:
-        assessment = ai_assess(event, symbol, "ZONE_ONLY", rows, {})
-        zones = assessment.get("key_zones") if isinstance(assessment, dict) else []
-        zones = zones if isinstance(zones, list) else []
-        result = {
-            "key_zones": zones[:12],
-            "key_zones_status": "AVAILABLE" if zones else "NONE",
-            "key_zones_checked_at": checked_at,
-        }
-        write_shared_cache(cache_key, result)
-        return result
-    except Exception as exc:
-        print("Pre-news chart-zone analysis is temporarily unavailable:", str(exc)[:180])
-        result = {"key_zones": [], "key_zones_status": "UNAVAILABLE", "key_zones_checked_at": checked_at}
-        try:
-            write_shared_cache(cache_key, result)
-        except Exception:
-            release_shared_cache_refresh(cache_key)
-        return result
-
-
 def _setup_response(row, stage="CONTINUOUS", *, message="", validation=None, notification_type=""):
     data = _setup_payload_from_row(row)
     status = str(row.get("setup_status", "DIRECTIONAL_BIAS_ONLY")).upper()
@@ -1146,46 +920,6 @@ def _setup_response(row, stage="CONTINUOUS", *, message="", validation=None, not
     return response
 
 
-
-
-def _entry_was_touched_since(order_type, entry, rows, event_dt):
-    """Return true when any post-release candle wick already touched the trigger."""
-    try:
-        trigger = float(entry)
-    except (TypeError, ValueError, OverflowError):
-        return True
-    order_type = str(order_type or "").upper()
-    for row in rows if isinstance(rows, list) else []:
-        stamp = row.get("time") if isinstance(row, dict) else None
-        if not isinstance(stamp, datetime):
-            stamp = parse_candle_time(stamp)
-        if stamp is None or stamp < event_dt:
-            continue
-        try:
-            high = float(row.get("high"))
-            low = float(row.get("low"))
-        except (TypeError, ValueError, OverflowError):
-            continue
-        if order_type in ("BUY_STOP", "SELL_LIMIT") and high >= trigger:
-            return True
-        if order_type in ("SELL_STOP", "BUY_LIMIT") and low <= trigger:
-            return True
-    return False
-
-
-def _entry_already_crossed(order_type, entry, tp1, current_price):
-    entry = float(entry)
-    price = float(current_price)
-    target = float(tp1)
-    if order_type == "BUY_STOP":
-        return price >= entry or price >= target
-    if order_type == "BUY_LIMIT":
-        return price <= entry
-    if order_type == "SELL_STOP":
-        return price <= entry or price <= target
-    if order_type == "SELL_LIMIT":
-        return price >= entry
-    return True
 
 
 def _continuous_monitoring_result(user_id, event, symbol, rows, market_age, assessment, shared_geo=None):
