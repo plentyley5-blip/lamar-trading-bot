@@ -68,7 +68,7 @@ def _enqueue_upcoming_events():
     events = fetch_calendar()
     now = datetime.now(LOCAL)
     jobs = []
-    actual_events = {}
+    event_updates = {}
     for event in events:
         currency = str(event.get("currency", "")).upper()
         if currency not in RELATED:
@@ -96,8 +96,7 @@ def _enqueue_upcoming_events():
                 "due_at": now.astimezone(timezone.utc).isoformat(),
                 "expires_at": expires_at.astimezone(timezone.utc).isoformat(),
             })
-        if str(event.get("actual", "")).strip():
-            actual_events[key] = event
+        event_updates[key] = event
 
     if jobs:
         conflict_query = urllib.parse.urlencode({
@@ -112,7 +111,7 @@ def _enqueue_upcoming_events():
 
     # Refresh the calendar values on existing in-flight jobs without resetting
     # their retry counters, lock, or scheduled rescan time.
-    for event_key, event in actual_events.items():
+    for event_key, event in event_updates.items():
         lookup = urllib.parse.urlencode({
             "select": "id,status",
             "event_key": "eq." + event_key,
