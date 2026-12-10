@@ -9,6 +9,7 @@ security = types.ModuleType("api.user_security")
 security.extract_bearer_token = lambda handler: "test"
 security.get_supabase_service_key = lambda: "test-key"
 security.get_supabase_url = lambda: "https://example.supabase.co"
+security.is_owner_user = lambda user: False
 security.verify_access_token = lambda token: {"id": "test-user"}
 sys.modules["api"] = api
 sys.modules["api.user_security"] = security
