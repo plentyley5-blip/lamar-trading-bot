@@ -113,17 +113,18 @@ def _enqueue_upcoming_events():
     # their retry counters, lock, or scheduled rescan time.
     for event_key, event in event_updates.items():
         lookup = urllib.parse.urlencode({
-            "select": "id,status",
+            "select": "id,status,event_data",
             "event_key": "eq." + event_key,
             "stage": "eq.CONTINUOUS",
             "status": "in.(pending,processing)",
         })
         existing = _request("GET", "/rest/v1/lm_news_signal_jobs?" + lookup)
         for row in existing or []:
-            _patch_job(row["id"], {
-                "event_data": event,
-                "updated_at": now.astimezone(timezone.utc).isoformat(),
-            })
+            if row.get("event_data") != event:
+                _patch_job(row["id"], {
+                    "event_data": event,
+                    "updated_at": now.astimezone(timezone.utc).isoformat(),
+                })
     return len(jobs)
 
 def _claim_job():
