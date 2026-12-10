@@ -905,7 +905,7 @@ def _setup_response(row, stage="CONTINUOUS", *, message="", validation=None, not
         "market_data_age_seconds": data.get("market_data_age_seconds"),
         "market_data_status": "STALE" if stale else data.get("market_data_status", "FRESH"),
         "execution_status": row.get("execution_status", "NOT_QUEUED"),
-        "warning": message or data.get("warning", ""),
+        "warning": message or ("The event monitoring window has ended. Previous trade levels are withdrawn." if status == "EXPIRED" else data.get("warning", "")),
         "geopolitical_intelligence": data.get("geopolitical_intelligence", {}),
         "news_impact_explanation": data.get("news_impact_explanation", ""),
         "actual_forecast_analysis": data.get("actual_forecast_analysis", ""),
@@ -949,6 +949,35 @@ def _risk_warning_categories(items):
     if text.strip() and not categories:
         categories.add("GENERAL")
     return categories
+
+
+def _expire_setup_row(row):
+    if not isinstance(row, dict) or not row.get("id"):
+        return row
+    values = {
+        "signal": "WAIT",
+        "confidence": 0,
+        "setup_status": "EXPIRED",
+        "order_type": "NONE",
+        "entry": None,
+        "stop_loss": None,
+        "take_profit_1": None,
+        "take_profit_2": None,
+        "execution_status": "NOT_QUEUED",
+        "updated_at": _iso(_now()),
+    }
+    updated = _db_request(
+        "PATCH",
+        _db_query("lm_news_trade_setups",
+                  id="eq." + str(row["id"]),
+                  updated_at="eq." + str(row.get("updated_at", "")),
+                  select=SETUP_SELECT),
+        values,
+        prefer="return=representation",
+    )
+    return updated[0] if isinstance(updated, list) and updated else _load_setup(
+        row.get("user_id"), row.get("event_key"), row.get("instrument")
+    ) or row
 
 
 def _continuous_monitoring_result(user_id, event, symbol, rows, market_age, assessment, shared_geo=None):
@@ -1128,7 +1157,8 @@ def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_ass
     if now > event_dt + timedelta(hours=3):
         existing = _load_setup(user_id, _event_key(event, event_dt), symbol)
         if existing:
-            return _setup_response(existing, message="The event monitoring window has ended.")
+            expired = _expire_setup_row(existing)
+            return _setup_response(expired or existing, message="The event monitoring window has ended.")
         return {
             "instrument": symbol, "event_title": event["title"], "event_currency": event["currency"],
             "stage": "CONTINUOUS", "signal": "WAIT", "confidence": 0,
