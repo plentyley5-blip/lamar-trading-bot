@@ -378,7 +378,7 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None,higher_timeframe
       "required":["signal","confidence","news_impact_explanation","actual_forecast_analysis","market_reaction","technical_analysis","entry_reasoning","stop_reasoning","tp1_reasoning","tp2_reasoning","confidence_explanation","risk_warnings","trend_structure","event_bias","key_zones","confirmed_factors","conflicting_factors","severe_conflict","severe_conflict_reason",
         "geopolitical_relevance","geopolitical_direction","geopolitical_confidence","geopolitical_summary","geopolitical_channel","geopolitical_priced_in","reasons","invalidation"]}
     request_payload={"contents":[{"role":"user","parts":[{"text":prompt+"\n\nINPUT:\n"+json.dumps(data,separators=(",",":"))}]}],
-      "generationConfig":{"responseMimeType":"application/json","responseJsonSchema":schema,"maxOutputTokens":1300,"thinkingConfig":{"thinkingLevel":"low"}}}
+      "generationConfig":{"responseMimeType":"application/json","responseJsonSchema":schema,"maxOutputTokens":2600,"thinkingConfig":{"thinkingLevel":"low"}}}
     def post_gemini(url, payload, model_label, retries=1, timeout=9):
         body=json.dumps(payload,separators=(",",":")).encode()
         req=urllib.request.Request(url,data=body,
@@ -437,7 +437,7 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None,higher_timeframe
                 },
             },
             "reasoning_effort":"low",
-            "max_completion_tokens":1500,
+            "max_completion_tokens":2600,
         }
         body=json.dumps(openai_payload,separators=(",",":")).encode()
         req=urllib.request.Request(
