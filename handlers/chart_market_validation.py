@@ -33,6 +33,9 @@ _MAX_AGE_SECONDS = {"15min": 40 * 60, "4h": 5 * 60 * 60}
 _MIN_STOP_ATR = 0.80
 _MIN_STRUCTURE_BUFFER_ATR = 0.15
 _MIN_REWARD_RISK = 1.50
+# Decimal price levels often produce 1.499999999999... for an exact 1.50R
+# calculation. Tolerate floating-point representation noise only.
+_REWARD_RISK_EPSILON = 1e-8
 
 
 def _parse_time(value):
@@ -584,7 +587,7 @@ def _validate_screenshot_only(result, market_context):
 
     risk = abs(entry - stop)
     ratio = abs(target - entry) / risk if risk > 0 else 0.0
-    if ratio < _MIN_REWARD_RISK:
+    if ratio + _REWARD_RISK_EPSILON < _MIN_REWARD_RISK:
         return _reject(result, "TP1 offers less than 1.25 reward-to-risk based on the exact proposed prices.", "POOR_RISK_REWARD")
 
     distance = abs(entry - current)
@@ -671,6 +674,39 @@ def _entry_timing_evidence(frame, signal, current, atr):
             abs(current - (range_high if side == "BUY" else range_low)) / atr
         ),
     }
+
+
+def _has_powerful_opposing_expansion(frame, signal, atr):
+    """Detect a fresh, unusually large 4H candle closing against a scalp idea."""
+    raw = frame.get("candles") if isinstance(frame, dict) else None
+    if not isinstance(raw, list) or atr is None or atr <= 0:
+        return False
+    side = str(signal or "").upper()
+    for bar in raw[-2:]:
+        if not isinstance(bar, dict):
+            continue
+        opening = _price(bar.get("open"))
+        high = _price(bar.get("high"))
+        low = _price(bar.get("low"))
+        close = _price(bar.get("close"))
+        if None in (opening, high, low, close) or high <= low:
+            continue
+        candle_range = high - low
+        body = abs(close - opening)
+        against_trade = close < opening if side == "BUY" else close > opening
+        closes_at_extreme = (
+            (close - low) / candle_range <= 0.20
+            if side == "BUY"
+            else (high - close) / candle_range <= 0.20
+        )
+        if (
+            against_trade
+            and candle_range >= 1.25 * atr
+            and body >= 0.75 * atr
+            and closes_at_extreme
+        ):
+            return True
+    return False
 
 
 def _withhold_pending_entry(
@@ -900,6 +936,17 @@ def validate_chart_analysis(result, market_context, trade_focus):
                 warnings.append(neutral_note)
             result["warnings"] = warnings
         if trend_4h == opposite_trend:
+            # A 4H directional label is context, not an automatic veto for a
+            # scalp. A confirmed 15M trend reversal can be traded as a shorter-
+            # duration countertrend setup, provided there is no fresh, powerful
+            # 4H expansion candle still driving against it. Day trades remain
+            # subject to the stronger higher-timeframe alignment requirement.
+            if _has_powerful_opposing_expansion(frame_4h, signal, atr_4h):
+                return _reject(
+                    result,
+                    "A fresh 4H expansion candle is strongly driving against the proposed direction; wait for that higher-timeframe impulse to weaken before taking the countertrend scalp.",
+                    "HIGHER_TIMEFRAME_CONFLICT",
+                )
             if trend_15m == "RANGE":
                 warnings = result.get("warnings")
                 if not isinstance(warnings, list):
@@ -913,8 +960,26 @@ def validate_chart_analysis(result, market_context, trade_focus):
                 if range_countertrend_note not in warnings:
                     warnings.append(range_countertrend_note)
                 result["warnings"] = warnings
+            elif trade_focus == "SCALP" and trend_15m == expected_trend:
+                warnings = result.get("warnings")
+                if not isinstance(warnings, list):
+                    warnings = []
+                countertrend_scalp_note = (
+                    "COUNTERTREND SCALP RISK: the 4H trend opposes this setup, "
+                    "but completed 15M structure confirms the proposed direction. "
+                    "Treat it strictly as a short-duration scalp, use the validated "
+                    "15M invalidation and do not convert it into a day trade. "
+                    "The 4H bias is not directional confirmation."
+                )
+                if countertrend_scalp_note not in warnings:
+                    warnings.append(countertrend_scalp_note)
+                result["warnings"] = warnings
             else:
-                return _reject(result, "The 4H structure materially opposes the proposed direction and the 15M chart is not classified as ranging.", "HIGHER_TIMEFRAME_CONFLICT")
+                return _reject(
+                    result,
+                    "The 4H structure materially opposes the proposed direction. The 15M chart does not provide an aligned range or a confirmed countertrend scalp structure.",
+                    "HIGHER_TIMEFRAME_CONFLICT",
+                )
     else:
         execution_atr = atr_4h
         swing = frame_4h
@@ -1000,7 +1065,7 @@ def validate_chart_analysis(result, market_context, trade_focus):
             ),
             "VOLATILITY_RISK",
         )
-    if ratio < _MIN_REWARD_RISK:
+    if ratio + _REWARD_RISK_EPSILON < _MIN_REWARD_RISK:
         return _reject(
             result,
             "TP1 offers {:.2f}R; at least {:.2f}R is required after the structural stop is applied.".format(
