@@ -64,14 +64,19 @@ ZONE_ANALYSIS_CACHE_SECONDS = 120
 # Twelve Data candle history is shared across the scheduler and interactive app.
 # M15 is refreshed every ~20 minutes; higher timeframes change less often.
 NEWS_CANDLE_CACHE_TTL_SECONDS = {
-    "15min": 20 * 60,
-    "1h": 90 * 60,
-    "4h": 4 * 60 * 60,
+    "15min": 18 * 60,
+    "1h": 3 * 60 * 60,
+    "4h": 8 * 60 * 60,
 }
 NEWS_CANDLE_MAX_DATA_AGE_SECONDS = {
     "15min": 30 * 60,
-    "1h": 2 * 60 * 60,
-    "4h": 8 * 60 * 60,
+    "1h": 4 * 60 * 60,
+    "4h": 10 * 60 * 60,
+}
+NEWS_CANDLE_MAX_COMPLETED_AGE_SECONDS = {
+    "15min": 45 * 60,
+    "1h": 4 * 60 * 60,
+    "4h": 12 * 60 * 60,
 }
 NEWS_SETUP_STALE_SECONDS = 45 * 60
 
@@ -207,7 +212,8 @@ def validate_candles(raw, updated_at, stale=False, interval="15min"):
 
     last_close_time = rows[-1]["time"] + timedelta(minutes=interval_minutes)
     candle_age = (now-last_close_time).total_seconds()
-    if candle_age < 0 or candle_age > interval_minutes * 120:
+    max_completed_age = NEWS_CANDLE_MAX_COMPLETED_AGE_SECONDS[interval]
+    if candle_age < 0 or candle_age > max_completed_age:
         raise ValueError("The latest completed {} candle is delayed. No live news signal can be issued.".format(interval))
     return rows,age
 
