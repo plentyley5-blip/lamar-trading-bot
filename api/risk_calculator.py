@@ -8,9 +8,10 @@ import json
 import math
 import urllib.error
 import urllib.request
+import time
 from http.server import BaseHTTPRequestHandler
 
-from analysis_common import GEMINI_GENERATE_URL, api_key, json_response, validate_instrument
+from analysis_common import GEMINI_API_BASE, GEMINI_MODEL, GEMINI_FALLBACK_MODELS, api_key, json_response, validate_instrument
 from api.user_security import extract_bearer_token, verify_access_token
 
 MAX_REQUEST_BYTES = 16 * 1024
@@ -211,29 +212,45 @@ Be conservative. Do not return a recommended_lot_size. Do not assume the account
             "maxOutputTokens": 700,
         },
     }
-    request = urllib.request.Request(
-        GEMINI_GENERATE_URL,
-        data=json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
-        headers={"x-goog-api-key": key, "Content-Type": "application/json", "Accept": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=MAX_TIMEOUT_SECONDS) as response:
-            response_data = json.loads(response.read().decode("utf-8", errors="replace"))
-    except urllib.error.HTTPError as exc:
-        if exc.code == 429:
-            raise RuntimeError("The AI risk calculator has reached its request limit. Please try again later.") from exc
-        if exc.code in (401, 403):
-            raise RuntimeError("The AI service rejected its configuration. Please contact support.") from exc
-        raise RuntimeError("The AI risk calculator request failed. Please try again.") from exc
-    except (urllib.error.URLError, TimeoutError) as exc:
-        raise RuntimeError("The AI risk calculator could not be reached. Please try again.") from exc
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise RuntimeError("The AI service returned an invalid response. Please try again.") from exc
+    model_chain = []
+    for model in (GEMINI_MODEL,) + tuple(GEMINI_FALLBACK_MODELS):
+        if model and model not in model_chain:
+            model_chain.append(model)
 
-    if not isinstance(response_data, dict):
-        raise RuntimeError("The AI service returned an invalid response. Please try again.")
-    return _json_text_from_gemini(response_data)
+    deadline = time.monotonic() + 45.0
+    failures = []
+    for model in model_chain:
+        remaining = deadline - time.monotonic()
+        if remaining <= 2.0:
+            break
+        model_url = GEMINI_API_BASE + model + ":generateContent"
+        request = urllib.request.Request(
+            model_url,
+            data=json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+            headers={"x-goog-api-key": key, "Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=min(14.0, remaining - 1.0)) as response:
+                response_data = json.loads(response.read().decode("utf-8", errors="replace"))
+            if not isinstance(response_data, dict):
+                raise RuntimeError("Gemini returned an invalid risk estimate.")
+            return _json_text_from_gemini(response_data)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403):
+                raise RuntimeError("The AI service rejected its configuration. Please contact support.") from exc
+            if exc.code == 429:
+                failures.append("AI request quota reached")
+            else:
+                failures.append("Gemini model {} returned HTTP {}".format(model, exc.code))
+        except (urllib.error.URLError, TimeoutError):
+            failures.append("Gemini model {} could not be reached".format(model))
+        except (UnicodeDecodeError, json.JSONDecodeError, RuntimeError):
+            failures.append("Gemini model {} returned an invalid estimate".format(model))
+
+    if any("quota" in item.lower() for item in failures):
+        raise RuntimeError("The AI risk calculator has reached its request limit. Please try again later.")
+    raise RuntimeError("The AI risk calculator is temporarily unavailable. Please try again.")
 
 
 
