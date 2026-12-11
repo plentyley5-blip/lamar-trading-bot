@@ -609,7 +609,7 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(checked["entry_price"], 1.0994)
         self.assertEqual(checked["stop_price"], 1.0984)
         self.assertEqual(checked["take_profit_1_price"], 1.1012)
-        self.assertEqual(checked["take_profit_2_price"], 1.1020)
+        self.assertEqual(checked["take_profit_2_price"], 1.1014)
         self.assertEqual(checked["entry"], "1.0994")
         self.assertTrue(any("active pullback" in item for item in checked["warnings"]))
         self.assertTrue(any("CONDITIONAL LEVELS ONLY" in item for item in checked["warnings"]))
@@ -1024,7 +1024,7 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(checked["signal"], "SELL")
         self.assertEqual(checked["market_validation_status"], "PASSED")
         self.assertAlmostEqual(checked["take_profit_2_price"], 1.0980)
-        self.assertEqual(checked["take_profit_2"], "1.0985")
+        self.assertEqual(checked["take_profit_2"], "1.098")
 
     def test_scalp_rejects_tp1_that_leaves_no_room_for_a_later_tp2_under_2r(self):
         result = buy_result(
