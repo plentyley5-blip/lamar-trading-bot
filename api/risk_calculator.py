@@ -188,7 +188,7 @@ CALCULATION
 - Return that value as cash_loss_for_1_standard_lot.
 - The server, not you, will calculate the final volume as:
   floor((cash risk budget / cash_loss_for_1_standard_lot) / 0.01) * 0.01
-- Never force the result up to 0.01. If even 0.01 standard lot would exceed the user's risk allowance, the server will return NO SAFE LOT SIZE.
+- Your task is only to estimate the cash loss for 1.00 lot. Do not reject an otherwise valid contract estimate because the user's risk budget is too small for 0.01 lot. The server will calculate a risk-compliant volume when possible. If that volume is below 0.01, the server will show 0.01 only as a clearly labelled MINIMUM-VOLUME REFERENCE and mark it as ABOVE the selected risk budget. It must never be described as risk-compliant in that case.
 - The server calculates TP cash estimates from the locked price distances and the same per-lot loss basis. Do not invent separate TP money values.
 - Check that the stop-loss side and trade direction are coherent. If not, set can_estimate=false.
 
@@ -255,73 +255,94 @@ Be conservative. Do not return a recommended_lot_size. Do not assume the account
 
 
 def _build_response(values, ai):
-    """Validate AI contract economics and calculate volume on the server."""
-    can_estimate = ai.get("can_estimate") is True
+    """Return a risk-compliant lot where possible, otherwise a labelled 0.01 reference.
+
+    A volume below 0.01 cannot normally be sent to a retail broker using a
+    0.01 step. Hiding that fact as "no safe lot size" was confusing. We now
+    return the assumed 0.01 minimum as a REFERENCE when it exceeds the user's
+    target, and expose an explicit flag so the UI never calls it safe.
+    """
+    ai_can_estimate = ai.get("can_estimate") is True
     try:
         loss_per_lot = float(ai.get("cash_loss_for_1_standard_lot"))
     except (TypeError, ValueError, OverflowError):
         loss_per_lot = float("nan")
 
-    if not math.isfinite(loss_per_lot) or loss_per_lot <= 0 or loss_per_lot > 1_000_000_000_000:
-        can_estimate = False
-
-    # The model estimates the monetary loss for 1.00 lot. The backend controls
-    # the final volume: default retail increment is 0.01 and rounding is DOWN.
-    # This protects the user's chosen cash-risk budget from model over-sizing.
-    raw_lots = (
-        values["cash_risk_limit"] / loss_per_lot
-        if can_estimate and loss_per_lot > 0
-        else 0.0
+    valid_loss = (
+        math.isfinite(loss_per_lot)
+        and loss_per_lot > 0
+        and loss_per_lot <= 1_000_000_000_000
     )
-    if not math.isfinite(raw_lots) or raw_lots <= 0:
-        can_estimate = False
-        lots = 0.0
-    else:
-        lots = math.floor(raw_lots * 100.0 + 1e-10) / 100.0
-        lots = min(lots, 1000.0)
+    can_estimate = ai_can_estimate and valid_loss
 
-    estimated_loss = lots * loss_per_lot if can_estimate and lots >= 0.01 else None
-    if estimated_loss is None or not math.isfinite(estimated_loss) or estimated_loss <= 0:
-        can_estimate = False
-    if can_estimate and estimated_loss > values["cash_risk_limit"] + max(1e-8, values["cash_risk_limit"] * 1e-8):
-        can_estimate = False
-
+    minimum_lot = 0.01
+    volume_step = 0.01
+    lots = None
+    estimated_loss = None
+    within_risk_budget = False
     if can_estimate:
-        lot_value = f"{lots:.2f}".rstrip("0").rstrip(".")
-        if not lot_value:
-            lot_value = "0"
-    else:
-        lot_value = None
-        lots = 0.0
+        raw_lots = values["cash_risk_limit"] / loss_per_lot
+        if not math.isfinite(raw_lots) or raw_lots <= 0:
+            can_estimate = False
+        else:
+            risk_compliant_lots = math.floor(raw_lots / volume_step + 1e-10) * volume_step
+            # Cap extreme values, keeping the same 0.01 step.
+            risk_compliant_lots = min(risk_compliant_lots, 1000.0)
+            if risk_compliant_lots >= minimum_lot:
+                lots = round(risk_compliant_lots, 2)
+            else:
+                # Do not hide the minimum tradable-volume reference. It may
+                # exceed the requested risk; the response explicitly says so.
+                lots = minimum_lot
+            estimated_loss = lots * loss_per_lot
+            tolerance = max(1e-8, values["cash_risk_limit"] * 1e-8)
+            within_risk_budget = estimated_loss <= values["cash_risk_limit"] + tolerance
+
+    if not can_estimate or lots is None or estimated_loss is None or not math.isfinite(estimated_loss) or estimated_loss <= 0:
+        can_estimate = False
+        lots = None
         estimated_loss = None
+        within_risk_budget = False
+        lot_value = None
+        lot_size_type = "unavailable"
+        sizing_status = "no_responsible_estimate"
+    else:
+        lot_value = f"{lots:.2f}".rstrip("0").rstrip(".")
+        lot_size_type = "risk_compliant" if within_risk_budget else "minimum_volume_reference"
+        sizing_status = "risk_compliant" if within_risk_budget else "minimum_lot_exceeds_risk"
 
     rr1 = _risk_reward(values["entry"], values["stop_loss"], values["take_profit_1"])
     rr2 = _risk_reward(values["entry"], values["stop_loss"], values["take_profit_2"])
-    estimated_tp1 = estimated_loss * rr1 if can_estimate and rr1 is not None else None
-    estimated_tp2 = estimated_loss * rr2 if can_estimate and rr2 is not None else None
+    estimated_tp1 = estimated_loss * rr1 if estimated_loss is not None and rr1 is not None else None
+    estimated_tp2 = estimated_loss * rr2 if estimated_loss is not None and rr2 is not None else None
 
     contract_assumption = str(ai.get("contract_assumption", "")).strip()[:500]
     conversion_assumption = str(ai.get("currency_conversion_assumption", "")).strip()[:500]
     assumptions = "Contract assumption: " + (contract_assumption or "not supplied by the AI model.")
     if conversion_assumption:
         assumptions += " Currency conversion: " + conversion_assumption
+    assumptions += " Assumed minimum volume/step: 0.01 lot; broker rules may differ."
 
     explanation = str(ai.get("explanation", "")).strip()[:900]
-    if not can_estimate and ai.get("can_estimate") is True:
+    if can_estimate and not within_risk_budget:
         explanation = (
-            "The estimated risk budget cannot support the common minimum 0.01-lot increment, "
-            "or the AI contract estimate failed validation. No lot size is recommended. "
-            "Do not round up beyond your selected risk."
+            "The estimated volume that fits your selected risk is below the assumed 0.01 minimum. "
+            "The displayed 0.01 lot is a minimum-volume reference only: its estimated stop-loss exposure is "
+            f"{estimated_loss:.4f} {values['account_currency']} versus your "
+            f"{values['cash_risk_limit']:.4f} {values['account_currency']} risk budget "
+            f"({(estimated_loss / values['account_equity']) * 100.0:.4f}% of equity). "
+            "It is NOT within your selected risk. Reduce the stop distance, increase the risk budget only "
+            "after considering the risk, or use a broker that supports smaller volume."
+        )
+    elif can_estimate and not explanation:
+        explanation = (
+            "The AI estimated the standard-lot stop exposure and the server calculated a volume "
+            "that stays within your selected cash-risk budget."
         )
     elif not can_estimate:
         explanation = explanation or (
             "The AI could not establish a responsible standard contract or account-currency estimate. "
-            "No lot size is recommended."
-        )
-    elif not explanation:
-        explanation = (
-            "The AI estimated the standard-lot stop exposure and the server calculated a volume "
-            "that stays within your selected cash-risk budget."
+            "A 0.01 volume reference cannot be calculated safely without that estimate."
         )
 
     warning = str(ai.get("warning", "")).strip()[:800] or (
@@ -332,18 +353,22 @@ def _build_response(values, ai):
     )
     if can_estimate:
         warning = (
-            warning + " The calculation assumes a 0.01-lot volume increment; your broker may use a different "
-            "minimum or step and can reject the suggested volume."
+            warning + " The displayed volume assumes a 0.01-lot minimum and step. "
+            "If marked MINIMUM-VOLUME REFERENCE, it exceeds the selected risk budget and is not a safe-risk recommendation."
         )[:1000]
 
     cash_risk = values["cash_risk_limit"]
     return {
         "can_estimate": can_estimate,
         "recommended_lot_size": lot_value,
+        "lot_size_type": lot_size_type,
+        "sizing_status": sizing_status,
+        "within_risk_budget": within_risk_budget,
+        "minimum_volume_assumption": minimum_lot,
         "estimated_cash_loss_at_stop": round(estimated_loss, 4) if estimated_loss is not None else None,
         "estimated_profit_at_tp1": round(estimated_tp1, 4) if estimated_tp1 is not None else None,
         "estimated_profit_at_tp2": round(estimated_tp2, 4) if estimated_tp2 is not None else None,
-        "estimated_cash_loss_for_1_standard_lot": round(loss_per_lot, 6) if math.isfinite(loss_per_lot) and loss_per_lot > 0 else None,
+        "estimated_cash_loss_for_1_standard_lot": round(loss_per_lot, 6) if valid_loss else None,
         "account_equity": round(values["account_equity"], 4),
         "account_currency": values["account_currency"],
         "risk_percent": values["risk_percent"],
@@ -351,13 +376,12 @@ def _build_response(values, ai):
         "actual_estimated_risk_percent": round((estimated_loss / values["account_equity"]) * 100.0, 4) if estimated_loss is not None else None,
         "risk_reward_tp1": rr1,
         "risk_reward_tp2": rr2,
-        "volume_step_assumption": 0.01,
+        "volume_step_assumption": volume_step,
         "explanation": explanation,
         "assumptions": assumptions,
         "warning": warning,
         "mode": "ai_estimate_only",
     }
-
 
 class handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
