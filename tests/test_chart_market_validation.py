@@ -990,6 +990,71 @@ class ChartMarketValidationTests(unittest.TestCase):
         )))
         self.assertTrue(any("CANDLE-ONLY CONDITIONAL LEVELS" in item for item in checked["warnings"]))
 
+    def test_candle_price_mismatch_returns_screenshot_anchored_conditional_sell_levels_for_waiting_scalp(self):
+        data = market_context()
+        data["status"] = "CANDLES_READY"
+        data["reference_price"] = 1.1200
+        data["as_of"] = "2026-12-11T08:30:00Z"
+        data["message"] = "The latest live quote is stale or has an invalid timestamp."
+        data["timeframes"]["4H"]["trend"] = "BEARISH"
+        data["timeframes"]["15M"]["trend"] = "BEARISH"
+        data["timeframes"]["15M"]["recent_swing_high"] = {"price": 1.1005}
+
+        result = buy_result(
+            setup_status="WAITING",
+            order_type="WAIT",
+            observed_current_price=1.1000,
+            entry_price=0,
+            stop_price=0,
+            take_profit_1_price=0,
+            take_profit_2_price=0,
+            entry="",
+            stop_loss="",
+            take_profit_1="",
+            take_profit_2="",
+            risk_reward="",
+        )
+        result["signal"] = "SELL"
+
+        checked = validate_chart_analysis(result, data, "SCALP")
+
+        self.assertEqual(checked["signal"], "SELL")
+        self.assertEqual(checked["setup_status"], "WAITING")
+        self.assertEqual(checked["order_type"], "WAIT")
+        self.assertEqual(checked["market_data_status"], "CANDLES_READY")
+        self.assertEqual(checked["market_validation_status"], "SCREENSHOT_CANDLE_CONDITIONAL")
+        self.assertAlmostEqual(checked["observed_current_price"], 1.1000)
+        self.assertAlmostEqual(checked["market_reference_price"], 1.1200)
+        self.assertAlmostEqual(checked["market_entry_reference_price"], 1.1000)
+        self.assertAlmostEqual(checked["entry_price"], 1.1005)
+        self.assertAlmostEqual(checked["stop_price"], 1.10135)
+        self.assertAlmostEqual(checked["take_profit_1_price"], 1.09914)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.098375)
+        self.assertEqual(checked["risk_reward"], "1:1.6")
+        self.assertTrue(all(checked[key] for key in (
+            "entry", "stop_loss", "take_profit_1", "take_profit_2", "risk_reward"
+        )))
+        self.assertTrue(any("PRICE-FEED MISMATCH" in item for item in checked["warnings"]))
+        self.assertTrue(any("NOT LIVE-VERIFIED AND NOT AN ORDER" in item for item in checked["warnings"]))
+
+    def test_candle_price_mismatch_still_withholds_ready_trade_levels(self):
+        data = market_context()
+        data["status"] = "CANDLES_READY"
+        data["reference_price"] = 1.1200
+        data["as_of"] = "2026-12-11T08:30:00Z"
+        result = buy_result(observed_current_price=1.1000)
+
+        checked = validate_chart_analysis(result, data, "SCALP")
+
+        self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["setup_status"], "WAITING")
+        self.assertEqual(checked["order_type"], "WAIT")
+        self.assertEqual(checked["market_validation_status"], "CANDLE_ONLY_PRICE_MISMATCH")
+        self.assertEqual(checked["entry_price"], 0.0)
+        self.assertEqual(checked["stop_price"], 0.0)
+        self.assertEqual(checked["take_profit_1_price"], 0.0)
+        self.assertEqual(checked["take_profit_2_price"], 0.0)
+
     def test_chart_market_context_preserves_fresh_candles_when_quote_is_stale(self):
         now = datetime.now(timezone.utc)
         frame_4h = {
