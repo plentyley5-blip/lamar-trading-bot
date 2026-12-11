@@ -374,12 +374,12 @@ class ChartMarketValidationTests(unittest.TestCase):
             "signal": "SELL",
             "entry_price": 1.1000,
             "stop_price": 1.1010,
-            "take_profit_1_price": 1.0980,
-            "take_profit_2_price": 1.0970,
+            "take_profit_1_price": 1.0985,
+            "take_profit_2_price": 1.0980,
             "entry": "1.1000",
             "stop_loss": "1.1010",
-            "take_profit_1": "1.0980",
-            "take_profit_2": "1.0970",
+            "take_profit_1": "1.0985",
+            "take_profit_2": "1.0980",
         }
 
         checked = validate_chart_analysis(result, data, "SCALP")
