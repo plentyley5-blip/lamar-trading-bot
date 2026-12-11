@@ -1065,7 +1065,7 @@ def validate_chart_analysis(result, market_context, trade_focus):
             ),
             "VOLATILITY_RISK",
         )
-    if ratio < _MIN_REWARD_RISK:
+    if ratio + _REWARD_RISK_EPSILON < _MIN_REWARD_RISK:
         return _reject(
             result,
             "TP1 offers {:.2f}R; at least {:.2f}R is required after the structural stop is applied.".format(
