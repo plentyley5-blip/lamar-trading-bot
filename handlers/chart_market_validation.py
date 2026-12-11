@@ -521,64 +521,67 @@ def _derive_waiting_reference_levels(result, signal, current, swing, atr, max_pe
     # is too far away, scan only completed bars for a confirmed local pivot
     # in the last 12 candles. A pivot must have a completed candle on each
     # side, so the still-forming/current bar is never used as evidence.
-    candidates = []
-    if broad_anchor is not None:
-        candidates.append(broad_anchor)
-
-    first_index = max(1, len(valid_bars) - 12)
-    for index in range(first_index, len(valid_bars) - 1):
-        previous = valid_bars[index - 1]
-        pivot = valid_bars[index]
-        following = valid_bars[index + 1]
-        if side == "BUY":
-            confirmed = (
-                pivot["low"] <= previous["low"]
-                and pivot["low"] <= following["low"]
-                and pivot["low"] < current
-            )
-            candidate = pivot["low"]
-            on_correct_side = candidate < current
-        else:
-            confirmed = (
-                pivot["high"] >= previous["high"]
-                and pivot["high"] >= following["high"]
-                and pivot["high"] > current
-            )
-            candidate = pivot["high"]
-            on_correct_side = candidate > current
-        if confirmed and on_correct_side:
-            candidates.append(candidate)
-
-    nearby = [
-        candidate for candidate in candidates
-        if abs(current - candidate) > 0
-        and abs(current - candidate) <= max_pending_distance
-        and (candidate < current if side == "BUY" else candidate > current)
-    ]
-    if nearby:
-        # Choose the nearest pullback/retest level, not an arbitrary older
-        # extreme: highest support below price for BUY, lowest resistance
-        # above price for SELL.
-        anchor = max(nearby) if side == "BUY" else min(nearby)
-    elif broad_anchor is None:
-        # Retain the old conservative fallback only when no broader pivot is
-        # supplied. A raw extreme is not allowed to replace a known but
-        # distant structural pivot.
-        recent = valid_bars[-12:]
-        values = [bar["low" if side == "BUY" else "high"] for bar in recent]
-        if not values:
-            return False
-        anchor = min(values) if side == "BUY" else max(values)
-        if (
-            anchor <= 0
-            or abs(current - anchor) <= 0
-            or abs(current - anchor) > max_pending_distance
-            or (side == "BUY" and anchor >= current)
-            or (side == "SELL" and anchor <= current)
-        ):
-            return False
+    broad_is_nearby = (
+        broad_anchor is not None
+        and abs(current - broad_anchor) > 0
+        and abs(current - broad_anchor) <= max_pending_distance
+        and (broad_anchor < current if side == "BUY" else broad_anchor > current)
+    )
+    if broad_is_nearby:
+        # Preserve the established broad-pivot selection whenever it already
+        # qualifies; the micro-pivot path is only a fallback for a distant
+        # broad swing.
+        anchor = broad_anchor
     else:
-        return False
+        micro_candidates = []
+        first_index = max(1, len(valid_bars) - 12)
+        for index in range(first_index, len(valid_bars) - 1):
+            previous = valid_bars[index - 1]
+            pivot = valid_bars[index]
+            following = valid_bars[index + 1]
+            if side == "BUY":
+                candidate = pivot["low"]
+                confirmed = (
+                    candidate <= previous["low"]
+                    and candidate <= following["low"]
+                    and candidate < current
+                )
+            else:
+                candidate = pivot["high"]
+                confirmed = (
+                    candidate >= previous["high"]
+                    and candidate >= following["high"]
+                    and candidate > current
+                )
+            if (
+                confirmed
+                and abs(current - candidate) > 0
+                and abs(current - candidate) <= max_pending_distance
+            ):
+                micro_candidates.append(candidate)
+
+        if micro_candidates:
+            # Choose the nearest confirmed retest: highest support below
+            # current price for BUY, or lowest resistance above it for SELL.
+            anchor = max(micro_candidates) if side == "BUY" else min(micro_candidates)
+        elif broad_anchor is None:
+            # Retain the old conservative fallback only when no broad pivot
+            # exists. A raw extreme cannot replace a known distant pivot.
+            recent = valid_bars[-12:]
+            values = [bar["low" if side == "BUY" else "high"] for bar in recent]
+            if not values:
+                return False
+            anchor = min(values) if side == "BUY" else max(values)
+            if (
+                anchor <= 0
+                or abs(current - anchor) <= 0
+                or abs(current - anchor) > max_pending_distance
+                or (side == "BUY" and anchor >= current)
+                or (side == "SELL" and anchor <= current)
+            ):
+                return False
+        else:
+            return False
 
     distance = abs(current - anchor)
     if distance <= 0 or distance > max_pending_distance:
