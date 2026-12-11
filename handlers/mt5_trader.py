@@ -636,7 +636,7 @@ def _record_deal(device, body):
 
 
 def _record_account_snapshot(device, body):
-    """Store a validated account/positions snapshot reported by the linked MT5 terminal."""
+    """Store validated MT5 account telemetry and broker-specific symbol specifications."""
     currency = str(body.get("currency", "")).strip().upper()
     if not re.fullmatch(r"[A-Z0-9]{3,8}", currency):
         raise RequestError("Invalid MT5 account currency.")
@@ -671,6 +671,36 @@ def _record_account_snapshot(device, body):
             "opened_at": datetime.fromtimestamp(opened_epoch, timezone.utc).isoformat() if opened_epoch else None,
         })
 
+    raw_specs = body.get("symbol_specs", {})
+    if not isinstance(raw_specs, dict) or len(raw_specs) > 64:
+        raise RequestError("Invalid MT5 symbol specification snapshot.")
+    symbol_specs = {}
+    for instrument, row in raw_specs.items():
+        canonical = re.sub(r"[^A-Z0-9]", "", str(instrument).upper())
+        if not re.fullmatch(r"[A-Z0-9]{3,12}", canonical) or not isinstance(row, dict):
+            raise RequestError("Invalid MT5 instrument specification.")
+        broker_symbol = str(row.get("symbol", "")).strip()
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,32}", broker_symbol):
+            raise RequestError("Invalid broker symbol in MT5 specification.")
+        tick_size = _number(row.get("tick_size"), "tick size", 0.0000000001, 100000000)
+        tick_loss = _number(row.get("tick_value_loss"), "tick value loss", 0.0000000001, 1000000000000)
+        tick_profit = _number(row.get("tick_value_profit"), "tick value profit", 0.0000000001, 1000000000000)
+        volume_step = _number(row.get("volume_step"), "volume step", 0.00000001, 1000)
+        volume_min = _number(row.get("volume_min"), "minimum volume", 0.00000001, 1000)
+        volume_max = _number(row.get("volume_max"), "maximum volume", volume_min, 1000000)
+        if volume_max < volume_min:
+            raise RequestError("MT5 maximum volume cannot be below minimum volume.")
+        symbol_specs[canonical] = {
+            "instrument": canonical,
+            "symbol": broker_symbol,
+            "tick_size": tick_size,
+            "tick_value_loss": tick_loss,
+            "tick_value_profit": tick_profit,
+            "volume_step": volume_step,
+            "volume_min": volume_min,
+            "volume_max": volume_max,
+        }
+
     payload = {
         "account_balance": _number(body.get("balance"), "account balance", 0, 1000000000000),
         "account_equity": _number(body.get("equity"), "account equity", 0, 1000000000000),
@@ -679,6 +709,7 @@ def _record_account_snapshot(device, body):
         "account_floating_profit": _number(body.get("floating_profit", 0), "floating profit", -1000000000000, 1000000000000),
         "account_currency": currency,
         "account_positions": positions,
+        "account_symbol_specs": symbol_specs,
         "account_ea_auto_trade_enabled": body.get("ea_auto_trade_enabled") is True,
         "account_snapshot_at": _now_iso(),
     }
@@ -690,7 +721,71 @@ def _record_account_snapshot(device, body):
     )
     if not isinstance(rows, list) or not rows:
         raise RequestError("MT5 account snapshot could not be stored for this linked terminal.")
-    return {"saved": True, "position_count": len(positions), "updated_at": payload["account_snapshot_at"]}
+    return {
+        "saved": True,
+        "position_count": len(positions),
+        "symbol_spec_count": len(symbol_specs),
+        "updated_at": payload["account_snapshot_at"],
+    }
+
+
+def _user_symbol_spec(user, body):
+    """Return only the authenticated user's fresh broker spec for one instrument."""
+    instrument = re.sub(r"[^A-Z0-9]", "", str(body.get("instrument", "")).upper())
+    if not re.fullmatch(r"[A-Z0-9]{3,12}", instrument):
+        raise RequestError("Select a valid instrument before requesting its MT5 specification.")
+
+    rows = _db_request(
+        "GET",
+        _query(
+            "lm_mt5_devices",
+            select="id,account_currency,account_symbol_specs,account_snapshot_at",
+            user_id="eq." + str(user["id"]),
+            revoked_at="is.null",
+            order="created_at.desc",
+            limit="5",
+        ),
+    )
+    if not isinstance(rows, list) or not rows:
+        return {
+            "available": False,
+            "reason": "mt5_not_linked",
+            "message": "Link your MT5 account in LM AUTO TRADER and keep the terminal connected to sync exact broker specifications.",
+        }
+
+    device = rows[0]
+    try:
+        stamp = datetime.fromisoformat(str(device.get("account_snapshot_at") or "").replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        age_seconds = (datetime.now(timezone.utc) - stamp).total_seconds()
+    except (TypeError, ValueError, OverflowError):
+        age_seconds = float("inf")
+    if age_seconds < 0 or age_seconds > 90:
+        return {
+            "available": False,
+            "reason": "mt5_snapshot_stale",
+            "message": "The MT5 symbol feed is stale. Keep LM AUTO TRADER running in the terminal, then refresh the Risk Calculator.",
+        }
+
+    specs = device.get("account_symbol_specs")
+    spec = specs.get(instrument) if isinstance(specs, dict) else None
+    if not isinstance(spec, dict):
+        return {
+            "available": False,
+            "reason": "symbol_not_reported",
+            "message": "The linked MT5 terminal has not reported this symbol. Make sure the instrument is available in the broker's Market Watch, then refresh.",
+            "account_currency": str(device.get("account_currency") or ""),
+            "updated_at": device.get("account_snapshot_at"),
+        }
+
+    return {
+        "available": True,
+        "instrument": instrument,
+        "account_currency": str(device.get("account_currency") or ""),
+        "symbol_spec": spec,
+        "updated_at": device.get("account_snapshot_at"),
+    }
 
 
 def _ensure_session_start_allowed(device):
@@ -1110,6 +1205,10 @@ class handler(BaseHTTPRequestHandler):
             if action == "dashboard":
                 user = verify_access_token(extract_bearer_token(self))
                 json_response(self, 200, _user_dashboard(user))
+                return
+            if action == "symbol_specs":
+                user = verify_access_token(extract_bearer_token(self))
+                json_response(self, 200, _user_symbol_spec(user, body))
                 return
             if action == "configure_user_device":
                 user = verify_access_token(extract_bearer_token(self))
