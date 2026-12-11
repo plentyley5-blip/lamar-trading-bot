@@ -638,6 +638,84 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(result["market_validation_status"], "STRUCTURAL_STOP")
 
 
+    def test_waiting_scalp_rebuilds_ai_stop_that_fails_confirmed_swing_clearance(self):
+        result = buy_result(
+            setup_status="WAITING",
+            order_type="WAIT",
+            entry_price=1.1000,
+            stop_price=1.0994,
+            take_profit_1_price=1.1012,
+            take_profit_2_price=1.1020,
+            entry="1.1000",
+            stop_loss="1.0994",
+            take_profit_1="1.1012",
+            take_profit_2="1.1020",
+            risk_reward="1:2",
+        )
+
+        checked = validate_chart_analysis(result, market_context(), "SCALP")
+
+        self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["setup_status"], "WAITING")
+        self.assertEqual(checked["order_type"], "WAIT")
+        self.assertEqual(checked["market_validation_status"], "PASSED")
+        self.assertAlmostEqual(checked["entry_price"], 1.0995)
+        self.assertAlmostEqual(checked["stop_price"], 1.09865)
+        self.assertAlmostEqual(checked["take_profit_1_price"], 1.10086)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.101625)
+        self.assertEqual(checked["risk_reward"], "1:1.6")
+        self.assertTrue(any("WAITING SCALP PLAN REBUILT" in item for item in checked["warnings"]))
+
+    def test_waiting_scalp_rebuilds_bearish_ai_stop_that_fails_swing_clearance(self):
+        data = market_context()
+        data["timeframes"]["4H"]["trend"] = "BEARISH"
+        data["timeframes"]["15M"]["trend"] = "BEARISH"
+        data["timeframes"]["15M"]["recent_swing_high"] = {"price": 1.1005}
+        result = {
+            **buy_result(
+                setup_status="WAITING",
+                order_type="WAIT",
+                entry_price=1.1000,
+                stop_price=1.1006,
+                take_profit_1_price=1.0988,
+                take_profit_2_price=1.0980,
+                entry="1.1000",
+                stop_loss="1.1006",
+                take_profit_1="1.0988",
+                take_profit_2="1.0980",
+                risk_reward="1:2",
+            ),
+            "signal": "SELL",
+        }
+
+        checked = validate_chart_analysis(result, data, "SCALP")
+
+        self.assertEqual(checked["signal"], "SELL")
+        self.assertEqual(checked["setup_status"], "WAITING")
+        self.assertEqual(checked["order_type"], "WAIT")
+        self.assertEqual(checked["market_validation_status"], "PASSED")
+        self.assertAlmostEqual(checked["entry_price"], 1.1005)
+        self.assertAlmostEqual(checked["stop_price"], 1.10135)
+        self.assertAlmostEqual(checked["take_profit_1_price"], 1.09914)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.098375)
+        self.assertEqual(checked["risk_reward"], "1:1.6")
+        self.assertTrue(any("WAITING SCALP PLAN REBUILT" in item for item in checked["warnings"]))
+
+    def test_ready_scalp_with_invalid_structural_stop_is_still_rejected(self):
+        result = buy_result(
+            setup_status="READY",
+            order_type="MARKET",
+            entry_price=1.1000,
+            stop_price=1.0994,
+            take_profit_1_price=1.1012,
+            take_profit_2_price=1.1020,
+        )
+
+        checked = validate_chart_analysis(result, market_context(), "SCALP")
+
+        self.assertEqual(checked["signal"], "NO TRADE")
+        self.assertEqual(checked["market_validation_status"], "STRUCTURAL_STOP")
+
     def test_waiting_buy_without_ai_levels_gets_verified_conditional_levels(self):
         result = buy_result(
             setup_status="WAITING",
