@@ -553,6 +553,7 @@ def _derive_waiting_reference_levels(result, signal, current, swing, atr, max_pe
         candidate for candidate in candidates
         if abs(current - candidate) > 0
         and abs(current - candidate) <= max_pending_distance
+        and (candidate < current if side == "BUY" else candidate > current)
     ]
     if nearby:
         # Choose the nearest pullback/retest level, not an arbitrary older
