@@ -194,6 +194,57 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(result["signal"], "NO TRADE")
         self.assertEqual(result["market_validation_status"], "HIGHER_TIMEFRAME_CONFLICT")
 
+    def test_opposing_4h_does_not_veto_confirmed_15m_countertrend_scalp(self):
+        data = market_context()
+        data["timeframes"]["4H"]["trend"] = "BEARISH"
+        data["timeframes"]["15M"]["trend"] = "BULLISH"
+
+        result = validate_chart_analysis(buy_result(), data, "SCALP")
+
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["market_validation_status"], "PASSED")
+        self.assertTrue(any("COUNTERTREND SCALP RISK" in item for item in result["warnings"]))
+        self.assertTrue(any("do not convert it into a day trade" in item for item in result["warnings"]))
+
+    def test_opposing_4h_does_not_veto_confirmed_bearish_countertrend_scalp(self):
+        data = market_context()
+        data["timeframes"]["4H"]["trend"] = "BULLISH"
+        data["timeframes"]["15M"]["trend"] = "BEARISH"
+        data["timeframes"]["15M"]["recent_swing_high"] = {"price": 1.1005}
+        result = {
+            **buy_result(),
+            "signal": "SELL",
+            "entry_price": 1.1000,
+            "stop_price": 1.1010,
+            "take_profit_1_price": 1.0980,
+            "take_profit_2_price": 1.0970,
+            "entry": "1.1000",
+            "stop_loss": "1.1010",
+            "take_profit_1": "1.0980",
+            "take_profit_2": "1.0970",
+        }
+
+        checked = validate_chart_analysis(result, data, "SCALP")
+
+        self.assertEqual(checked["signal"], "SELL")
+        self.assertEqual(checked["market_validation_status"], "PASSED")
+        self.assertTrue(any("COUNTERTREND SCALP RISK" in item for item in checked["warnings"]))
+
+    def test_powerful_opposing_4h_expansion_still_blocks_countertrend_scalp(self):
+        data = market_context()
+        data["timeframes"]["4H"]["trend"] = "BEARISH"
+        data["timeframes"]["4H"]["candles"] = [{
+            "open": 1.1040,
+            "high": 1.1042,
+            "low": 1.0990,
+            "close": 1.0991,
+        }]
+        result = validate_chart_analysis(buy_result(), data, "SCALP")
+
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["market_validation_status"], "HIGHER_TIMEFRAME_CONFLICT")
+        self.assertTrue(any("fresh 4H expansion candle" in item for item in result["warnings"]))
+
     def test_opposing_4h_does_not_veto_confirmed_15m_range_regime(self):
         data = market_context()
         data["timeframes"]["4H"]["trend"] = "BEARISH"
@@ -210,6 +261,41 @@ class ChartMarketValidationTests(unittest.TestCase):
         result = validate_chart_analysis(buy_result(), data, "SCALP")
         self.assertEqual(result["signal"], "BUY")
         self.assertEqual(result["market_validation_status"], "PASSED")
+
+    def test_exact_150_reward_to_risk_passes_despite_float_rounding(self):
+        result = buy_result(
+            entry_price=1.1000,
+            stop_price=1.0990,
+            take_profit_1_price=1.1015,
+            take_profit_2_price=1.1030,
+            entry="1.1000",
+            stop_loss="1.0990",
+            take_profit_1="1.1015",
+            take_profit_2="1.1030",
+        )
+
+        checked = validate_chart_analysis(result, market_context(), "SCALP")
+
+        self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["market_validation_status"], "PASSED")
+        self.assertEqual(checked["risk_reward"], "1:1.5")
+
+    def test_reward_to_risk_materially_below_150_still_fails(self):
+        result = buy_result(
+            entry_price=1.1000,
+            stop_price=1.0990,
+            take_profit_1_price=1.1014995,
+            take_profit_2_price=1.1030,
+            entry="1.1000",
+            stop_loss="1.0990",
+            take_profit_1="1.1014995",
+            take_profit_2="1.1030",
+        )
+
+        checked = validate_chart_analysis(result, market_context(), "SCALP")
+
+        self.assertEqual(checked["signal"], "NO TRADE")
+        self.assertEqual(checked["market_validation_status"], "POOR_RISK_REWARD")
 
     def test_low_reward_to_risk_is_rejected(self):
         result = validate_chart_analysis(
