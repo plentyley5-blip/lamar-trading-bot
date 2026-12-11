@@ -1230,12 +1230,10 @@ def validate_chart_analysis(result, market_context, trade_focus):
             lows = [_price(bar.get("low")) for bar in bars[-12:] if isinstance(bar, dict)]
             lows = [value for value in lows if value is not None]
             swing_low = min(lows) if lows else None
-        if swing_low is None or stop > swing_low - required_structure_buffer + 1e-9:
-            return _reject(
-                result,
-                "BUY stop loss must sit at least {:.2f} ATR14 below a confirmed execution-timeframe swing low.".format(_MIN_STRUCTURE_BUFFER_ATR),
-                "STRUCTURAL_STOP",
-            )
+        structural_stop_invalid = (
+            swing_low is None
+            or stop > swing_low - required_structure_buffer + 1e-9
+        )
     else:
         swing_high = _price((swing.get("recent_swing_high") or {}).get("price"))
         if swing_high is None:
@@ -1243,12 +1241,72 @@ def validate_chart_analysis(result, market_context, trade_focus):
             highs = [_price(bar.get("high")) for bar in bars[-12:] if isinstance(bar, dict)]
             highs = [value for value in highs if value is not None]
             swing_high = max(highs) if highs else None
-        if swing_high is None or stop < swing_high + required_structure_buffer - 1e-9:
-            return _reject(
-                result,
-                "SELL stop loss must sit at least {:.2f} ATR14 above a confirmed execution-timeframe swing high.".format(_MIN_STRUCTURE_BUFFER_ATR),
-                "STRUCTURAL_STOP",
+        structural_stop_invalid = (
+            swing_high is None
+            or stop < swing_high + required_structure_buffer - 1e-9
+        )
+
+    if structural_stop_invalid:
+        # A WAITING scalp is a conditional plan, not an active position. If
+        # the AI's stop failed the independent pivot clearance, rebuild the
+        # whole plan from the verified 15M pullback pivot rather than throwing
+        # away a valid directional setup or silently widening a live trade.
+        rebuilt = False
+        if trade_focus == "SCALP" and setup == "WAITING" and order_type == "WAIT":
+            _clear_levels(result)
+            rebuilt = _derive_waiting_reference_levels(
+                result, signal, current, swing, execution_atr, max_pending_distance
             )
+            if rebuilt:
+                entry = _price(result.get("entry_price"))
+                stop = _price(result.get("stop_price"))
+                target = _price(result.get("take_profit_1_price"))
+                target2 = _price(result.get("take_profit_2_price"))
+                rebuilt_geometry_valid = (
+                    None not in (entry, stop, target, target2)
+                    and (
+                        (signal == "BUY" and stop < entry < target < target2)
+                        or (signal == "SELL" and target2 < target < entry < stop)
+                    )
+                )
+                if signal == "BUY":
+                    rebuilt_structure_valid = (
+                        swing_low is not None
+                        and stop is not None
+                        and stop <= swing_low - required_structure_buffer + 1e-9
+                    )
+                else:
+                    rebuilt_structure_valid = (
+                        swing_high is not None
+                        and stop is not None
+                        and stop >= swing_high + required_structure_buffer - 1e-9
+                    )
+                if rebuilt_geometry_valid and rebuilt_structure_valid:
+                    risk = abs(entry - stop)
+                    reward = abs(target - entry)
+                    ratio = reward / risk if risk > 0 else 0.0
+                    warnings = result.get("warnings")
+                    if not isinstance(warnings, list):
+                        warnings = []
+                    repair_note = (
+                        "WAITING SCALP PLAN REBUILT AFTER STRUCTURAL-STOP CHECK — the original "
+                        "AI stop did not clear the confirmed 15M swing. Entry, stop and targets "
+                        "were recalculated from the verified 15M pullback pivot. These are "
+                        "conditional planning levels only; no order is active."
+                    )
+                    if repair_note not in warnings:
+                        warnings.append(repair_note)
+                    result["warnings"] = warnings
+                else:
+                    rebuilt = False
+
+        if not rebuilt:
+            reason = (
+                "BUY stop loss must sit at least {:.2f} ATR14 below a confirmed execution-timeframe swing low.".format(_MIN_STRUCTURE_BUFFER_ATR)
+                if signal == "BUY"
+                else "SELL stop loss must sit at least {:.2f} ATR14 above a confirmed execution-timeframe swing high.".format(_MIN_STRUCTURE_BUFFER_ATR)
+            )
+            return _reject(result, reason, "STRUCTURAL_STOP")
 
     if risk < min_stop_distance or risk > max_stop_distance:
         return _reject(
