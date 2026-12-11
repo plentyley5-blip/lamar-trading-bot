@@ -17,18 +17,18 @@ from api.user_security import get_supabase_service_key, get_supabase_url, get_ow
 from handlers.news import fetch as fetch_calendar
 from handlers.news_signal import (
     RELATED, TZ, parse_event_dt, verify_event, validate_candles,
-    ai_assess, assess_news_lifecycle, _event_key as setup_event_key
+    ai_assess, assess_news_lifecycle, get_news_candles,
+    _event_key as setup_event_key
 )
 from handlers.geopolitical_context import get_geopolitical_context
-from handlers.market_candles import _candles
-from service_cache import claim_provider_credits
 
 LOCAL = ZoneInfo("Africa/Kampala")
 MONITOR_BEFORE_HOURS = 12
 MONITOR_AFTER_HOURS = 3
-RESCAN_SECONDS = 90
-# Supabase Cron invokes this worker every 10 seconds. Each instrument review
-# consumes three Twelve Data calls; shared provider credits cap the real scan rate.
+RESCAN_SECONDS = 15 * 60
+# New structural evidence is based on completed 15-minute candles. Rechecking
+# every 90 seconds only repeats the same M15 bar and wastes provider quota.
+# The cron remains frequent so queued instruments are drained promptly.
 MAX_JOBS_PER_RUN = 1
 
 
@@ -140,6 +140,38 @@ def _patch_job(job_id, payload):
              payload, prefer="return=minimal")
 
 
+def _recover_daily_quota_jobs(now=None):
+    """Requeue unexpired jobs that failed only because yesterday's daily API quota was used."""
+    now = now or datetime.now(timezone.utc)
+    utc_day_start = now.astimezone(timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    params = urllib.parse.urlencode({
+        "select": "id,updated_at,error",
+        "stage": "eq.CONTINUOUS",
+        "status": "eq.failed",
+        "expires_at": "gt." + now.astimezone(timezone.utc).isoformat(),
+        "updated_at": "lt." + utc_day_start.isoformat(),
+        "error": "ilike.*API credits for the day*",
+        "limit": "1000",
+    })
+    rows = _request("GET", "/rest/v1/lm_news_signal_jobs?" + params) or []
+    recovered = 0
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("id"):
+            continue
+        _patch_job(row["id"], {
+            "status": "pending",
+            "due_at": now.astimezone(timezone.utc).isoformat(),
+            "attempt_count": 0,
+            "error": None,
+            "locked_at": None,
+            "updated_at": now.astimezone(timezone.utc).isoformat(),
+        })
+        recovered += 1
+    return recovered
+
+
 def _active_subscriber_ids():
     query = urllib.parse.urlencode({
         "select": "user_id", "status": "eq.active",
@@ -205,11 +237,11 @@ def _assess(job):
 
     api_key = os.environ.get("TWELVE_DATA_API_KEY", "").strip()
     intervals = ("15min", "1h", "4h")
-    for _ in intervals:
-        if claim_provider_credits(1, credit_limit=8, window_seconds=60) < 1:
-            raise RuntimeError("The shared market-data credit allowance is temporarily used. Retry next cycle.")
     with ThreadPoolExecutor(max_workers=3) as pool:
-        futures = {interval: pool.submit(_candles, symbol, interval, api_key) for interval in intervals}
+        futures = {
+            interval: pool.submit(get_news_candles, symbol, interval, api_key)
+            for interval in intervals
+        }
         raw_bundle = {interval: futures[interval].result() for interval in intervals}
     bundle = {}
     age = None
@@ -417,13 +449,26 @@ def _process_one():
         attempts = int(job.get("attempt_count") or 1)
         error_text = str(exc)[:240]
         lowered = error_text.lower()
-        retryable = any(marker in lowered for marker in (
+        daily_quota = any(marker in lowered for marker in (
+            "out of api credits for the day",
+            "api credits for the day",
+            "daily api quota",
+            "daily quota",
+        ))
+        retryable = daily_quota or any(marker in lowered for marker in (
             "credit allowance", "temporarily unavailable", "http 429",
             "http 503", "overloaded", "timed out", "timeout",
             "connection reset", "try again",
         ))
-        backoff = 60 if "credit allowance" in lowered else 30
-        retry_at = now + timedelta(seconds=backoff)
+        if daily_quota:
+            # Do not hammer a hard daily limit. Retry shortly after the next UTC day.
+            next_day = (now.astimezone(timezone.utc) + timedelta(days=1)).replace(
+                hour=0, minute=2, second=0, microsecond=0
+            )
+            retry_at = next_day
+        else:
+            backoff = 60 if "credit allowance" in lowered else 30
+            retry_at = now + timedelta(seconds=backoff)
         can_retry = retryable and attempts < 150 and retry_at < expires
         status = "pending" if can_retry else "failed"
         patch = {
@@ -459,6 +504,7 @@ class handler(BaseHTTPRequestHandler):
             json_response(self, 403, {"error": "Worker authentication failed."})
             return
         try:
+            recovered_jobs = _recover_daily_quota_jobs()
             queued = _enqueue_upcoming_events()
             processed_jobs = []
             for _ in range(MAX_JOBS_PER_RUN):
@@ -468,6 +514,7 @@ class handler(BaseHTTPRequestHandler):
                 processed_jobs.append(processed)
             json_response(self, 200, {
                 "ok": True,
+                "recovered_daily_quota_jobs": recovered_jobs,
                 "queued_candidates": queued,
                 "processed_jobs": len(processed_jobs),
                 "jobs": processed_jobs,
