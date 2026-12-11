@@ -59,6 +59,32 @@ def market_context():
     }
 
 
+def _set_confirmed_lower_range_rejection(data):
+    """Completed 15M candles place price in the lower range third with bullish rejection."""
+    frame = data["timeframes"]["15M"]
+    bars = frame["candles"]
+    for index in range(12):
+        bars[-12 + index] = {
+            "time": "2026-12-02T12:{:02d}:00Z".format(index * 5),
+            "open": 1.1000,
+            "high": 1.1018,
+            "low": 1.0980,
+            "close": 1.1002,
+        }
+    bars[-2] = {
+        "time": "2026-12-02T12:50:00Z",
+        "open": 1.0986, "high": 1.0990, "low": 1.0983, "close": 1.0987,
+    }
+    bars[-1] = {
+        "time": "2026-12-02T12:55:00Z",
+        "open": 1.0988, "high": 1.0996, "low": 1.0981, "close": 1.0995,
+    }
+    data["reference_price"] = 1.0995
+    frame["close"] = 1.0995
+    frame["recent_swing_low"] = {"price": 1.0980}
+    return data
+
+
 def buy_result(**overrides):
     result = {
         "signal": "BUY",
@@ -356,22 +382,64 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(result["market_validation_status"], "HIGHER_TIMEFRAME_CONFLICT")
         self.assertTrue(any("fresh 4H expansion candle" in item for item in result["warnings"]))
 
-    def test_opposing_4h_does_not_veto_confirmed_15m_range_regime(self):
+    def test_opposing_4h_blocks_day_trade_when_15m_is_only_ranging(self):
         data = market_context()
         data["timeframes"]["4H"]["trend"] = "BEARISH"
         data["timeframes"]["15M"]["trend"] = "RANGE"
-        result = validate_chart_analysis(buy_result(), data, "DAY TRADE")
-        self.assertEqual(result["signal"], "BUY")
-        self.assertEqual(result["market_validation_status"], "PASSED")
-        self.assertTrue(any("HIGHER-TIMEFRAME COUNTERTREND RISK" in item for item in result["warnings"]))
 
-    def test_opposing_4h_does_not_veto_scalp_at_15m_range_edge(self):
+        result = validate_chart_analysis(buy_result(), data, "DAY TRADE")
+
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["market_validation_status"], "HIGHER_TIMEFRAME_CONFLICT")
+
+    def test_opposing_4h_countertrend_scalp_requires_confirmed_range_edge_rejection(self):
+        data = _set_confirmed_lower_range_rejection(market_context())
+        data["timeframes"]["4H"]["trend"] = "BEARISH"
+        data["timeframes"]["15M"]["trend"] = "RANGE"
+        result = buy_result(
+            observed_current_price=1.0995,
+            entry_price=1.0994,
+            stop_price=1.0985,
+            take_profit_1_price=1.10084,
+            take_profit_2_price=1.10165,
+            entry="1.0994",
+            stop_loss="1.0985",
+            take_profit_1="1.10084",
+            take_profit_2="1.10165",
+        )
+        data["reference_price"] = 1.0995
+
+        checked = validate_chart_analysis(result, data, "SCALP")
+
+        self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["market_validation_status"], "PASSED")
+        self.assertTrue(any("confirm a lower-range-edge rejection" in item.lower() for item in checked["warnings"]))
+
+    def test_opposing_4h_countertrend_scalp_is_blocked_at_range_midpoint(self):
         data = market_context()
         data["timeframes"]["4H"]["trend"] = "BEARISH"
         data["timeframes"]["15M"]["trend"] = "RANGE"
         result = validate_chart_analysis(buy_result(), data, "SCALP")
-        self.assertEqual(result["signal"], "BUY")
-        self.assertEqual(result["market_validation_status"], "PASSED")
+
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["market_validation_status"], "COUNTERTREND_RANGE_NOT_CONFIRMED")
+
+    def test_opposing_4h_countertrend_scalp_is_blocked_at_range_edge_without_rejection(self):
+        data = market_context()
+        data["timeframes"]["4H"]["trend"] = "BEARISH"
+        data["timeframes"]["15M"]["trend"] = "RANGE"
+        # Move price to the lower third, but leave the last completed candle
+        # without a bullish rejection/reclaim.
+        data["reference_price"] = 1.0996
+        data["timeframes"]["15M"]["close"] = 1.0996
+        bars = data["timeframes"]["15M"]["candles"]
+        for bar in bars[-12:]:
+            bar.update({"open": 1.1000, "high": 1.1020, "low": 1.0980, "close": 1.0998})
+        bars[-1].update({"open": 1.0999, "high": 1.1001, "low": 1.0994, "close": 1.0996})
+        result = validate_chart_analysis(buy_result(observed_current_price=1.0996), data, "SCALP")
+
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["market_validation_status"], "COUNTERTREND_RANGE_NOT_CONFIRMED")
 
     def test_exact_150_reward_to_risk_passes_despite_float_rounding(self):
         result = buy_result(
@@ -990,7 +1058,7 @@ class ChartMarketValidationTests(unittest.TestCase):
         )))
         self.assertTrue(any("CANDLE-ONLY CONDITIONAL LEVELS" in item for item in checked["warnings"]))
 
-    def test_candle_price_mismatch_returns_screenshot_anchored_conditional_sell_levels_for_waiting_scalp(self):
+    def test_candle_price_mismatch_rejects_waiting_scalp_when_live_quote_is_unavailable(self):
         data = market_context()
         data["status"] = "CANDLES_READY"
         data["reference_price"] = 1.1200
@@ -998,8 +1066,6 @@ class ChartMarketValidationTests(unittest.TestCase):
         data["message"] = "The latest live quote is stale or has an invalid timestamp."
         data["timeframes"]["4H"]["trend"] = "BEARISH"
         data["timeframes"]["15M"]["trend"] = "BEARISH"
-        data["timeframes"]["15M"]["recent_swing_high"] = {"price": 1.1005}
-
         result = buy_result(
             setup_status="WAITING",
             order_type="WAIT",
@@ -1018,24 +1084,15 @@ class ChartMarketValidationTests(unittest.TestCase):
 
         checked = validate_chart_analysis(result, data, "SCALP")
 
-        self.assertEqual(checked["signal"], "SELL")
-        self.assertEqual(checked["setup_status"], "WAITING")
-        self.assertEqual(checked["order_type"], "WAIT")
+        self.assertEqual(checked["signal"], "NO TRADE")
+        self.assertEqual(checked["setup_status"], "NO_SETUP")
+        self.assertEqual(checked["order_type"], "NONE")
         self.assertEqual(checked["market_data_status"], "CANDLES_READY")
-        self.assertEqual(checked["market_validation_status"], "SCREENSHOT_CANDLE_CONDITIONAL")
-        self.assertAlmostEqual(checked["observed_current_price"], 1.1000)
-        self.assertAlmostEqual(checked["market_reference_price"], 1.1200)
-        self.assertAlmostEqual(checked["market_entry_reference_price"], 1.1000)
-        self.assertAlmostEqual(checked["entry_price"], 1.1005)
-        self.assertAlmostEqual(checked["stop_price"], 1.10135)
-        self.assertAlmostEqual(checked["take_profit_1_price"], 1.09914)
-        self.assertAlmostEqual(checked["take_profit_2_price"], 1.098375)
-        self.assertEqual(checked["risk_reward"], "1:1.6")
-        self.assertTrue(all(checked[key] for key in (
-            "entry", "stop_loss", "take_profit_1", "take_profit_2", "risk_reward"
-        )))
-        self.assertTrue(any("PRICE-FEED MISMATCH" in item for item in checked["warnings"]))
-        self.assertTrue(any("NOT LIVE-VERIFIED AND NOT AN ORDER" in item for item in checked["warnings"]))
+        self.assertEqual(checked["market_validation_status"], "CANDLE_ONLY_PRICE_MISMATCH")
+        self.assertEqual(checked["entry_price"], 0.0)
+        self.assertEqual(checked["stop_price"], 0.0)
+        self.assertEqual(checked["take_profit_1_price"], 0.0)
+        self.assertEqual(checked["take_profit_2_price"], 0.0)
 
     def test_candle_price_mismatch_still_withholds_ready_trade_levels(self):
         data = market_context()
@@ -1046,9 +1103,9 @@ class ChartMarketValidationTests(unittest.TestCase):
 
         checked = validate_chart_analysis(result, data, "SCALP")
 
-        self.assertEqual(checked["signal"], "BUY")
-        self.assertEqual(checked["setup_status"], "WAITING")
-        self.assertEqual(checked["order_type"], "WAIT")
+        self.assertEqual(checked["signal"], "NO TRADE")
+        self.assertEqual(checked["setup_status"], "NO_SETUP")
+        self.assertEqual(checked["order_type"], "NONE")
         self.assertEqual(checked["market_validation_status"], "CANDLE_ONLY_PRICE_MISMATCH")
         self.assertEqual(checked["entry_price"], 0.0)
         self.assertEqual(checked["stop_price"], 0.0)
