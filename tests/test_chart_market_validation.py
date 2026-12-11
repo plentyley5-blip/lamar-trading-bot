@@ -276,6 +276,9 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(result["signal"], "BUY")
         self.assertEqual(result["market_validation_status"], "PASSED")
         self.assertEqual(result["risk_reward"], "1:2.0")
+        self.assertEqual(result["trend"], "4H BULLISH · 15M BULLISH")
+        self.assertIn("4H BULLISH", result["higher_timeframe_context"])
+        self.assertIn("15M BULLISH", result["lower_timeframe_confirmation"])
         self.assertAlmostEqual(result["observed_current_price"], 1.1)
 
     def test_independent_timeframe_labels_replace_ambiguous_model_trend_text(self):
