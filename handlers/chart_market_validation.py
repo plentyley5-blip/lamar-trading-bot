@@ -469,12 +469,14 @@ def _price(value):
 
 
 def _derive_waiting_reference_levels(result, signal, current, swing, atr, max_pending_distance):
-    """Build conditional planning levels from verified pivots and ATR, never an order.
+    """Build conditional planning levels from completed-candle structure and ATR.
 
-    Used only when a directional WAITING result has no complete AI-proposed
-    levels. Entry is the latest confirmed execution-timeframe swing anchor;
-    risk is 0.85 ATR and targets are 1.60R / 2.50R. The caller still runs the
-    normal geometry, structural-stop, volatility and reward/risk checks.
+    A waiting continuation can retest a confirmed minor 15M pivot without
+    returning all the way to the broader 30-candle swing. Prefer the nearest
+    confirmed micro-pivot when the broad pivot is outside the allowed entry
+    distance. The protective stop still clears the broader structural swing,
+    and the caller still enforces the normal stop/ATR/R:R checks. This creates
+    planning levels only; it never creates or stages an order.
     """
     side = str(signal or "").upper()
     if side not in {"BUY", "SELL"} or current is None or atr is None or atr <= 0:
@@ -485,8 +487,8 @@ def _derive_waiting_reference_levels(result, signal, current, swing, atr, max_pe
     target = _price(result.get("take_profit_1_price"))
     target2 = _price(result.get("take_profit_2_price"))
 
-    # If the AI supplied a complete core plan, preserve it and fill only TP2
-    # when missing. Do not mix model prices with a newly guessed entry/stop.
+    # Preserve a complete AI-proposed core plan; derive only a missing TP2.
+    # Never combine a model's entry with a newly guessed stop or TP1.
     if None not in (entry, stop, target):
         risk = abs(entry - stop)
         if risk <= 0:
@@ -497,23 +499,86 @@ def _derive_waiting_reference_levels(result, signal, current, swing, atr, max_pe
             result["take_profit_2"] = format(target2, ".10g")
         return True
 
-    # Incomplete model prices are discarded as a set. Rebuild only from the
-    # latest independently confirmed pivot, and only when it is nearby and
-    # still on the correct side of the verified reference price.
+    bars = swing.get("candles") if isinstance(swing.get("candles"), list) else []
+    valid_bars = []
+    for bar in bars[-30:]:
+        if not isinstance(bar, dict):
+            continue
+        opening = _price(bar.get("open"))
+        high = _price(bar.get("high"))
+        low = _price(bar.get("low"))
+        close = _price(bar.get("close"))
+        if None in (opening, high, low, close):
+            continue
+        if high < max(opening, close, low) or low > min(opening, close, high):
+            continue
+        valid_bars.append({"open": opening, "high": high, "low": low, "close": close})
+
     anchor_key = "recent_swing_low" if side == "BUY" else "recent_swing_high"
-    anchor = _price((swing.get(anchor_key) or {}).get("price"))
-    if anchor is None:
-        # Use the extreme of the last 12 completed execution candles when
-        # no three-candle pivot exists. This remains conditional planning
-        # only; all distance, ATR, stop-buffer and R:R checks still apply.
-        bars = swing.get("candles") if isinstance(swing.get("candles"), list) else []
-        recent = [bar for bar in bars[-12:] if isinstance(bar, dict)]
-        field = "low" if side == "BUY" else "high"
-        values = [_price(bar.get(field)) for bar in recent]
-        values = [value for value in values if value is not None]
+    broad_anchor = _price((swing.get(anchor_key) or {}).get("price"))
+
+    # A broader pivot remains the preferred anchor when it is nearby. If it
+    # is too far away, scan only completed bars for a confirmed local pivot
+    # in the last 12 candles. A pivot must have a completed candle on each
+    # side, so the still-forming/current bar is never used as evidence.
+    candidates = []
+    if broad_anchor is not None:
+        candidates.append(broad_anchor)
+
+    first_index = max(1, len(valid_bars) - 12)
+    for index in range(first_index, len(valid_bars) - 1):
+        previous = valid_bars[index - 1]
+        pivot = valid_bars[index]
+        following = valid_bars[index + 1]
+        if side == "BUY":
+            confirmed = (
+                pivot["low"] <= previous["low"]
+                and pivot["low"] <= following["low"]
+                and pivot["low"] < current
+            )
+            candidate = pivot["low"]
+            on_correct_side = candidate < current
+        else:
+            confirmed = (
+                pivot["high"] >= previous["high"]
+                and pivot["high"] >= following["high"]
+                and pivot["high"] > current
+            )
+            candidate = pivot["high"]
+            on_correct_side = candidate > current
+        if confirmed and on_correct_side:
+            candidates.append(candidate)
+
+    nearby = [
+        candidate for candidate in candidates
+        if abs(current - candidate) > 0
+        and abs(current - candidate) <= max_pending_distance
+    ]
+    if nearby:
+        # Choose the nearest pullback/retest level, not an arbitrary older
+        # extreme: highest support below price for BUY, lowest resistance
+        # above price for SELL.
+        anchor = max(nearby) if side == "BUY" else min(nearby)
+    elif broad_anchor is None:
+        # Retain the old conservative fallback only when no broader pivot is
+        # supplied. A raw extreme is not allowed to replace a known but
+        # distant structural pivot.
+        recent = valid_bars[-12:]
+        values = [bar["low" if side == "BUY" else "high"] for bar in recent]
         if not values:
             return False
         anchor = min(values) if side == "BUY" else max(values)
+        if (
+            anchor <= 0
+            or abs(current - anchor) <= 0
+            or abs(current - anchor) > max_pending_distance
+            or (side == "BUY" and anchor >= current)
+            or (side == "SELL" and anchor <= current)
+        ):
+            return False
+    else:
+        return False
+
     distance = abs(current - anchor)
     if distance <= 0 or distance > max_pending_distance:
         return False
@@ -522,10 +587,40 @@ def _derive_waiting_reference_levels(result, signal, current, swing, atr, max_pe
     if side == "SELL" and not anchor > current:
         return False
 
-    risk = max(0.85, _MIN_STOP_ATR, _MIN_STRUCTURE_BUFFER_ATR) * atr
-    stop = anchor - risk if side == "BUY" else anchor + risk
-    target = anchor + 1.6 * risk if side == "BUY" else anchor - 1.6 * risk
-    target2 = anchor + 2.5 * risk if side == "BUY" else anchor - 2.5 * risk
+    # Place the stop beyond BOTH the selected minor entry pivot and the
+    # broader 15M structural swing. The downstream validator checks that the
+    # resulting risk remains between its ATR limits.
+    if side == "BUY":
+        structural_values = [
+            _price((swing.get("recent_swing_low") or {}).get("price"))
+        ]
+        if structural_values[0] is None and valid_bars:
+            structural_values.append(min(bar["low"] for bar in valid_bars[-12:]))
+        structural_values = [value for value in structural_values if value is not None]
+        if not structural_values:
+            return False
+        structural_low = min(structural_values)
+        stop = min(anchor - 0.85 * atr, structural_low - _MIN_STRUCTURE_BUFFER_ATR * atr)
+        risk = anchor - stop
+        target = anchor + 1.60 * risk
+        target2 = anchor + 2.50 * risk
+    else:
+        structural_values = [
+            _price((swing.get("recent_swing_high") or {}).get("price"))
+        ]
+        if structural_values[0] is None and valid_bars:
+            structural_values.append(max(bar["high"] for bar in valid_bars[-12:]))
+        structural_values = [value for value in structural_values if value is not None]
+        if not structural_values:
+            return False
+        structural_high = max(structural_values)
+        stop = max(anchor + 0.85 * atr, structural_high + _MIN_STRUCTURE_BUFFER_ATR * atr)
+        risk = stop - anchor
+        target = anchor - 1.60 * risk
+        target2 = anchor - 2.50 * risk
+
+    if risk <= 0:
+        return False
 
     result.update({
         "entry_price": anchor,
@@ -542,16 +637,16 @@ def _derive_waiting_reference_levels(result, signal, current, swing, atr, max_pe
     if not isinstance(warnings, list):
         warnings = []
     note = (
-        "CONDITIONAL LEVELS CALCULATED FROM VERIFIED MARKET DATA — NOT AN ORDER: "
-        "entry is the latest confirmed execution-timeframe swing anchor; stop is "
-        "0.85 ATR beyond that anchor; TP1 is 1.60R and TP2 is 2.50R. Wait for a "
-        "fresh entry confirmation and recheck the live broker price. No order is active."
+        "CONDITIONAL LEVELS CALCULATED FROM VERIFIED 15M STRUCTURE — NOT AN ORDER: "
+        "entry uses the nearest confirmed 15M pullback pivot within the permitted "
+        "distance; the stop clears the broader structural swing and volatility "
+        "buffer; TP1 is 1.60R and TP2 is 2.50R. Wait for the retest/confirmation "
+        "described in the analysis and recheck the live broker quote. No order is active."
     )
     if note not in warnings:
         warnings.append(note)
     result["warnings"] = warnings
     return True
-
 
 def _validate_screenshot_only(result, market_context):
     """Conservative fallback for instruments absent from the configured OHLC feed.
