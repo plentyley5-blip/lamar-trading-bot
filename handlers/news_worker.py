@@ -25,7 +25,7 @@ from handlers.geopolitical_context import get_geopolitical_context
 LOCAL = ZoneInfo("Africa/Kampala")
 MONITOR_BEFORE_HOURS = 12
 MONITOR_AFTER_HOURS = 3
-RESCAN_SECONDS = 15 * 60
+RESCAN_SECONDS = 20 * 60
 # New structural evidence is based on completed 15-minute candles. Rechecking
 # every 90 seconds only repeats the same M15 bar and wastes provider quota.
 # The cron remains frequent so queued instruments are drained promptly.
