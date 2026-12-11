@@ -66,22 +66,22 @@ def _set_confirmed_lower_range_rejection(data):
     for index in range(12):
         bars[-12 + index] = {
             "time": "2026-12-02T12:{:02d}:00Z".format(index * 5),
-            "open": 1.1000,
-            "high": 1.1018,
-            "low": 1.0980,
-            "close": 1.1002,
+            "open": 1.1002,
+            "high": 1.1020,
+            "low": 1.0990,
+            "close": 1.1001,
         }
     bars[-2] = {
         "time": "2026-12-02T12:50:00Z",
-        "open": 1.0986, "high": 1.0990, "low": 1.0983, "close": 1.0987,
+        "open": 1.0992, "high": 1.0998, "low": 1.0990, "close": 1.0994,
     }
     bars[-1] = {
         "time": "2026-12-02T12:55:00Z",
-        "open": 1.0988, "high": 1.0996, "low": 1.0981, "close": 1.0995,
+        "open": 1.0994, "high": 1.1004, "low": 1.0990, "close": 1.1002,
     }
     data["reference_price"] = 1.0995
     frame["close"] = 1.0995
-    frame["recent_swing_low"] = {"price": 1.0980}
+    frame["recent_swing_low"] = {"price": 1.0990}
     return data
 
 
@@ -432,9 +432,10 @@ class ChartMarketValidationTests(unittest.TestCase):
         # without a bullish rejection/reclaim.
         data["reference_price"] = 1.0996
         data["timeframes"]["15M"]["close"] = 1.0996
+        data["timeframes"]["15M"]["recent_swing_low"] = {"price": 1.0990}
         bars = data["timeframes"]["15M"]["candles"]
         for bar in bars[-12:]:
-            bar.update({"open": 1.1000, "high": 1.1020, "low": 1.0980, "close": 1.0998})
+            bar.update({"open": 1.1002, "high": 1.1020, "low": 1.0990, "close": 1.1001})
         bars[-1].update({"open": 1.0999, "high": 1.1001, "low": 1.0994, "close": 1.0996})
         result = validate_chart_analysis(buy_result(observed_current_price=1.0996), data, "SCALP")
 
