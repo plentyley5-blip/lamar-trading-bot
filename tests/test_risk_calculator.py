@@ -57,7 +57,7 @@ class RiskCalculatorValidationTests(unittest.TestCase):
         self.assertEqual(result["lot_size_type"], "risk_compliant")
 
     def test_ten_dollar_account_shows_minimum_lot_as_over_budget_reference(self):
-        body = dict(self.body, account_equity=10, risk_percent=1)
+        body = dict(self.body, account_equity=10, risk_percent=0.5)
         values = _validate_input(body)
         ai = {
             "can_estimate": True,
@@ -70,7 +70,7 @@ class RiskCalculatorValidationTests(unittest.TestCase):
         self.assertTrue(result["can_estimate"])
         self.assertEqual(result["recommended_lot_size"], "0.01")
         self.assertEqual(result["estimated_cash_loss_at_stop"], 10.0)
-        self.assertEqual(result["cash_risk_limit"], 0.1)
+        self.assertEqual(result["cash_risk_limit"], 0.05)
         self.assertFalse(result["within_risk_budget"])
         self.assertEqual(result["lot_size_type"], "minimum_volume_reference")
         self.assertEqual(result["sizing_status"], "minimum_lot_exceeds_risk")
