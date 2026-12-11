@@ -557,6 +557,82 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertTrue(any("CONDITIONAL LEVELS CALCULATED" in item for item in checked["warnings"]))
         self.assertTrue(any("CONDITIONAL LEVELS ONLY" in item for item in checked["warnings"]))
 
+    def test_waiting_buy_uses_nearby_confirmed_micro_pivot_when_broad_swing_is_too_far(self):
+        data = market_context()
+        # The broad swing is too far away for a small pullback entry, but the
+        # most recent completed 15M candles contain a confirmed local pivot.
+        data["timeframes"]["15M"]["recent_swing_low"] = {"price": 1.0970}
+        result = buy_result(
+            setup_status="WAITING",
+            order_type="WAIT",
+            entry_price=0,
+            stop_price=0,
+            take_profit_1_price=0,
+            take_profit_2_price=0,
+            entry="",
+            stop_loss="",
+            take_profit_1="",
+            take_profit_2="",
+            risk_reward="",
+        )
+
+        checked = validate_chart_analysis(result, data, "SCALP")
+
+        self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["setup_status"], "WAITING")
+        self.assertEqual(checked["order_type"], "WAIT")
+        self.assertEqual(checked["market_validation_status"], "PASSED")
+        self.assertAlmostEqual(checked["entry_price"], 1.0995)
+        self.assertAlmostEqual(checked["stop_price"], 1.09685)
+        self.assertAlmostEqual(checked["take_profit_1_price"], 1.10374)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.106125)
+        self.assertEqual(checked["risk_reward"], "1:1.6")
+        self.assertTrue(all(checked[key] for key in (
+            "entry", "stop_loss", "take_profit_1", "take_profit_2", "risk_reward"
+        )))
+
+    def test_waiting_sell_uses_nearby_confirmed_micro_pivot_when_broad_swing_is_too_far(self):
+        data = market_context()
+        data["timeframes"]["4H"]["trend"] = "BEARISH"
+        data["timeframes"]["15M"]["trend"] = "BEARISH"
+        original = data["timeframes"]["15M"]["candles"]
+        mirrored = []
+        for bar in original:
+            mirrored.append({
+                "time": bar.get("time"),
+                "open": 2.2 - bar["open"],
+                "high": 2.2 - bar["low"],
+                "low": 2.2 - bar["high"],
+                "close": 2.2 - bar["close"],
+            })
+        data["timeframes"]["15M"]["candles"] = mirrored
+        data["timeframes"]["15M"]["recent_swing_high"] = {"price": 1.1030}
+        result = buy_result(
+            setup_status="WAITING",
+            order_type="WAIT",
+            entry_price=0,
+            stop_price=0,
+            take_profit_1_price=0,
+            take_profit_2_price=0,
+            entry="",
+            stop_loss="",
+            take_profit_1="",
+            take_profit_2="",
+            risk_reward="",
+        )
+        result["signal"] = "SELL"
+
+        checked = validate_chart_analysis(result, data, "SCALP")
+
+        self.assertEqual(checked["signal"], "SELL")
+        self.assertEqual(checked["setup_status"], "WAITING")
+        self.assertEqual(checked["order_type"], "WAIT")
+        self.assertEqual(checked["market_validation_status"], "PASSED")
+        self.assertAlmostEqual(checked["entry_price"], 1.1005)
+        self.assertTrue(all(checked[key] for key in (
+            "entry", "stop_loss", "take_profit_1", "take_profit_2", "risk_reward"
+        )))
+
     def test_waiting_sell_without_ai_levels_gets_verified_conditional_levels(self):
         data = market_context()
         data["timeframes"]["4H"]["trend"] = "BEARISH"
