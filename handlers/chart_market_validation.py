@@ -978,6 +978,106 @@ def validate_chart_analysis(result, market_context, trade_focus):
 
             price_tolerance = max(0.75 * atr_15m, candle_reference * 0.0008)
             if abs(screenshot_price - candle_reference) > price_tolerance:
+                # A directional SCALP already classified as WAITING may still
+                # receive conditional planning levels. Use the chart's own
+                # observed price only as the distance reference, and use
+                # completed 15M pivots/ATR for structure and risk geometry.
+                # This branch never validates or emits an executable order.
+                waiting_scalp = (
+                    str(trade_focus or "").upper() == "SCALP"
+                    and setup == "WAITING"
+                    and str(result.get("order_type") or "").upper() == "WAIT"
+                )
+                if waiting_scalp:
+                    conditional_result = dict(result)
+                    conditional_result["warnings"] = list(
+                        result.get("warnings") if isinstance(result.get("warnings"), list) else []
+                    )
+                    conditional_result["setup_status"] = "WAITING"
+                    conditional_result["order_type"] = "WAIT"
+                    _clear_levels(conditional_result)
+
+                    # A wider 0.80 ATR planning radius is confined to this
+                    # screenshot-anchored WAIT-only fallback. Normal live
+                    # pending-order validation retains its 0.65 ATR limit.
+                    max_conditional_distance = 0.80 * atr_15m
+                    derived = _derive_waiting_reference_levels(
+                        conditional_result,
+                        signal,
+                        screenshot_price,
+                        frame_15m,
+                        atr_15m,
+                        max_conditional_distance,
+                    )
+                    if derived:
+                        screenshot_reference_context = dict(market_context)
+                        screenshot_reference_context["status"] = "READY"
+                        screenshot_reference_context["reference_price"] = screenshot_price
+                        screenshot_reference_context["quote_bid"] = screenshot_price
+                        screenshot_reference_context["quote_ask"] = screenshot_price
+
+                        checked = validate_chart_analysis(
+                            conditional_result,
+                            screenshot_reference_context,
+                            trade_focus,
+                        )
+                        if (
+                            checked.get("market_validation_status") == "PASSED"
+                            and str(checked.get("signal") or "").upper() == signal
+                            and str(checked.get("setup_status") or "").upper() == "WAITING"
+                            and str(checked.get("order_type") or "").upper() == "WAIT"
+                            and all(_price(checked.get(key)) is not None for key in (
+                                "entry_price", "stop_price",
+                                "take_profit_1_price", "take_profit_2_price",
+                            ))
+                        ):
+                            difference = abs(screenshot_price - candle_reference)
+                            checked["observed_current_price"] = screenshot_price
+                            checked["market_reference_price"] = candle_reference
+                            checked["market_entry_reference_price"] = screenshot_price
+                            checked["market_screenshot_price"] = screenshot_price
+                            checked["market_candle_reference_price"] = candle_reference
+                            checked["market_data_status"] = "CANDLES_READY"
+                            checked["market_data_as_of"] = str(
+                                market_context.get("as_of") or frame_15m.get("as_of") or ""
+                            )
+                            checked["market_validation_status"] = "SCREENSHOT_CANDLE_CONDITIONAL"
+                            warnings = checked.get("warnings")
+                            if not isinstance(warnings, list):
+                                warnings = []
+                            mismatch_warning = (
+                                "PRICE-FEED MISMATCH — uploaded chart price {:.10g} differs from "
+                                "the last completed 15M close {:.10g} by {:.10g}. A fresh live "
+                                "quote is unavailable; do not treat either value as a broker quote."
+                            ).format(screenshot_price, candle_reference, difference)
+                            conditional_warning = (
+                                "SCREENSHOT-ANCHORED CONDITIONAL WAIT PLAN — NOT LIVE-VERIFIED "
+                                "AND NOT AN ORDER: entry distance uses the uploaded chart's "
+                                "displayed price; entry, stop and targets use confirmed completed "
+                                "15M structure and ATR. Recheck every level against the live "
+                                "broker chart before considering any order. This remains WAIT."
+                            )
+                            for warning in (mismatch_warning, conditional_warning):
+                                if warning not in warnings:
+                                    warnings.append(warning)
+                            checked["warnings"] = warnings
+                            reasons = checked.get("market_validation_reasons")
+                            if not isinstance(reasons, list):
+                                reasons = []
+                            reasons.extend([
+                                "Conditional entry, structural stop, TP1 and TP2 passed the independent completed-15M pivot, ATR-distance and minimum 1.50R checks.",
+                                "The uploaded chart price differs from the last completed 15M close by {:.10g}; no fresh live quote is available. Prices are screenshot-anchored planning references only.".format(difference),
+                                "No executable order is permitted from this fallback; order_type remains WAIT.",
+                            ])
+                            checked["market_validation_reasons"] = reasons
+                            checked["explanation"] = (
+                                str(checked.get("explanation") or "").strip()
+                                + " The chart price and completed-candle reference do not match, "
+                                "so these are screenshot-anchored conditional levels only, not "
+                                "a live-verified order."
+                            ).strip()
+                            return checked
+
                 return _withhold_pending_entry(
                     result,
                     "The uploaded chart price does not agree with the latest completed 15M candle close while the live quote is unavailable. Refresh both charts before requesting levels.",
