@@ -2185,11 +2185,11 @@ def parse_completed_response(
     tp1_price = _safe_price(result.get("take_profit_1_price"))
     tp2_price = _safe_price(result.get("take_profit_2_price"))
 
-    def _display_price_value(value, exact_price):
-        label = _clean_string(value)
-        if label.upper() in {"N/A", "NA", "NONE", "NOT AVAILABLE", "UNKNOWN", "—", "-"}:
-            return format(exact_price, ".10g") if exact_price > 0 else ""
-        return label
+    def _display_price_value(_value, exact_price):
+        # Price fields are machine-readable MT5 values, never prose. A number
+        # from the AI's exact numeric field always takes precedence over its
+        # explanatory sentence; if no exact number exists, show a blank.
+        return format(exact_price, ".10g") if exact_price > 0 else ""
 
     if chart_quality_status == "UNUSABLE":
         details = "; ".join(chart_quality_issues) or "The required screenshot(s) are not clear enough to read candles and price levels reliably."
@@ -2425,17 +2425,19 @@ def parse_completed_response(
             _display_price_value(result.get("take_profit_2"), tp2_price),
 
         "risk_reward":
-            _clean_string(
-                result.get(
-                    "risk_reward"
-                )
+            (
+                "1:" + format(abs(tp1_price - entry_price) / abs(entry_price - stop_price), ".2f").rstrip("0").rstrip(".")
+                if entry_price > 0 and stop_price > 0 and tp1_price > 0 and entry_price != stop_price
+                else ""
             ),
 
         "duration":
             (
                 "Multi-session swing horizon: typically multiple days and potentially weeks; hold only while the 4H structural thesis and invalidation remain intact."
                 if trade_horizon == "SWING"
-                else _clean_string(result.get("duration"))
+                else "SCALP — short intraday setup; reassess on completed 15M candles. Not a multi-day hold."
+                if trade_horizon == "SCALP"
+                else "DAY TRADE — intraday setup; reassess before the trading session ends."
             ),
 
         "data_analysis":
