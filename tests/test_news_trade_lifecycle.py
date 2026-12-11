@@ -352,7 +352,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
             "setup_payload": {"current_price": "1.1000"},
             "updated_at": "2026-12-01T12:00:00Z",
         }
-        with patch.object(news, "_age_seconds", return_value=601):
+        with patch.object(news, "_age_seconds", return_value=news.NEWS_SETUP_STALE_SECONDS + 1):
             result = news._setup_response(row)
         self.assertEqual(result["setup_status"], "DATA_UNAVAILABLE")
         self.assertEqual(result["signal"], "WAIT")

@@ -23,7 +23,7 @@ from handlers.subscription_access import has_active_subscription
 from handlers.geopolitical_context import get_geopolitical_context
 from service_cache import (
     SharedCacheError, read_shared_cache, claim_shared_cache_refresh,
-    write_shared_cache, release_shared_cache_refresh,
+    write_shared_cache, release_shared_cache_refresh, claim_provider_credits,
 )
 
 TZ = ZoneInfo("Africa/Kampala")
@@ -61,6 +61,24 @@ MAX_UNCALIBRATED_EVIDENCE_SCORE = 85
 MIN_NEWS_STOP_ATR = 0.80
 MAX_NEWS_STOP_ATR = 3.00
 ZONE_ANALYSIS_CACHE_SECONDS = 120
+# Twelve Data candle history is shared across the scheduler and interactive app.
+# M15 is refreshed every ~20 minutes; higher timeframes change less often.
+NEWS_CANDLE_CACHE_TTL_SECONDS = {
+    "15min": 18 * 60,
+    "1h": 3 * 60 * 60,
+    "4h": 8 * 60 * 60,
+}
+NEWS_CANDLE_MAX_DATA_AGE_SECONDS = {
+    "15min": 30 * 60,
+    "1h": 4 * 60 * 60,
+    "4h": 10 * 60 * 60,
+}
+NEWS_CANDLE_MAX_COMPLETED_AGE_SECONDS = {
+    "15min": 45 * 60,
+    "1h": 4 * 60 * 60,
+    "4h": 12 * 60 * 60,
+}
+NEWS_SETUP_STALE_SECONDS = 45 * 60
 
 
 def evidence_score(value):
@@ -166,8 +184,9 @@ def validate_candles(raw, updated_at, stale=False, interval="15min"):
         age = max(0,int((now-stamp.astimezone(TZ)).total_seconds()))
     except (TypeError,ValueError) as exc:
         raise ValueError("Market candle freshness could not be verified.") from exc
-    if age > 180:
-        raise ValueError("Market candles are delayed. No live news signal can be issued.")
+    max_data_age = NEWS_CANDLE_MAX_DATA_AGE_SECONDS[interval]
+    if age > max_data_age:
+        raise ValueError("The latest {} market candles are delayed. No live news signal can be issued.".format(interval))
 
     rows = []
     for item in raw:
@@ -193,7 +212,8 @@ def validate_candles(raw, updated_at, stale=False, interval="15min"):
 
     last_close_time = rows[-1]["time"] + timedelta(minutes=interval_minutes)
     candle_age = (now-last_close_time).total_seconds()
-    if candle_age < 0 or candle_age > interval_minutes * 120:
+    max_completed_age = NEWS_CANDLE_MAX_COMPLETED_AGE_SECONDS[interval]
+    if candle_age < 0 or candle_age > max_completed_age:
         raise ValueError("The latest completed {} candle is delayed. No live news signal can be issued.".format(interval))
     return rows,age
 
@@ -746,6 +766,60 @@ def _age_seconds(value):
         return 10**9
 
 
+def get_news_candles(symbol, interval, api_key=None):
+    """Return validated-age shared candles, fetching Twelve Data only when needed.
+
+    The same market_candles cache is used by the chart endpoint, so news scans
+    do not spend three new provider credits for every pair and every user.
+    """
+    interval = str(interval).strip().lower()
+    if interval not in NEWS_CANDLE_CACHE_TTL_SECONDS:
+        raise ValueError("Unsupported news-analysis timeframe.")
+    symbol = str(symbol).strip().upper()
+    cache_key = "market_candles_{}_{}".format(symbol, interval)
+    ttl = NEWS_CANDLE_CACHE_TTL_SECONDS[interval]
+    cached = None
+    cache_age = 10**9
+
+    try:
+        cached_row = read_shared_cache(cache_key)
+        if isinstance(cached_row, dict):
+            candidate = cached_row.get("payload")
+            if isinstance(candidate, dict) and isinstance(candidate.get("candles"), list):
+                cached = candidate
+                cache_age = max(0, _age_seconds(cached_row.get("updated_at")))
+    except Exception as exc:
+        print("News shared candle cache read unavailable:", str(exc)[:120])
+
+    if cached is not None and cache_age <= ttl:
+        return cached
+
+    claimed = False
+    try:
+        claimed = claim_shared_cache_refresh(cache_key, lock_seconds=55)
+        if not claimed:
+            if cached is not None and cache_age <= ttl + 90:
+                return cached
+            raise RuntimeError("Market candles are refreshing. Retry shortly.")
+
+        # Reserve only when a real upstream fetch is required. Cache hits do not
+        # consume Twelve Data credits or the shared per-minute provider budget.
+        if claim_provider_credits(1, credit_limit=8, window_seconds=60) < 1:
+            if cached is not None and cache_age <= ttl + 90:
+                return cached
+            raise RuntimeError("The shared market-data credit allowance is temporarily used. Retry shortly.")
+
+        from handlers.market_candles import _candles
+        provider_key = str(api_key or os.environ.get("TWELVE_DATA_API_KEY", "")).strip()
+        result = _candles(symbol, interval, provider_key)
+        write_shared_cache(cache_key, result)
+        return result
+    except Exception:
+        if claimed:
+            release_shared_cache_refresh(cache_key)
+        raise
+
+
 def _event_key(event, event_dt):
     canonical = "|".join((
         str(event.get("currency", "")).strip().upper(),
@@ -1014,7 +1088,7 @@ def _setup_response(row, stage="CONTINUOUS", *, message="", validation=None, not
     # A setup's database update time is not market-data freshness. Preserve its
     # stored levels for diagnosis when stale, but never present stale levels as actionable.
     market_updated_at = data.get("market_data_updated_at") or updated_at
-    stale = _age_seconds(market_updated_at) > 600
+    stale = _age_seconds(market_updated_at) > NEWS_SETUP_STALE_SECONDS
     if stale and status in ("STAGED", "CONFIRMED", "ENTRY_TRIGGERED"):
         signal = "WAIT"
         status = "DATA_UNAVAILABLE"
@@ -1532,15 +1606,13 @@ class handler(BaseHTTPRequestHandler):
             event_dt = parse_event_dt(event)
             if _now() > event_dt + timedelta(hours=3):
                 raise ValueError("This high-impact event's monitoring window has ended.")
-            from handlers.market_candles import _candles
-            from service_cache import claim_provider_credits
-            api_key = os.environ.get("TWELVE_DATA_API_KEY", "").strip()
             intervals = ("15min", "1h", "4h")
-            for _ in intervals:
-                if claim_provider_credits(1, credit_limit=8, window_seconds=60) < 1:
-                    raise RuntimeError("The shared market-data credit allowance is temporarily used. Retry shortly.")
+            api_key = os.environ.get("TWELVE_DATA_API_KEY", "").strip()
             with ThreadPoolExecutor(max_workers=3) as pool:
-                futures = {interval: pool.submit(_candles, symbol, interval, api_key) for interval in intervals}
+                futures = {
+                    interval: pool.submit(get_news_candles, symbol, interval, api_key)
+                    for interval in intervals
+                }
                 bundle = {interval: futures[interval].result() for interval in intervals}
             validated = {}
             age = None
