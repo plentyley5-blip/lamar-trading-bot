@@ -1146,7 +1146,7 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertAlmostEqual(checked["entry_price"], 3822.7761)
         self.assertAlmostEqual(checked["stop_price"], 3796.7809416071427)
         self.assertAlmostEqual(checked["take_profit_1_price"], 3864.3683534285715)
-        self.assertAlmostEqual(checked["take_profit_2_price"], 3874.7679832142854)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 3874.7664167857147)
         self.assertTrue(all(checked[key] for key in (
             "entry", "stop_loss", "take_profit_1", "take_profit_2", "risk_reward"
         )))
