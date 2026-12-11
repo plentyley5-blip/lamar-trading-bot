@@ -1271,7 +1271,8 @@ def validate_chart_analysis(result, market_context, trade_focus):
                     warnings = []
                 countertrend_scalp_note = (
                     "COUNTERTREND SCALP RISK: 4H is {}, but completed 15M structure confirms {}. "
-                    "Treat this as a short-duration scalp only; use the validated 15M invalidation."
+                    "Treat this strictly as a short-duration scalp, use the validated 15M "
+                    "invalidation, and do not convert it into a day trade."
                 ).format(trend_4h, expected_trend)
                 if countertrend_scalp_note not in warnings:
                     warnings.append(countertrend_scalp_note)
