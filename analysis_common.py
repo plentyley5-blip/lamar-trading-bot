@@ -201,9 +201,16 @@ Do not claim a method was checked if the screenshot does not support it.
 CRITICAL DISTINCTION:
 - If a directional structure/setup is valid but entry confirmation is still
   pending, return BUY or SELL with setup_status WAITING and order_type WAIT.
-  Give exact conditional levels only if they can be defended and pass the
-  independent checks. Otherwise leave the levels empty and explain the exact
-  price-action trigger still required. WAIT is not an order.
+  Do NOT leave entry, stop, TP1, TP2 and R:R all blank merely because the
+  pullback/retest trigger has not happened yet. When the uploaded 15M price
+  scale and structure are readable, provide one exact conditional entry, a
+  structural invalidation stop, TP1 at no less than 1.50R, TP2 beyond TP1,
+  and the exact TP1 reward-to-risk. State the precise retest/continuation
+  trigger and cancellation condition. These are planning levels, not an order.
+  Leave a price blank only when that specific level cannot be read or defended
+  from the screenshot; name the missing evidence rather than returning N/A
+  for every field. Never invent a number to satisfy this instruction. WAIT
+  is not an order.
 - If a setup is valid and the entry is currently actionable, return READY with
   MARKET only when price is still at the entry and all risk checks pass.
 - If the original entry has passed, assess a genuine second-chance setup;
