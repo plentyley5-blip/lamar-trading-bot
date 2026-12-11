@@ -94,6 +94,44 @@ class NewsWorkerQuotaRecoveryTests(unittest.TestCase):
         self.assertEqual(result["status"], "failed")
         self.assertEqual(patches[0][1]["status"], "failed")
 
+
+    def test_entry_triggered_push_explicitly_says_broker_fill_is_unverified(self):
+        job = {
+            "id": 501,
+            "event_key": "event-key",
+            "event_data": {
+                "title": "GDP m/m", "currency": "GBP",
+                "date": "Fri 11 Dec 2026", "time": "10:00",
+            },
+        }
+        result = {
+            "notification_type": "ENTRY_TRIGGERED",
+            "instrument": "GBPAUD",
+            "event_title": "GDP m/m",
+            "event_currency": "GBP",
+            "signal": "BUY",
+            "setup_status": "ENTRY_TRIGGERED",
+            "setup_id": "setup-501",
+            "entry": "2.0000",
+            "stop_loss": "1.9950",
+            "take_profit_1": "2.0100",
+            "take_profit_2": "2.0150",
+        }
+        with patch.object(news_worker, "notify_user_ids",
+                          return_value={"sent": 1, "failed": 0}) as notify:
+            sent = news_worker._notify_lifecycle(
+                job, {"results": [{"user_id": "user-1", "result": result}]}
+            )
+
+        self.assertEqual(sent, 1)
+        args = notify.call_args.kwargs
+        self.assertIn("ENTRY PRICE TOUCHED", args["title"])
+        self.assertIn("FILL UNVERIFIED", args["title"])
+        self.assertIn("NOT verified", args["body"])
+        self.assertIn("Do not treat this as a pending order", args["body"])
+        self.assertEqual(args["data"]["notification_kind"], "ENTRY_TRIGGERED")
+        self.assertTrue(args["data"]["manual_execution_only"])
+
     def test_failed_previous_day_quota_jobs_are_requeued_while_unexpired(self):
         now = datetime(2026, 12, 11, 0, 5, tzinfo=timezone.utc)
         rows = [{"id": 101}, {"id": 102}]

@@ -290,7 +290,7 @@ def _notify_lifecycle(job, assessed):
         if not isinstance(result, dict):
             continue
         kind = str(result.get("notification_type", "")).upper()
-        if kind not in ("NEW_SIGNAL", "LEVELS_CHANGED", "DIRECTION_REVERSED", "INVALIDATED", "RISK_WARNING"):
+        if kind not in ("NEW_SIGNAL", "LEVELS_CHANGED", "DIRECTION_REVERSED", "ENTRY_TRIGGERED", "INVALIDATED", "RISK_WARNING"):
             continue
         signal = str(result.get("signal", "WAIT"))
         key = (
@@ -306,7 +306,14 @@ def _notify_lifecycle(job, assessed):
         kind, signal, entry, stop, tp1, tp2, setup_id = key
         result = group["result"]
         instrument = str(result.get("instrument", job.get("instrument", "")))
-        if kind == "INVALIDATED":
+        if kind == "ENTRY_TRIGGERED":
+            title = "{} {} ENTRY PRICE TOUCHED · FILL UNVERIFIED".format(instrument, signal)
+            body = (
+                "A completed candle touched the stored entry price. This confirms a price "
+                "trigger only; broker fill is NOT verified. Check the live quote and broker "
+                "orders. Do not treat this as a pending order."
+            )
+        elif kind == "INVALIDATED":
             title = "{} NEWS SIGNAL INVALIDATED".format(instrument)
             body = "The latest market evidence invalidated the previous setup. Its levels have been withdrawn. Do not use the old entry or targets."
         elif kind == "DIRECTION_REVERSED":
