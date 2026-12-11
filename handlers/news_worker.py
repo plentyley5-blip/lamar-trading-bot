@@ -479,6 +479,7 @@ def _process_one():
         }
         if can_retry:
             patch["due_at"] = retry_at.isoformat()
+            patch["error"] = None
         _patch_job(job["id"], patch)
         return {
             "processed": True, "status": status,
