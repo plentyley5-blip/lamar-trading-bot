@@ -193,14 +193,14 @@ CALCULATION
 - Check that the stop-loss side and trade direction are coherent. If not, set can_estimate=false.
 
 Return JSON only:
-{
+{{
   "can_estimate": true or false,
   "cash_loss_for_1_standard_lot": positive number or null,
   "contract_assumption": "specific contract units per 1.00 standard lot",
   "currency_conversion_assumption": "conversion used, or not required",
   "explanation": "concise explanation of the contract estimate",
   "warning": "short plain-language warning that this is not a live broker quote"
-}
+}}
 
 Be conservative. Do not return a recommended_lot_size. Do not assume the account has an MT5 connection. Do not request or use live MT5 data."""
 
