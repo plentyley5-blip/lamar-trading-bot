@@ -649,6 +649,51 @@ void SyncRecentDeals()
    if(changed) SaveState();
 }
 
+string BuildSymbolSpecsJson()
+{
+   string instruments[] = {
+      "EURUSD","GBPUSD","USDJPY","USDCHF","USDCAD","AUDUSD","NZDUSD",
+      "EURGBP","EURJPY","EURAUD","EURCAD","EURNZD","EURCHF",
+      "GBPJPY","GBPAUD","GBPCAD","GBPNZD","GBPCHF",
+      "AUDJPY","AUDCAD","AUDNZD","AUDCHF",
+      "NZDJPY","NZDCAD","NZDCHF","CADJPY","CADCHF","CHFJPY",
+      "XAUUSD","XAGUSD","BTCUSD","ETHUSD"
+   };
+   string json = "{";
+   int included = 0;
+   for(int i = 0; i < ArraySize(instruments); i++)
+   {
+      string base_symbol = instruments[i];
+      string symbol = ResolveBrokerSymbol(base_symbol);
+      if(symbol == "") continue;
+
+      double tick_size = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE);
+      double tick_loss = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
+      double tick_profit = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE_PROFIT);
+      double volume_step = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
+      double volume_min = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN);
+      double volume_max = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MAX);
+      if(!MathIsValidNumber(tick_size) || !MathIsValidNumber(tick_loss) ||
+         !MathIsValidNumber(tick_profit) || !MathIsValidNumber(volume_step) ||
+         !MathIsValidNumber(volume_min) || !MathIsValidNumber(volume_max) ||
+         tick_size <= 0.0 || tick_loss <= 0.0 || tick_profit <= 0.0 ||
+         volume_step <= 0.0 || volume_min <= 0.0 || volume_max < volume_min)
+         continue;
+
+      if(included > 0) json += ",";
+      json += StringFormat(
+         "\"%s\":{\"instrument\":\"%s\",\"symbol\":\"%s\","
+         "\"tick_size\":%.10f,\"tick_value_loss\":%.10f,\"tick_value_profit\":%.10f,"
+         "\"volume_step\":%.8f,\"volume_min\":%.8f,\"volume_max\":%.8f}",
+         base_symbol, base_symbol, JsonEscape(symbol), tick_size, tick_loss,
+         tick_profit, volume_step, volume_min, volume_max);
+      included++;
+   }
+   json += "}";
+   return json;
+}
+
+
 void SyncAccountSnapshot()
 {
    if(g_device_token == "") return;
@@ -688,7 +733,7 @@ void SyncAccountSnapshot()
       "\"broker_server\":\"%s\",\"currency\":\"%s\","
       "\"balance\":%.8f,\"equity\":%.8f,\"margin\":%.8f,"
       "\"free_margin\":%.8f,\"floating_profit\":%.8f,"
-      "\"ea_auto_trade_enabled\":%s,\"positions\":%s}",
+      "\"ea_auto_trade_enabled\":%s,\"positions\":%s,\"symbol_specs\":%s}",
       AccountInfoInteger(ACCOUNT_LOGIN),
       JsonEscape(AccountInfoString(ACCOUNT_SERVER)),
       JsonEscape(AccountInfoString(ACCOUNT_CURRENCY)),
@@ -698,7 +743,8 @@ void SyncAccountSnapshot()
       AccountInfoDouble(ACCOUNT_MARGIN_FREE),
       AccountInfoDouble(ACCOUNT_PROFIT),
       (InpEnableAutoTrading ? "true" : "false"),
-      positions_json);
+      positions_json,
+      BuildSymbolSpecsJson());
 
    string response;
    int status = HttpRequest("POST", "", body, g_device_token, response);

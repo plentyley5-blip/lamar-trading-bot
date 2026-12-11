@@ -14,6 +14,7 @@ from handlers.mt5_trader import (
     _record_deal,
     _set_user_session,
     _single_price,
+    _user_symbol_spec,
 )
 
 
@@ -103,6 +104,76 @@ class MT5SignalValidationTests(unittest.TestCase):
         self.assertEqual(payload["account_balance"], 1000)
         self.assertEqual(payload["account_positions"][0]["symbol"], "XAUUSDm")
         self.assertTrue(payload["account_ea_auto_trade_enabled"])
+
+    @patch("handlers.mt5_trader._db_request")
+    def test_account_snapshot_saves_validated_live_symbol_specs(self, db_request):
+        db_request.return_value = [{"id": "device-1"}]
+        device = {"id": "device-1", "user_id": "user-1", "account_login": 123456, "broker_server": "Demo-Server"}
+        body = {
+            "currency": "USD", "balance": 1000, "equity": 1000,
+            "margin": 0, "free_margin": 1000, "floating_profit": 0,
+            "positions": [],
+            "symbol_specs": {
+                "XAUUSD": {
+                    "symbol": "XAUUSDm", "tick_size": 0.01,
+                    "tick_value_loss": 1.0, "tick_value_profit": 1.0,
+                    "volume_step": 0.01, "volume_min": 0.01, "volume_max": 100.0,
+                }
+            },
+        }
+        result = _record_account_snapshot(device, body)
+        self.assertEqual(result["symbol_spec_count"], 1)
+        payload = db_request.call_args.args[2]
+        self.assertEqual(payload["account_symbol_specs"]["XAUUSD"]["symbol"], "XAUUSDm")
+        self.assertEqual(payload["account_symbol_specs"]["XAUUSD"]["tick_value_loss"], 1.0)
+
+    @patch("handlers.mt5_trader._db_request")
+    def test_account_snapshot_rejects_zero_tick_value(self, db_request):
+        device = {"id": "device-1", "user_id": "user-1"}
+        body = {
+            "currency": "USD", "balance": 1000, "equity": 1000,
+            "positions": [],
+            "symbol_specs": {
+                "XAUUSD": {
+                    "symbol": "XAUUSDm", "tick_size": 0.01,
+                    "tick_value_loss": 0, "tick_value_profit": 1.0,
+                    "volume_step": 0.01, "volume_min": 0.01, "volume_max": 100.0,
+                }
+            },
+        }
+        with self.assertRaises(RequestError):
+            _record_account_snapshot(device, body)
+        db_request.assert_not_called()
+
+    @patch("handlers.mt5_trader._db_request")
+    def test_symbol_spec_returns_fresh_spec_for_own_account(self, db_request):
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc).isoformat()
+        db_request.return_value = [{
+            "account_currency": "USD",
+            "account_snapshot_at": now,
+            "account_symbol_specs": {
+                "XAUUSD": {
+                    "instrument": "XAUUSD", "symbol": "XAUUSDm",
+                    "tick_size": 0.01, "tick_value_loss": 1.0,
+                    "tick_value_profit": 1.0, "volume_step": 0.01,
+                    "volume_min": 0.01, "volume_max": 100.0,
+                }
+            },
+        }]
+        result = _user_symbol_spec({"id": "user-1"}, {"instrument": "XAUUSD"})
+        self.assertTrue(result["available"])
+        self.assertEqual(result["account_currency"], "USD")
+        self.assertEqual(result["symbol_spec"]["symbol"], "XAUUSDm")
+        self.assertIn("user_id=eq.user-1", db_request.call_args.args[1])
+
+    @patch("handlers.mt5_trader._db_request")
+    def test_symbol_spec_never_uses_another_users_account(self, db_request):
+        db_request.return_value = []
+        result = _user_symbol_spec({"id": "user-1"}, {"instrument": "XAUUSD"})
+        self.assertFalse(result["available"])
+        self.assertEqual(result["reason"], "mt5_not_linked")
+        self.assertIn("user_id=eq.user-1", db_request.call_args.args[1])
 
     @patch("handlers.mt5_trader._db_request")
     def test_account_snapshot_rejects_invalid_position_direction(self, db_request):
