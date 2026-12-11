@@ -168,7 +168,7 @@ class ChartAnalysisDecisionTests(unittest.TestCase):
         self.assertEqual(result["risk_reward"], "1:1.5")
         self.assertEqual(result["trade_horizon"], "SCALP")
         self.assertIn("SCALP", result["duration"])
-        self.assertIn("Not a multi-day hold", result["duration"])
+        self.assertIn("not a DAY TRADE or SWING", result["duration"])
 
     def test_verbose_price_fields_are_blank_when_no_exact_numeric_price_exists(self):
         result = self.parse(self.make_result(

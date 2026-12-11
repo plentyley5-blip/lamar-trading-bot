@@ -468,6 +468,53 @@ def _price(value):
     return parsed if parsed is not None and parsed > 0 else None
 
 
+_SCALP_TP2_MAX_R = 2.0
+
+
+def _cap_scalp_tp2(result, signal, trade_focus, entry, stop, target, target2):
+    """Keep SCALP TP2 within 2R, deriving it only when the core plan is exact.
+
+    TP1 remains independently required to offer at least 1.50R. If TP1 already
+    consumes the full 2R scalp target window, the plan cannot contain a later
+    TP2 inside the cap and is rejected instead of stretching TP2 farther away.
+    """
+    if str(trade_focus or "").strip().upper() != "SCALP":
+        return target2, True
+    side = str(signal or "").upper()
+    if side not in {"BUY", "SELL"} or None in (entry, stop, target):
+        return target2, False
+    risk = abs(entry - stop)
+    if risk <= 0:
+        return target2, False
+    tp1_r = abs(target - entry) / risk
+    if tp1_r >= _SCALP_TP2_MAX_R - _REWARD_RISK_EPSILON:
+        return target2, False
+
+    capped_target = entry + (_SCALP_TP2_MAX_R * risk if side == "BUY" else -_SCALP_TP2_MAX_R * risk)
+    changed = target2 is None or (
+        target2 > capped_target + 1e-9 if side == "BUY"
+        else target2 < capped_target - 1e-9
+    )
+    if changed:
+        target2 = capped_target
+        result["take_profit_2_price"] = target2
+        result["take_profit_2"] = format(target2, ".10g")
+        warnings = result.get("warnings")
+        if not isinstance(warnings, list):
+            warnings = []
+        note = (
+            "SCALP TP2 CAPPED AT 2.00R — the second target is limited to a shorter "
+            "scalp objective. TP1 remains subject to the minimum 1.50R validation. "
+            "These prices are planning levels, not an execution guarantee."
+        )
+        if note not in warnings:
+            warnings.append(note)
+        result["warnings"] = warnings
+
+    sequence_ok = target2 > target if side == "BUY" else target2 < target
+    return target2, bool(sequence_ok)
+
+
 def _derive_waiting_reference_levels(result, signal, current, swing, atr, max_pending_distance):
     """Build conditional planning levels from completed-candle structure and ATR.
 
@@ -652,7 +699,7 @@ def _derive_waiting_reference_levels(result, signal, current, swing, atr, max_pe
     result["warnings"] = warnings
     return True
 
-def _retain_screenshot_waiting_levels(result, provider_message):
+def _retain_screenshot_waiting_levels(result, provider_message, trade_focus=None):
     """Preserve only a complete, arithmetically valid screenshot-based WAIT plan.
 
     This is a deliberate fallback for provider outages. It cannot verify live
@@ -691,6 +738,11 @@ def _retain_screenshot_waiting_levels(result, provider_message):
 
     if target2 is None:
         target2 = entry + (2.5 * risk if signal == "BUY" else -2.5 * risk)
+    target2, scalp_tp2_ok = _cap_scalp_tp2(
+        result, signal, trade_focus, entry, stop, target, target2
+    )
+    if not scalp_tp2_ok:
+        return False
     if not (target2 > target if signal == "BUY" else target2 < target):
         return False
 
@@ -740,7 +792,7 @@ def _retain_screenshot_waiting_levels(result, provider_message):
     return True
 
 
-def _validate_screenshot_only(result, market_context):
+def _validate_screenshot_only(result, market_context, trade_focus=None):
     """Conservative fallback for instruments absent from the configured OHLC feed.
 
     This mode checks arithmetic and order geometry only. It explicitly does
@@ -769,10 +821,19 @@ def _validate_screenshot_only(result, market_context):
         return _reject(result, "BUY levels are invalid: require SL below entry and TP1 above entry.", "INVALID_LEVEL_GEOMETRY")
     if signal == "SELL" and not (target < entry < stop):
         return _reject(result, "SELL levels are invalid: require TP1 below entry and SL above entry.", "INVALID_LEVEL_GEOMETRY")
-    if target2 is not None and not (target2 > target if signal == "BUY" else target2 < target):
-        return _reject(result, "TP2 must be farther in the trade direction than TP1.", "INVALID_TARGET_SEQUENCE")
 
     risk = abs(entry - stop)
+    target2, scalp_tp2_ok = _cap_scalp_tp2(
+        result, signal, trade_focus, entry, stop, target, target2
+    )
+    if not scalp_tp2_ok:
+        return _reject(
+            result,
+            "TP1 leaves no room for a later TP2 within the 2.00R SCALP target limit. A farther second target is not issued.",
+            "SCALP_TP2_WINDOW_EXCEEDED",
+        )
+    if target2 is not None and not (target2 > target if signal == "BUY" else target2 < target):
+        return _reject(result, "TP2 must be farther in the trade direction than TP1.", "INVALID_TARGET_SEQUENCE")
     ratio = abs(target - entry) / risk if risk > 0 else 0.0
     if ratio + _REWARD_RISK_EPSILON < _MIN_REWARD_RISK:
         return _reject(result, "TP1 offers less than 1.50 reward-to-risk based on the exact proposed prices.", "POOR_RISK_REWARD")
@@ -1028,7 +1089,7 @@ def validate_chart_analysis(result, market_context, trade_focus):
     # Unsupported symbols keep a conservative screenshot-only path so that
     # existing instruments do not disappear from the Analyzer.
     if data_status == "UNSUPPORTED":
-        return _validate_screenshot_only(result, market_context)
+        return _validate_screenshot_only(result, market_context, trade_focus)
 
     if data_status == "CANDLES_READY":
         signal = str(result.get("signal") or "").upper()
@@ -1121,7 +1182,7 @@ def validate_chart_analysis(result, market_context, trade_focus):
             # A complete WAITING chart plan may retain exact screenshot-derived
             # conditional levels when the independent provider is unavailable.
             # This remains WAIT only: no live verification and no executable order.
-            if _retain_screenshot_waiting_levels(result, message):
+            if _retain_screenshot_waiting_levels(result, message, trade_focus):
                 return result
 
             # Without a complete, geometrically valid screenshot plan, preserve
@@ -1372,6 +1433,12 @@ def validate_chart_analysis(result, market_context, trade_focus):
                 stop = _price(result.get("stop_price"))
                 target = _price(result.get("take_profit_1_price"))
                 target2 = _price(result.get("take_profit_2_price"))
+                if trade_focus == "SCALP" and None not in (entry, stop, target):
+                    target2, scalp_tp2_ok = _cap_scalp_tp2(
+                        result, signal, trade_focus, entry, stop, target, target2
+                    )
+                    if not scalp_tp2_ok:
+                        rebuilt = False
                 rebuilt_geometry_valid = (
                     None not in (entry, stop, target, target2)
                     and (
@@ -1433,6 +1500,18 @@ def validate_chart_analysis(result, market_context, trade_focus):
                 ratio, _MIN_REWARD_RISK
             ),
             "POOR_RISK_REWARD",
+        )
+
+    # Apply the scalp target window only after structural stop and volatility
+    # checks so a more important safety rejection is never masked by TP2.
+    target2, scalp_tp2_ok = _cap_scalp_tp2(
+        result, signal, trade_focus, entry, stop, target, target2
+    )
+    if not scalp_tp2_ok:
+        return _reject(
+            result,
+            "TP1 leaves no room for a later TP2 within the 2.00R SCALP target limit. A farther second target is not issued.",
+            "SCALP_TP2_WINDOW_EXCEEDED",
         )
 
     # A buy is triggered on the ask and a sell on the bid when supplied.

@@ -2435,7 +2435,7 @@ def parse_completed_response(
             (
                 "Multi-session swing horizon: typically multiple days and potentially weeks; hold only while the 4H structural thesis and invalidation remain intact."
                 if trade_horizon == "SWING"
-                else "SCALP — short intraday setup; reassess on completed 15M candles. Not a multi-day hold."
+                else "SCALP — short-duration entry using the 15M chart; not a DAY TRADE or SWING."
                 if trade_horizon == "SCALP"
                 else "DAY TRADE — intraday setup; reassess before the trading session ends."
             ),

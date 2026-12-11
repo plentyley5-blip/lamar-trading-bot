@@ -93,13 +93,13 @@ def buy_result(**overrides):
         "observed_current_price": 1.1000,
         "entry_price": 1.1000,
         "stop_price": 1.0990,
-        "take_profit_1_price": 1.1020,
+        "take_profit_1_price": 1.1015,
         "take_profit_2_price": 1.1030,
         "entry": "1.1000",
         "stop_loss": "1.0990",
-        "take_profit_1": "1.1020",
+        "take_profit_1": "1.1015",
         "take_profit_2": "1.1030",
-        "risk_reward": "1:2",
+        "risk_reward": "1:1.5",
         "warnings": [],
         "explanation": "Bullish retest.",
     }
@@ -177,7 +177,7 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(checked["entry"], "1.0995")
         self.assertEqual(checked["stop_loss"], "1.0985")
         self.assertEqual(checked["take_profit_1"], "1.1011")
-        self.assertAlmostEqual(checked["take_profit_2_price"], 1.102)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.1015)
         self.assertEqual(checked["risk_reward"], "1:1.6")
         self.assertTrue(any("SCREENSHOT-ONLY CONDITIONAL PLAN" in item for item in checked["warnings"]))
 
@@ -209,7 +209,7 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(checked["entry"], "1.1005")
         self.assertEqual(checked["stop_loss"], "1.1015")
         self.assertEqual(checked["take_profit_1"], "1.0989")
-        self.assertEqual(checked["take_profit_2"], "1.098")
+        self.assertEqual(checked["take_profit_2"], "1.0985")
         self.assertEqual(checked["risk_reward"], "1:1.6")
 
     def test_provider_outage_clears_incomplete_or_invalid_waiting_levels(self):
@@ -275,7 +275,7 @@ class ChartMarketValidationTests(unittest.TestCase):
         result = validate_chart_analysis(buy_result(), market_context(), "SCALP")
         self.assertEqual(result["signal"], "BUY")
         self.assertEqual(result["market_validation_status"], "PASSED")
-        self.assertEqual(result["risk_reward"], "1:2.0")
+        self.assertEqual(result["risk_reward"], "1:1.5")
         self.assertEqual(result["trend"], "4H BULLISH · 15M BULLISH")
         self.assertIn("4H BULLISH", result["higher_timeframe_context"])
         self.assertIn("15M BULLISH", result["lower_timeframe_confirmation"])
@@ -309,12 +309,12 @@ class ChartMarketValidationTests(unittest.TestCase):
             "signal": "SELL",
             "entry_price": 1.1000,
             "stop_price": 1.1010,
-            "take_profit_1_price": 1.0980,
-            "take_profit_2_price": 1.0970,
+            "take_profit_1_price": 1.0985,
+            "take_profit_2_price": 1.0980,
             "entry": "1.1000",
             "stop_loss": "1.1010",
-            "take_profit_1": "1.0980",
-            "take_profit_2": "1.0970",
+            "take_profit_1": "1.0985",
+            "take_profit_2": "1.0980",
         }
         checked = validate_chart_analysis(result, data, "SCALP")
         self.assertEqual(checked["signal"], "SELL")
@@ -374,12 +374,12 @@ class ChartMarketValidationTests(unittest.TestCase):
             "signal": "SELL",
             "entry_price": 1.1000,
             "stop_price": 1.1010,
-            "take_profit_1_price": 1.0980,
-            "take_profit_2_price": 1.0970,
+            "take_profit_1_price": 1.0985,
+            "take_profit_2_price": 1.0980,
             "entry": "1.1000",
             "stop_loss": "1.1010",
-            "take_profit_1": "1.0980",
-            "take_profit_2": "1.0970",
+            "take_profit_1": "1.0985",
+            "take_profit_2": "1.0980",
         }
 
         checked = validate_chart_analysis(result, data, "SCALP")
@@ -609,7 +609,7 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(checked["entry_price"], 1.0994)
         self.assertEqual(checked["stop_price"], 1.0984)
         self.assertEqual(checked["take_profit_1_price"], 1.1012)
-        self.assertEqual(checked["take_profit_2_price"], 1.1020)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.1014)
         self.assertEqual(checked["entry"], "1.0994")
         self.assertTrue(any("active pullback" in item for item in checked["warnings"]))
         self.assertTrue(any("CONDITIONAL LEVELS ONLY" in item for item in checked["warnings"]))
@@ -756,7 +756,7 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertAlmostEqual(checked["entry_price"], 1.0995)
         self.assertAlmostEqual(checked["stop_price"], 1.09865)
         self.assertAlmostEqual(checked["take_profit_1_price"], 1.10086)
-        self.assertAlmostEqual(checked["take_profit_2_price"], 1.101625)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.1012)
         self.assertEqual(checked["risk_reward"], "1:1.6")
         self.assertTrue(any("WAITING SCALP PLAN REBUILT" in item for item in checked["warnings"]))
 
@@ -791,7 +791,7 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertAlmostEqual(checked["entry_price"], 1.1005)
         self.assertAlmostEqual(checked["stop_price"], 1.10135)
         self.assertAlmostEqual(checked["take_profit_1_price"], 1.09914)
-        self.assertAlmostEqual(checked["take_profit_2_price"], 1.098375)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.0988)
         self.assertEqual(checked["risk_reward"], "1:1.6")
         self.assertTrue(any("WAITING SCALP PLAN REBUILT" in item for item in checked["warnings"]))
 
@@ -832,7 +832,7 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertAlmostEqual(checked["entry_price"], 1.0995)
         self.assertAlmostEqual(checked["stop_price"], 1.09865)
         self.assertAlmostEqual(checked["take_profit_1_price"], 1.10086)
-        self.assertAlmostEqual(checked["take_profit_2_price"], 1.101625)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.1012)
         self.assertEqual(checked["risk_reward"], "1:1.6")
         self.assertTrue(all(checked[key] for key in (
             "entry", "stop_loss", "take_profit_1", "take_profit_2", "risk_reward"
@@ -868,7 +868,7 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertAlmostEqual(checked["entry_price"], 1.0995)
         self.assertAlmostEqual(checked["stop_price"], 1.09685)
         self.assertAlmostEqual(checked["take_profit_1_price"], 1.10374)
-        self.assertAlmostEqual(checked["take_profit_2_price"], 1.106125)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.1048)
         self.assertEqual(checked["risk_reward"], "1:1.6")
         self.assertTrue(all(checked[key] for key in (
             "entry", "stop_loss", "take_profit_1", "take_profit_2", "risk_reward"
@@ -943,7 +943,7 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertAlmostEqual(checked["entry_price"], 1.1005)
         self.assertAlmostEqual(checked["stop_price"], 1.10135)
         self.assertAlmostEqual(checked["take_profit_1_price"], 1.09914)
-        self.assertAlmostEqual(checked["take_profit_2_price"], 1.098375)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.0988)
         self.assertEqual(checked["risk_reward"], "1:1.6")
 
     def test_waiting_without_swing_pivot_uses_completed_range_extreme(self):
@@ -970,11 +970,77 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertAlmostEqual(checked["entry_price"], 1.0995)
         self.assertAlmostEqual(checked["stop_price"], 1.09865)
         self.assertAlmostEqual(checked["take_profit_1_price"], 1.10086)
-        self.assertAlmostEqual(checked["take_profit_2_price"], 1.101625)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.1012)
         self.assertTrue(all(checked[key] for key in (
             "entry", "stop_loss", "take_profit_1", "take_profit_2", "risk_reward"
         )))
         self.assertTrue(any("CONDITIONAL LEVELS CALCULATED" in item for item in checked["warnings"]))
+
+    def test_scalp_tp2_is_capped_at_2r_for_a_waiting_buy_plan(self):
+        result = buy_result(
+            setup_status="WAITING",
+            order_type="WAIT",
+            entry_price=1.1000,
+            stop_price=1.0990,
+            take_profit_1_price=1.1015,
+            take_profit_2_price=1.1030,
+            entry="1.1000",
+            stop_loss="1.0990",
+            take_profit_1="1.1015",
+            take_profit_2="1.1030",
+        )
+
+        checked = validate_chart_analysis(result, market_context(), "SCALP")
+
+        self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["market_validation_status"], "PASSED")
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.1020)
+        self.assertEqual(checked["take_profit_2"], "1.102")
+        self.assertTrue(any("SCALP TP2 CAPPED AT 2.00R" in item for item in checked["warnings"]))
+
+    def test_scalp_tp2_is_capped_at_2r_for_a_waiting_sell_plan(self):
+        data = market_context()
+        data["timeframes"]["4H"]["trend"] = "BEARISH"
+        data["timeframes"]["15M"]["trend"] = "BEARISH"
+        data["timeframes"]["15M"]["recent_swing_high"] = {"price": 1.1005}
+        result = {
+            **buy_result(
+                setup_status="WAITING",
+                order_type="WAIT",
+                entry_price=1.1000,
+                stop_price=1.1010,
+                take_profit_1_price=1.0985,
+                take_profit_2_price=1.0970,
+                entry="1.1000",
+                stop_loss="1.1010",
+                take_profit_1="1.0985",
+                take_profit_2="1.0970",
+            ),
+            "signal": "SELL",
+        }
+
+        checked = validate_chart_analysis(result, data, "SCALP")
+
+        self.assertEqual(checked["signal"], "SELL")
+        self.assertEqual(checked["market_validation_status"], "PASSED")
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.0980)
+        self.assertEqual(checked["take_profit_2"], "1.098")
+
+    def test_scalp_rejects_tp1_that_leaves_no_room_for_a_later_tp2_under_2r(self):
+        result = buy_result(
+            setup_status="WAITING",
+            order_type="WAIT",
+            entry_price=1.1000,
+            stop_price=1.0990,
+            take_profit_1_price=1.1020,
+            take_profit_2_price=1.1030,
+        )
+
+        checked = validate_chart_analysis(result, market_context(), "SCALP")
+
+        self.assertEqual(checked["signal"], "NO TRADE")
+        self.assertEqual(checked["market_validation_status"], "SCALP_TP2_WINDOW_EXCEEDED")
+        self.assertEqual(checked["take_profit_2_price"], 0.0)
 
     def test_waiting_complete_core_levels_gets_tp2_calculated(self):
         result = buy_result(
@@ -982,11 +1048,13 @@ class ChartMarketValidationTests(unittest.TestCase):
             order_type="WAIT",
             take_profit_2_price=0,
             take_profit_2="",
+            take_profit_1_price=1.1015,
+            take_profit_1="1.1015",
         )
         checked = validate_chart_analysis(result, market_context(), "SCALP")
         self.assertEqual(checked["signal"], "BUY")
         self.assertEqual(checked["order_type"], "WAIT")
-        self.assertAlmostEqual(checked["take_profit_2_price"], 1.1025)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.1020)
         self.assertTrue(checked["take_profit_2"])
 
 
@@ -1078,7 +1146,7 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertAlmostEqual(checked["entry_price"], 3822.7761)
         self.assertAlmostEqual(checked["stop_price"], 3796.7809416071427)
         self.assertAlmostEqual(checked["take_profit_1_price"], 3864.3683534285715)
-        self.assertAlmostEqual(checked["take_profit_2_price"], 3887.7639959821427)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 3874.7664167857147)
         self.assertTrue(all(checked[key] for key in (
             "entry", "stop_loss", "take_profit_1", "take_profit_2", "risk_reward"
         )))
