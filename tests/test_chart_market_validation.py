@@ -278,6 +278,24 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(result["risk_reward"], "1:2.0")
         self.assertAlmostEqual(result["observed_current_price"], 1.1)
 
+    def test_independent_timeframe_labels_replace_ambiguous_model_trend_text(self):
+        data = market_context()
+        data["timeframes"]["4H"]["trend"] = "BULLISH"
+        data["timeframes"]["15M"]["trend"] = "RANGE"
+        result = buy_result(
+            trend="4H bearish; 15M transitional — possible base",
+            higher_timeframe_context="AI says trend is bearish",
+            lower_timeframe_confirmation="AI says potential reversal",
+        )
+
+        checked = validate_chart_analysis(result, data, "SCALP")
+
+        self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["market_validation_status"], "PASSED")
+        self.assertEqual(checked["trend"], "4H BULLISH · 15M RANGE")
+        self.assertIn("4H BULLISH", checked["higher_timeframe_context"])
+        self.assertIn("15M RANGE", checked["lower_timeframe_confirmation"])
+
     def test_valid_sell_passes_with_sell_side_structure(self):
         data = market_context()
         data["timeframes"]["4H"]["trend"] = "BEARISH"
@@ -419,7 +437,11 @@ class ChartMarketValidationTests(unittest.TestCase):
         data = market_context()
         data["timeframes"]["4H"]["trend"] = "BEARISH"
         data["timeframes"]["15M"]["trend"] = "RANGE"
-        result = validate_chart_analysis(buy_result(), data, "SCALP")
+        data["reference_price"] = 1.10035
+        data["timeframes"]["15M"]["close"] = 1.10035
+        result = validate_chart_analysis(
+            buy_result(observed_current_price=1.10035), data, "SCALP"
+        )
 
         self.assertEqual(result["signal"], "NO TRADE")
         self.assertEqual(result["market_validation_status"], "COUNTERTREND_RANGE_NOT_CONFIRMED")
