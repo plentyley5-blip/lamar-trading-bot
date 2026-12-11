@@ -775,7 +775,7 @@ def _validate_screenshot_only(result, market_context):
     risk = abs(entry - stop)
     ratio = abs(target - entry) / risk if risk > 0 else 0.0
     if ratio + _REWARD_RISK_EPSILON < _MIN_REWARD_RISK:
-        return _reject(result, "TP1 offers less than 1.25 reward-to-risk based on the exact proposed prices.", "POOR_RISK_REWARD")
+        return _reject(result, "TP1 offers less than 1.50 reward-to-risk based on the exact proposed prices.", "POOR_RISK_REWARD")
 
     distance = abs(entry - current)
     if order_type == "MARKET" and distance > 0.30 * risk:
@@ -859,6 +859,77 @@ def _entry_timing_evidence(frame, signal, current, atr):
         "range_low": range_low,
         "range_boundary_distance_atr": (
             abs(current - (range_high if side == "BUY" else range_low)) / atr
+        ),
+    }
+
+
+def _range_edge_reversal_evidence(frame, signal, current, atr):
+    """Require an actual completed-candle rejection at the relevant 15M range edge."""
+    raw = frame.get("candles") if isinstance(frame, dict) else None
+    if not isinstance(raw, list) or current is None or atr is None or atr <= 0:
+        return {"confirmed": False, "reason": "Completed 15M range evidence is unavailable."}
+
+    bars = []
+    for item in raw[-12:]:
+        if not isinstance(item, dict):
+            continue
+        opening = _price(item.get("open"))
+        high = _price(item.get("high"))
+        low = _price(item.get("low"))
+        close = _price(item.get("close"))
+        if None in (opening, high, low, close):
+            continue
+        if high < max(opening, close, low) or low > min(opening, close, high):
+            continue
+        bars.append({"open": opening, "high": high, "low": low, "close": close})
+
+    if len(bars) < 12:
+        return {"confirmed": False, "reason": "At least 12 completed 15M candles are required to verify a range edge."}
+
+    range_high = max(bar["high"] for bar in bars)
+    range_low = min(bar["low"] for bar in bars)
+    width = range_high - range_low
+    if width <= 0 or current < range_low or current > range_high:
+        return {"confirmed": False, "reason": "Current price is outside the completed 15M range; no range-edge reversal is confirmed."}
+
+    position = (current - range_low) / width
+    latest = bars[-1]
+    previous = bars[-2]
+    candle_range = latest["high"] - latest["low"]
+    if candle_range <= 0:
+        return {"confirmed": False, "reason": "The latest completed 15M candle has no usable range."}
+
+    if str(signal or "").upper() == "BUY":
+        at_edge = position <= 0.30
+        close_location = (latest["close"] - latest["low"]) / candle_range
+        lower_wick = min(latest["open"], latest["close"]) - latest["low"]
+        rejected = (
+            latest["close"] > latest["open"]
+            and close_location >= 0.65
+            and (lower_wick >= 0.15 * atr or latest["close"] > previous["high"])
+        )
+        edge_name = "lower"
+    else:
+        at_edge = position >= 0.70
+        close_location = (latest["high"] - latest["close"]) / candle_range
+        upper_wick = latest["high"] - max(latest["open"], latest["close"])
+        rejected = (
+            latest["close"] < latest["open"]
+            and close_location >= 0.65
+            and (upper_wick >= 0.15 * atr or latest["close"] < previous["low"])
+        )
+        edge_name = "upper"
+
+    return {
+        "confirmed": bool(at_edge and rejected),
+        "position": position,
+        "range_high": range_high,
+        "range_low": range_low,
+        "edge": edge_name,
+        "reason": (
+            "Completed 15M candles show a {}-edge rejection and directional close.".format(edge_name)
+            if at_edge and rejected
+            else "Price is not at the {} 30% of the 15M range, or the latest completed candle has not confirmed a directional rejection.".format(edge_name)
         ),
     }
 
@@ -964,7 +1035,23 @@ def validate_chart_analysis(result, market_context, trade_focus):
         setup = str(result.get("setup_status") or "").upper()
         if signal in {"BUY", "SELL"} and setup in {"READY", "WAITING", "LATE ENTRY"}:
             frames = market_context.get("timeframes") or {}
+            frame_4h = frames.get("4H") or {}
             frame_15m = frames.get("15M") or {}
+            result["market_trend_4h"] = str(frame_4h.get("trend") or "RANGE").upper()
+            result["market_trend_15m"] = str(frame_15m.get("trend") or "RANGE").upper()
+            result["trend"] = "4H {} · 15M {}".format(
+                result["market_trend_4h"], result["market_trend_15m"]
+            )
+            result["higher_timeframe_context"] = {
+                "BULLISH": "4H BULLISH — broader market structure supports the upside.",
+                "BEARISH": "4H BEARISH — broader market structure supports the downside.",
+                "RANGE": "4H RANGE — no clear broad directional trend is confirmed.",
+            }.get(result["market_trend_4h"], "4H trend could not be classified.")
+            result["lower_timeframe_confirmation"] = {
+                "BULLISH": "15M BULLISH — completed candles show short-term upside structure.",
+                "BEARISH": "15M BEARISH — completed candles show short-term downside structure.",
+                "RANGE": "15M RANGE — no confirmed short-term direction; wait for a completed-candle trigger.",
+            }.get(result["market_trend_15m"], "15M trend could not be classified.")
             candle_reference = _price(market_context.get("reference_price"))
             atr_15m = _price(frame_15m.get("atr14"))
             screenshot_price = _price(result.get("observed_current_price"))
@@ -978,109 +1065,12 @@ def validate_chart_analysis(result, market_context, trade_focus):
 
             price_tolerance = max(0.75 * atr_15m, candle_reference * 0.0008)
             if abs(screenshot_price - candle_reference) > price_tolerance:
-                # A directional SCALP already classified as WAITING may still
-                # receive conditional planning levels. Use the chart's own
-                # observed price only as the distance reference, and use
-                # completed 15M pivots/ATR for structure and risk geometry.
-                # This branch never validates or emits an executable order.
-                waiting_scalp = (
-                    str(trade_focus or "").upper() == "SCALP"
-                    and setup == "WAITING"
-                    and str(result.get("order_type") or "").upper() == "WAIT"
-                )
-                if waiting_scalp:
-                    conditional_result = dict(result)
-                    conditional_result["warnings"] = list(
-                        result.get("warnings") if isinstance(result.get("warnings"), list) else []
-                    )
-                    conditional_result["setup_status"] = "WAITING"
-                    conditional_result["order_type"] = "WAIT"
-                    _clear_levels(conditional_result)
-
-                    # A wider 0.80 ATR planning radius is confined to this
-                    # screenshot-anchored WAIT-only fallback. Normal live
-                    # pending-order validation retains its 0.65 ATR limit.
-                    max_conditional_distance = 0.80 * atr_15m
-                    derived = _derive_waiting_reference_levels(
-                        conditional_result,
-                        signal,
-                        screenshot_price,
-                        frame_15m,
-                        atr_15m,
-                        max_conditional_distance,
-                    )
-                    if derived:
-                        screenshot_reference_context = dict(market_context)
-                        screenshot_reference_context["status"] = "READY"
-                        screenshot_reference_context["reference_price"] = screenshot_price
-                        screenshot_reference_context["quote_bid"] = screenshot_price
-                        screenshot_reference_context["quote_ask"] = screenshot_price
-
-                        checked = validate_chart_analysis(
-                            conditional_result,
-                            screenshot_reference_context,
-                            trade_focus,
-                        )
-                        if (
-                            checked.get("market_validation_status") == "PASSED"
-                            and str(checked.get("signal") or "").upper() == signal
-                            and str(checked.get("setup_status") or "").upper() == "WAITING"
-                            and str(checked.get("order_type") or "").upper() == "WAIT"
-                            and all(_price(checked.get(key)) is not None for key in (
-                                "entry_price", "stop_price",
-                                "take_profit_1_price", "take_profit_2_price",
-                            ))
-                        ):
-                            difference = abs(screenshot_price - candle_reference)
-                            checked["observed_current_price"] = screenshot_price
-                            checked["market_reference_price"] = candle_reference
-                            checked["market_entry_reference_price"] = screenshot_price
-                            checked["market_screenshot_price"] = screenshot_price
-                            checked["market_candle_reference_price"] = candle_reference
-                            checked["market_data_status"] = "CANDLES_READY"
-                            checked["market_data_as_of"] = str(
-                                market_context.get("as_of") or frame_15m.get("as_of") or ""
-                            )
-                            checked["market_validation_status"] = "SCREENSHOT_CANDLE_CONDITIONAL"
-                            warnings = checked.get("warnings")
-                            if not isinstance(warnings, list):
-                                warnings = []
-                            mismatch_warning = (
-                                "PRICE-FEED MISMATCH — uploaded chart price {:.10g} differs from "
-                                "the last completed 15M close {:.10g} by {:.10g}. A fresh live "
-                                "quote is unavailable; do not treat either value as a broker quote."
-                            ).format(screenshot_price, candle_reference, difference)
-                            conditional_warning = (
-                                "SCREENSHOT-ANCHORED CONDITIONAL WAIT PLAN — NOT LIVE-VERIFIED "
-                                "AND NOT AN ORDER: entry distance uses the uploaded chart's "
-                                "displayed price; entry, stop and targets use confirmed completed "
-                                "15M structure and ATR. Recheck every level against the live "
-                                "broker chart before considering any order. This remains WAIT."
-                            )
-                            for warning in (mismatch_warning, conditional_warning):
-                                if warning not in warnings:
-                                    warnings.append(warning)
-                            checked["warnings"] = warnings
-                            reasons = checked.get("market_validation_reasons")
-                            if not isinstance(reasons, list):
-                                reasons = []
-                            reasons.extend([
-                                "Conditional entry, structural stop, TP1 and TP2 passed the independent completed-15M pivot, ATR-distance and minimum 1.50R checks.",
-                                "The uploaded chart price differs from the last completed 15M close by {:.10g}; no fresh live quote is available. Prices are screenshot-anchored planning references only.".format(difference),
-                                "No executable order is permitted from this fallback; order_type remains WAIT.",
-                            ])
-                            checked["market_validation_reasons"] = reasons
-                            checked["explanation"] = (
-                                str(checked.get("explanation") or "").strip()
-                                + " The chart price and completed-candle reference do not match, "
-                                "so these are screenshot-anchored conditional levels only, not "
-                                "a live-verified order."
-                            ).strip()
-                            return checked
-
-                return _withhold_pending_entry(
+                # A stale or mismatched chart cannot be used to publish
+                # directional conditional levels when the live quote is absent.
+                # Do not downgrade this into a screenshot-only order suggestion.
+                return _reject(
                     result,
-                    "The uploaded chart price does not agree with the latest completed 15M candle close while the live quote is unavailable. Refresh both charts before requesting levels.",
+                    "The uploaded chart price differs materially from the last completed 15M candle and no fresh live quote is available. No BUY/SELL plan or price levels are issued. Refresh the charts and run a new analysis.",
                     "CANDLE_ONLY_PRICE_MISMATCH",
                 )
 
@@ -1172,8 +1162,21 @@ def validate_chart_analysis(result, market_context, trade_focus):
     result["market_entry_reference_price"] = entry_reference
     result["market_atr_15m"] = atr_15m
     result["market_atr_4h"] = atr_4h
-    result["market_trend_4h"] = str(frame_4h.get("trend") or "RANGE")
-    result["market_trend_15m"] = str(frame_15m.get("trend") or "RANGE")
+    result["market_trend_4h"] = str(frame_4h.get("trend") or "RANGE").upper()
+    result["market_trend_15m"] = str(frame_15m.get("trend") or "RANGE").upper()
+    result["trend"] = "4H {} · 15M {}".format(
+        result["market_trend_4h"], result["market_trend_15m"]
+    )
+    result["higher_timeframe_context"] = {
+        "BULLISH": "4H BULLISH — broader market structure supports the upside.",
+        "BEARISH": "4H BEARISH — broader market structure supports the downside.",
+        "RANGE": "4H RANGE — no clear broad directional trend is confirmed.",
+    }.get(result["market_trend_4h"], "4H trend could not be classified.")
+    result["lower_timeframe_confirmation"] = {
+        "BULLISH": "15M BULLISH — completed candles show short-term upside structure.",
+        "BEARISH": "15M BEARISH — completed candles show short-term downside structure.",
+        "RANGE": "15M RANGE — no confirmed short-term direction; wait for a completed-candle trigger.",
+    }.get(result["market_trend_15m"], "15M trend could not be classified.")
 
     signal = str(result.get("signal") or "").upper()
     setup = str(result.get("setup_status") or "").upper()
@@ -1229,48 +1232,55 @@ def validate_chart_analysis(result, market_context, trade_focus):
                 warnings.append(neutral_note)
             result["warnings"] = warnings
         if trend_4h == opposite_trend:
-            # A 4H directional label is context, not an automatic veto for a
-            # scalp. A confirmed 15M trend reversal can be traded as a shorter-
-            # duration countertrend setup, provided there is no fresh, powerful
-            # 4H expansion candle still driving against it. Day trades remain
-            # subject to the stronger higher-timeframe alignment requirement.
+            # A countertrend scalp needs affirmative 15M evidence; a neutral
+            # RANGE label is not confirmation by itself. Day trades cannot use
+            # a ranging 15M chart to override a materially opposing 4H trend.
             if _has_powerful_opposing_expansion(frame_4h, signal, atr_4h):
                 return _reject(
                     result,
-                    "A fresh 4H expansion candle is strongly driving against the proposed direction; wait for that higher-timeframe impulse to weaken before taking the countertrend scalp.",
+                    "A fresh 4H expansion candle is strongly driving against the proposed direction. The countertrend setup is blocked until that impulse weakens.",
                     "HIGHER_TIMEFRAME_CONFLICT",
                 )
-            if trend_15m == "RANGE":
+
+            if trend_15m == "RANGE" and trade_focus == "SCALP":
+                edge_evidence = _range_edge_reversal_evidence(
+                    frame_15m, signal, current, execution_atr
+                )
+                if not edge_evidence.get("confirmed"):
+                    return _reject(
+                        result,
+                        "COUNTERTREND SCALP BLOCKED: 4H is {} and 15M is ranging. The latest completed 15M candles do not confirm a rejection at the {} 30% of the range. No directional setup is issued; wait for a completed-candle sweep/reclaim or rejection.".format(
+                            trend_4h, "lower" if signal == "BUY" else "upper"
+                        ),
+                        "COUNTERTREND_RANGE_NOT_CONFIRMED",
+                    )
                 warnings = result.get("warnings")
                 if not isinstance(warnings, list):
                     warnings = []
-                range_countertrend_note = (
-                    "HIGHER-TIMEFRAME COUNTERTREND RISK: 4H points the other way, "
-                    "but 15M is classified as ranging. This intraday setup is "
-                    "retained only for a confirmed range-edge reaction; avoid "
-                    "mid-range entries and require the stated 15M trigger."
-                )
-                if range_countertrend_note not in warnings:
-                    warnings.append(range_countertrend_note)
+                edge_note = (
+                    "COUNTERTREND SCALP — completed 15M candles confirm a {}-range-edge rejection, "
+                    "but 4H remains {}. This is a short-duration scalp only; wait for the stated "
+                    "entry trigger and cancel the idea if the edge fails."
+                ).format(edge_evidence.get("edge"), trend_4h)
+                if edge_note not in warnings:
+                    warnings.append(edge_note)
                 result["warnings"] = warnings
             elif trade_focus == "SCALP" and trend_15m == expected_trend:
                 warnings = result.get("warnings")
                 if not isinstance(warnings, list):
                     warnings = []
                 countertrend_scalp_note = (
-                    "COUNTERTREND SCALP RISK: the 4H trend opposes this setup, "
-                    "but completed 15M structure confirms the proposed direction. "
-                    "Treat it strictly as a short-duration scalp, use the validated "
-                    "15M invalidation and do not convert it into a day trade. "
-                    "The 4H bias is not directional confirmation."
-                )
+                    "COUNTERTREND SCALP RISK: 4H is {}, but completed 15M structure confirms {}. "
+                    "Treat this strictly as a short-duration scalp, use the validated 15M "
+                    "invalidation, and do not convert it into a day trade."
+                ).format(trend_4h, expected_trend)
                 if countertrend_scalp_note not in warnings:
                     warnings.append(countertrend_scalp_note)
                 result["warnings"] = warnings
             else:
                 return _reject(
                     result,
-                    "The 4H structure materially opposes the proposed direction. The 15M chart does not provide an aligned range or a confirmed countertrend scalp structure.",
+                    "The 4H structure materially opposes the proposed direction and 15M does not provide a confirmed aligned trend or an allowed countertrend scalp range-edge rejection.",
                     "HIGHER_TIMEFRAME_CONFLICT",
                 )
     else:

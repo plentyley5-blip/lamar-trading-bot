@@ -145,6 +145,52 @@ class ChartAnalysisDecisionTests(unittest.TestCase):
         self.assertEqual(result["take_profit_1"], "1.086")
         self.assertEqual(result["take_profit_2"], "1.09")
 
+    def test_verbose_price_descriptions_are_replaced_with_numeric_copyable_values(self):
+        result = self.parse(self.make_result(
+            setup_status="WAITING",
+            order_type="WAIT",
+            entry="Looking for entry near 3710 on a small 15M pullback to confirm support.",
+            stop_loss="3685, placed below the recent swing low structure.",
+            take_profit_1="3747.5, aligning with the previous minor resistance structure.",
+            take_profit_2="3770, targeting the start of the final bearish impulse.",
+            entry_price=3710.0,
+            stop_price=3685.0,
+            take_profit_1_price=3747.5,
+            take_profit_2_price=3770.0,
+            risk_reward="N/A",
+            duration="Short term intraday",
+        ), focus="SCALP")
+
+        self.assertEqual(result["entry"], "3710")
+        self.assertEqual(result["stop_loss"], "3685")
+        self.assertEqual(result["take_profit_1"], "3747.5")
+        self.assertEqual(result["take_profit_2"], "3770")
+        self.assertEqual(result["risk_reward"], "1:1.5")
+        self.assertEqual(result["trade_horizon"], "SCALP")
+        self.assertIn("SCALP", result["duration"])
+        self.assertIn("Not a multi-day hold", result["duration"])
+
+    def test_verbose_price_fields_are_blank_when_no_exact_numeric_price_exists(self):
+        result = self.parse(self.make_result(
+            setup_status="WAITING",
+            order_type="WAIT",
+            entry="Looking for entry near support.",
+            stop_loss="Placed below the recent swing low.",
+            take_profit_1="Aligning with resistance.",
+            take_profit_2="Targeting the next structure.",
+            entry_price=0,
+            stop_price=0,
+            take_profit_1_price=0,
+            take_profit_2_price=0,
+            risk_reward="N/A",
+        ), focus="SCALP")
+
+        self.assertEqual(result["entry"], "")
+        self.assertEqual(result["stop_loss"], "")
+        self.assertEqual(result["take_profit_1"], "")
+        self.assertEqual(result["take_profit_2"], "")
+        self.assertEqual(result["risk_reward"], "")
+
     def test_late_entry_can_offer_a_valid_second_chance_pending_limit(self):
         result = self.parse(self.make_result(
             signal="SELL",
