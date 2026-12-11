@@ -53,8 +53,10 @@ class RiskCalculatorValidationTests(unittest.TestCase):
         self.assertEqual(result["estimated_profit_at_tp1"], 20.0)
         self.assertEqual(result["estimated_profit_at_tp2"], 30.0)
         self.assertEqual(result["actual_estimated_risk_percent"], 1.0)
+        self.assertTrue(result["within_risk_budget"])
+        self.assertEqual(result["lot_size_type"], "risk_compliant")
 
-    def test_ten_dollar_account_does_not_force_minimum_lot_over_risk(self):
+    def test_ten_dollar_account_shows_minimum_lot_as_over_budget_reference(self):
         body = dict(self.body, account_equity=10, risk_percent=1)
         values = _validate_input(body)
         ai = {
@@ -65,10 +67,32 @@ class RiskCalculatorValidationTests(unittest.TestCase):
             "explanation": "Estimated standard lot loss is 1000 USD.",
         }
         result = _build_response(values, ai)
-        self.assertFalse(result["can_estimate"])
-        self.assertIsNone(result["recommended_lot_size"])
-        self.assertIsNone(result["estimated_cash_loss_at_stop"])
-        self.assertIn("minimum 0.01-lot", result["explanation"])
+        self.assertTrue(result["can_estimate"])
+        self.assertEqual(result["recommended_lot_size"], "0.01")
+        self.assertEqual(result["estimated_cash_loss_at_stop"], 10.0)
+        self.assertEqual(result["cash_risk_limit"], 0.1)
+        self.assertFalse(result["within_risk_budget"])
+        self.assertEqual(result["lot_size_type"], "minimum_volume_reference")
+        self.assertEqual(result["sizing_status"], "minimum_lot_exceeds_risk")
+        self.assertEqual(result["actual_estimated_risk_percent"], 100.0)
+        self.assertIn("NOT within your selected risk", result["explanation"])
+
+    def test_hundred_dollar_account_at_half_percent_still_shows_minimum_reference(self):
+        body = dict(self.body, account_equity=100, risk_percent=0.5)
+        values = _validate_input(body)
+        ai = {
+            "can_estimate": True,
+            "cash_loss_for_1_standard_lot": 1000.0,
+            "contract_assumption": "100,000 base units per standard lot",
+            "currency_conversion_assumption": "No conversion required; USD quote and account currency",
+        }
+        result = _build_response(values, ai)
+        self.assertTrue(result["can_estimate"])
+        self.assertEqual(result["recommended_lot_size"], "0.01")
+        self.assertEqual(result["cash_risk_limit"], 0.5)
+        self.assertEqual(result["estimated_cash_loss_at_stop"], 10.0)
+        self.assertFalse(result["within_risk_budget"])
+        self.assertEqual(result["actual_estimated_risk_percent"], 10.0)
 
     def test_invalid_ai_loss_is_not_used(self):
         values = _validate_input(self.body)
