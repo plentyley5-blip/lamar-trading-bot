@@ -124,6 +124,117 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(result["take_profit_1"], "")
         self.assertTrue(any("DIRECTIONAL READ ONLY" in item for item in result["warnings"]))
 
+    def test_waiting_screenshot_plan_retains_exact_levels_when_provider_is_unavailable(self):
+        result = buy_result(
+            setup_status="WAITING",
+            order_type="WAIT",
+            observed_current_price=1.1000,
+            entry_price=1.0995,
+            stop_price=1.0985,
+            take_profit_1_price=1.1011,
+            take_profit_2_price=0,
+            entry="N/A",
+            stop_loss="N/A",
+            take_profit_1="N/A",
+            take_profit_2="N/A",
+            risk_reward="N/A",
+        )
+        checked = validate_chart_analysis(result, {
+            "status": "UNAVAILABLE",
+            "message": "Provider did not return a fresh quote.",
+        }, "SCALP")
+
+        self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["setup_status"], "WAITING")
+        self.assertEqual(checked["order_type"], "WAIT")
+        self.assertEqual(checked["market_validation_status"], "SCREENSHOT_CONDITIONAL_ONLY")
+        self.assertEqual(checked["entry"], "1.0995")
+        self.assertEqual(checked["stop_loss"], "1.0985")
+        self.assertEqual(checked["take_profit_1"], "1.1011")
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.102)
+        self.assertEqual(checked["risk_reward"], "1:1.6")
+        self.assertTrue(any("SCREENSHOT-ONLY CONDITIONAL PLAN" in item for item in checked["warnings"]))
+
+    def test_waiting_sell_screenshot_plan_retains_exact_levels_when_provider_is_unavailable(self):
+        result = buy_result(
+            signal="SELL",
+            setup_status="WAITING",
+            order_type="WAIT",
+            observed_current_price=1.1000,
+            entry_price=1.1005,
+            stop_price=1.1015,
+            take_profit_1_price=1.0989,
+            take_profit_2_price=1.0980,
+            entry="N/A",
+            stop_loss="N/A",
+            take_profit_1="N/A",
+            take_profit_2="N/A",
+            risk_reward="N/A",
+        )
+        checked = validate_chart_analysis(result, {
+            "status": "UNAVAILABLE",
+            "message": "Provider did not return a fresh quote.",
+        }, "SCALP")
+
+        self.assertEqual(checked["signal"], "SELL")
+        self.assertEqual(checked["setup_status"], "WAITING")
+        self.assertEqual(checked["order_type"], "WAIT")
+        self.assertEqual(checked["market_validation_status"], "SCREENSHOT_CONDITIONAL_ONLY")
+        self.assertEqual(checked["entry"], "1.1005")
+        self.assertEqual(checked["stop_loss"], "1.1015")
+        self.assertEqual(checked["take_profit_1"], "1.0989")
+        self.assertEqual(checked["take_profit_2"], "1.098")
+        self.assertEqual(checked["risk_reward"], "1:1.6")
+
+    def test_provider_outage_clears_incomplete_or_invalid_waiting_levels(self):
+        incomplete = buy_result(
+            setup_status="WAITING",
+            order_type="WAIT",
+            entry_price=1.0995,
+            stop_price=0,
+            take_profit_1_price=1.1011,
+            entry="N/A",
+            stop_loss="N/A",
+            take_profit_1="N/A",
+        )
+        checked_incomplete = validate_chart_analysis(incomplete, {
+            "status": "UNAVAILABLE",
+            "message": "Provider outage.",
+        }, "SCALP")
+        self.assertEqual(checked_incomplete["market_validation_status"], "DIRECTIONAL_ONLY_UNAVAILABLE")
+        self.assertEqual(checked_incomplete["entry"], "")
+
+        poor_rr = buy_result(
+            setup_status="WAITING",
+            order_type="WAIT",
+            observed_current_price=1.1000,
+            entry_price=1.0995,
+            stop_price=1.0985,
+            take_profit_1_price=1.1005,
+        )
+        checked_rr = validate_chart_analysis(poor_rr, {
+            "status": "UNAVAILABLE",
+            "message": "Provider outage.",
+        }, "SCALP")
+        self.assertEqual(checked_rr["market_validation_status"], "DIRECTIONAL_ONLY_UNAVAILABLE")
+        self.assertEqual(checked_rr["entry"], "")
+
+    def test_provider_outage_does_not_retain_waiting_entry_that_has_already_been_crossed(self):
+        result = buy_result(
+            setup_status="WAITING",
+            order_type="WAIT",
+            observed_current_price=1.0990,
+            entry_price=1.0995,
+            stop_price=1.0985,
+            take_profit_1_price=1.1011,
+        )
+        checked = validate_chart_analysis(result, {
+            "status": "UNAVAILABLE",
+            "message": "Provider outage.",
+        }, "SCALP")
+        self.assertEqual(checked["market_validation_status"], "DIRECTIONAL_ONLY_UNAVAILABLE")
+        self.assertEqual(checked["entry"], "")
+
     def test_unsupported_market_is_not_misrepresented_as_validated(self):
         result = validate_chart_analysis(
             buy_result(),
