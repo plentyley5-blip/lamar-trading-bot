@@ -1387,15 +1387,6 @@ def validate_chart_analysis(result, market_context, trade_focus):
         return _reject(result, "TP2 must be farther in the trade direction than TP1.", "INVALID_TARGET_SEQUENCE")
 
     risk = abs(entry - stop)
-    target2, scalp_tp2_ok = _cap_scalp_tp2(
-        result, signal, trade_focus, entry, stop, target, target2
-    )
-    if not scalp_tp2_ok:
-        return _reject(
-            result,
-            "TP1 leaves no room for a later TP2 within the 2.00R SCALP target limit. A farther second target is not issued.",
-            "SCALP_TP2_WINDOW_EXCEEDED",
-        )
     reward = abs(target - entry)
     ratio = reward / risk if risk > 0 else 0
 
@@ -1509,6 +1500,18 @@ def validate_chart_analysis(result, market_context, trade_focus):
                 ratio, _MIN_REWARD_RISK
             ),
             "POOR_RISK_REWARD",
+        )
+
+    # Apply the scalp target window only after structural stop and volatility
+    # checks so a more important safety rejection is never masked by TP2.
+    target2, scalp_tp2_ok = _cap_scalp_tp2(
+        result, signal, trade_focus, entry, stop, target, target2
+    )
+    if not scalp_tp2_ok:
+        return _reject(
+            result,
+            "TP1 leaves no room for a later TP2 within the 2.00R SCALP target limit. A farther second target is not issued.",
+            "SCALP_TP2_WINDOW_EXCEEDED",
         )
 
     # A buy is triggered on the ask and a sell on the bid when supplied.
