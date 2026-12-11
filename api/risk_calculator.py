@@ -151,49 +151,64 @@ def _json_text_from_gemini(data):
 
 
 def _ask_gemini(values):
+    """Ask Gemini for the per-standard-lot stop exposure under explicit retail assumptions.
+
+    The model does not choose the final lot size. The server calculates that
+    deterministically from the user's cash-risk budget and rounds DOWN to 0.01.
+    """
     key = api_key()
     data = values
-    prompt = f"""You are LM Analyzer's conservative, educational position-sizing assistant. Do not execute orders or make guarantees.
+    prompt = f"""You are LM Analyzer's conservative instrument contract and position-risk estimator.
+This calculation is AI-assisted and READ-ONLY. Do not execute a trade and do not claim broker data is available.
 
-Calculate an ESTIMATED lot size for this trade setup. Use a conservative risk budget, already capped by the user at {data['risk_percent']:.4f}% of equity = {data['cash_risk_limit']:.8f} {data['account_currency']}. Do not exceed that cash-risk budget. The preferred size must be rounded DOWN (never up) to a commonly used volume step. If the size would be below minimum trade volume, or the contract size/conversion cannot be reasonably estimated, return can_estimate=false and recommended_lot_size=0. Never invent a claim that broker-specific details are known.
+Your task is to estimate the CASH LOSS in the user's ACCOUNT CURRENCY if exactly 1.00 standard lot of the stated instrument is opened at entry and stopped at stop-loss. You must estimate the loss from the instrument's standard retail contract economics, not choose the final lot size.
 
-Inputs:
+USER INPUTS
 - Instrument: {data['instrument']}
 - Direction: {data['direction']}
 - Account equity: {data['account_equity']:.8f} {data['account_currency']}
-- Maximum planned risk: {data['risk_percent']:.4f}% = {data['cash_risk_limit']:.8f} {data['account_currency']}
+- User risk allowance: {data['risk_percent']:.4f}% = {data['cash_risk_limit']:.8f} {data['account_currency']}
 - Entry: {data['entry']:.10f}
-- Stop-loss: {data['stop_loss']:.10f}
-- Take-profit 1: {data['take_profit_1']:.10f}
-- Take-profit 2: {('not provided' if data['take_profit_2'] is None else format(data['take_profit_2'], '.10f'))}
+- Stop loss: {data['stop_loss']:.10f}
+- TP1: {data['take_profit_1']:.10f}
+- TP2: {('not supplied' if data['take_profit_2'] is None else format(data['take_profit_2'], '.10f'))}
+- Stop distance: {abs(data['entry'] - data['stop_loss']):.10f}
 
-Method:
-- Use standard retail Forex contract size of 100,000 base currency units per standard lot only where appropriate.
-- Typical XAUUSD often uses 100 troy ounces per lot and XAGUSD often uses 5,000 troy ounces, but brokers vary; disclose this assumption.
-- BTCUSD/ETHUSD contract sizes vary significantly across brokers; only estimate if you can explicitly state the assumption and whether conversion is reliable. Otherwise return can_estimate=false.
-- For FX pairs whose quote currency differs from the account currency, conversion impacts loss. Do not pretend to know a live conversion quote. Use a reasonable conventional estimate only when the currency conversion is reliable; disclose it. If you cannot, return can_estimate=false.
-- Calculate stop-loss risk based on the distance from entry to stop, instrument contract economics, and account-currency conversion. Account risk must never exceed the cash-risk limit. When in doubt, choose no estimate.
-- Reward/risk ratios are computed from the supplied prices and should match: abs(TP-entry)/abs(entry-SL).
-- The app is not connected to the user's broker. Do not claim the result is exact or that it accounts for the broker's leverage, margin, spread, commissions, swaps, slippage, gaps or volume limits.
+CONTRACT ASSUMPTIONS
+1. Major/minor Forex pairs: normally 100,000 base-currency units per 1.00 standard lot.
+2. XAUUSD: a common retail CFD assumption is 100 troy ounces per 1.00 lot.
+3. XAGUSD: a common retail CFD assumption is 5,000 troy ounces per 1.00 lot.
+4. BTCUSD/ETHUSD and non-standard symbols: contract units vary widely. Only estimate if you can name a clear, plausible retail contract-unit assumption; otherwise set can_estimate=false.
+5. For non-USD account currencies or FX pairs where quote currency differs from account currency, account-currency conversion is required. Use only a reasonable indicative conversion when you can state it. Do not present it as a live quote. If conversion cannot be estimated responsibly, set can_estimate=false.
+6. Do not pretend these assumptions are the user's exact broker contract. Broker specifications can differ.
 
-Return JSON only with these fields:
-{{
-  "can_estimate": boolean,
-  "recommended_lot_size": number,
-  "estimated_cash_loss_at_stop": number or null,
-  "explanation": "short plain-language explanation",
-  "assumptions": "explicit contract size and any conversion assumptions used; if cannot estimate, explain missing specification",
-  "warning": "short warning to verify the broker symbol specification"
-}}
+CALCULATION
+- Estimate the cash loss for 1.00 lot from entry to stop in the account currency, including any conversion assumption.
+- Return that value as cash_loss_for_1_standard_lot.
+- The server, not you, will calculate the final volume as:
+  floor((cash risk budget / cash_loss_for_1_standard_lot) / 0.01) * 0.01
+- Never force the result up to 0.01. If even 0.01 standard lot would exceed the user's risk allowance, the server will return NO SAFE LOT SIZE.
+- The server calculates TP cash estimates from the locked price distances and the same per-lot loss basis. Do not invent separate TP money values.
+- Check that the stop-loss side and trade direction are coherent. If not, set can_estimate=false.
 
-If you cannot safely estimate, use can_estimate=false and recommended_lot_size=0. Do not return multiple options or a lot-size range. Do not increase the size to satisfy a broker minimum."""
+Return JSON only:
+{
+  "can_estimate": true or false,
+  "cash_loss_for_1_standard_lot": positive number or null,
+  "contract_assumption": "specific contract units per 1.00 standard lot",
+  "currency_conversion_assumption": "conversion used, or not required",
+  "explanation": "concise explanation of the contract estimate",
+  "warning": "short plain-language warning that this is not a live broker quote"
+}
+
+Be conservative. Do not return a recommended_lot_size. Do not assume the account has an MT5 connection. Do not request or use live MT5 data."""
 
     payload = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {
             "responseMimeType": "application/json",
-            "temperature": 0.1,
-            "maxOutputTokens": 900,
+            "temperature": 0.0,
+            "maxOutputTokens": 700,
         },
     }
     request = urllib.request.Request(
@@ -204,13 +219,8 @@ If you cannot safely estimate, use can_estimate=false and recommended_lot_size=0
     )
     try:
         with urllib.request.urlopen(request, timeout=MAX_TIMEOUT_SECONDS) as response:
-            data = json.loads(response.read().decode("utf-8", errors="replace"))
+            response_data = json.loads(response.read().decode("utf-8", errors="replace"))
     except urllib.error.HTTPError as exc:
-        detail = ""
-        try:
-            detail = exc.read().decode("utf-8", errors="replace")
-        except Exception:
-            pass
         if exc.code == 429:
             raise RuntimeError("The AI risk calculator has reached its request limit. Please try again later.") from exc
         if exc.code in (401, 403):
@@ -221,67 +231,114 @@ If you cannot safely estimate, use can_estimate=false and recommended_lot_size=0
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RuntimeError("The AI service returned an invalid response. Please try again.") from exc
 
-    if not isinstance(data, dict):
+    if not isinstance(response_data, dict):
         raise RuntimeError("The AI service returned an invalid response. Please try again.")
-    return _json_text_from_gemini(data)
+    return _json_text_from_gemini(response_data)
+
 
 
 def _build_response(values, ai):
+    """Validate AI contract economics and calculate volume on the server."""
     can_estimate = ai.get("can_estimate") is True
     try:
-        lot = float(ai.get("recommended_lot_size", 0) or 0)
-    except (TypeError, ValueError):
-        lot = 0.0
-    try:
-        estimated_loss = ai.get("estimated_cash_loss_at_stop")
-        estimated_loss = None if estimated_loss is None else float(estimated_loss)
-    except (TypeError, ValueError):
-        estimated_loss = None
+        loss_per_lot = float(ai.get("cash_loss_for_1_standard_lot"))
+    except (TypeError, ValueError, OverflowError):
+        loss_per_lot = float("nan")
 
-    # Refuse malformed, non-positive or unexpectedly large AI outputs. A lot
-    # estimate without its estimated stop-loss cash exposure is not sufficient
-    # to verify the stated risk budget, so suppress it instead of guessing.
-    if not math.isfinite(lot) or lot <= 0 or lot > 1000:
-        can_estimate = False
-    if estimated_loss is None or not math.isfinite(estimated_loss) or estimated_loss < 0 or estimated_loss > values["cash_risk_limit"] * 1.05:
+    if not math.isfinite(loss_per_lot) or loss_per_lot <= 0 or loss_per_lot > 1_000_000_000_000:
         can_estimate = False
 
-    # Standard retail volume steps are commonly 0.01 lots, but the broker's
-    # symbol specification must still be checked. Always round down, never up.
-    if can_estimate:
-        lot = math.floor(lot * 100.0 + 1e-10) / 100.0
-        if lot < 0.01:
-            can_estimate = False
-    if not can_estimate:
-        lot_value = None
+    # The model estimates the monetary loss for 1.00 lot. The backend controls
+    # the final volume: default retail increment is 0.01 and rounding is DOWN.
+    # This protects the user's chosen cash-risk budget from model over-sizing.
+    raw_lots = (
+        values["cash_risk_limit"] / loss_per_lot
+        if can_estimate and loss_per_lot > 0
+        else 0.0
+    )
+    if not math.isfinite(raw_lots) or raw_lots <= 0:
+        can_estimate = False
+        lots = 0.0
     else:
-        lot_value = f"{lot:.2f}".rstrip("0").rstrip(".")
+        lots = math.floor(raw_lots * 100.0 + 1e-10) / 100.0
+        lots = min(lots, 1000.0)
+
+    estimated_loss = lots * loss_per_lot if can_estimate and lots >= 0.01 else None
+    if estimated_loss is None or not math.isfinite(estimated_loss) or estimated_loss <= 0:
+        can_estimate = False
+    if can_estimate and estimated_loss > values["cash_risk_limit"] + max(1e-8, values["cash_risk_limit"] * 1e-8):
+        can_estimate = False
+
+    if can_estimate:
+        lot_value = f"{lots:.2f}".rstrip("0").rstrip(".")
         if not lot_value:
             lot_value = "0"
+    else:
+        lot_value = None
+        lots = 0.0
+        estimated_loss = None
+
+    rr1 = _risk_reward(values["entry"], values["stop_loss"], values["take_profit_1"])
+    rr2 = _risk_reward(values["entry"], values["stop_loss"], values["take_profit_2"])
+    estimated_tp1 = estimated_loss * rr1 if can_estimate and rr1 is not None else None
+    estimated_tp2 = estimated_loss * rr2 if can_estimate and rr2 is not None else None
+
+    contract_assumption = str(ai.get("contract_assumption", "")).strip()[:500]
+    conversion_assumption = str(ai.get("currency_conversion_assumption", "")).strip()[:500]
+    assumptions = "Contract assumption: " + (contract_assumption or "not supplied by the AI model.")
+    if conversion_assumption:
+        assumptions += " Currency conversion: " + conversion_assumption
 
     explanation = str(ai.get("explanation", "")).strip()[:900]
-    assumptions = str(ai.get("assumptions", "")).strip()[:1200]
+    if not can_estimate and ai.get("can_estimate") is True:
+        explanation = (
+            "The estimated risk budget cannot support the common minimum 0.01-lot increment, "
+            "or the AI contract estimate failed validation. No lot size is recommended. "
+            "Do not round up beyond your selected risk."
+        )
+    elif not can_estimate:
+        explanation = explanation or (
+            "The AI could not establish a responsible standard contract or account-currency estimate. "
+            "No lot size is recommended."
+        )
+    elif not explanation:
+        explanation = (
+            "The AI estimated the standard-lot stop exposure and the server calculated a volume "
+            "that stays within your selected cash-risk budget."
+        )
+
     warning = str(ai.get("warning", "")).strip()[:800] or (
-        "This is an AI estimate using typical assumptions. Confirm contract size, tick value, minimum volume, margin and account-currency conversion in your broker's symbol specification before using it."
+        "This is an AI estimate based on common retail contract assumptions, not live broker data. "
+        "Actual contract size, account-currency conversion, spread, commission, swaps, slippage, "
+        "gaps and volume rules may differ. Verify your broker's contract specification before placing an order. "
+        "LM Analyzer does not execute this trade."
     )
-    if not explanation:
-        explanation = "The estimate depends on the contract assumptions shown below; verify them with your broker before using the lot size."
-    if not assumptions:
-        assumptions = "The AI did not provide complete contract assumptions. Do not rely on an unverified lot-size figure."
+    if can_estimate:
+        warning = (
+            warning + " The calculation assumes a 0.01-lot volume increment; your broker may use a different "
+            "minimum or step and can reject the suggested volume."
+        )[:1000]
+
+    cash_risk = values["cash_risk_limit"]
     return {
         "can_estimate": can_estimate,
         "recommended_lot_size": lot_value,
-        "estimated_cash_loss_at_stop": round(estimated_loss, 4) if can_estimate and estimated_loss is not None else None,
+        "estimated_cash_loss_at_stop": round(estimated_loss, 4) if estimated_loss is not None else None,
+        "estimated_profit_at_tp1": round(estimated_tp1, 4) if estimated_tp1 is not None else None,
+        "estimated_profit_at_tp2": round(estimated_tp2, 4) if estimated_tp2 is not None else None,
+        "estimated_cash_loss_for_1_standard_lot": round(loss_per_lot, 6) if math.isfinite(loss_per_lot) and loss_per_lot > 0 else None,
         "account_equity": round(values["account_equity"], 4),
         "account_currency": values["account_currency"],
         "risk_percent": values["risk_percent"],
-        "cash_risk_limit": round(values["cash_risk_limit"], 4),
-        "risk_reward_tp1": _risk_reward(values["entry"], values["stop_loss"], values["take_profit_1"]),
-        "risk_reward_tp2": _risk_reward(values["entry"], values["stop_loss"], values["take_profit_2"]),
+        "cash_risk_limit": round(cash_risk, 4),
+        "actual_estimated_risk_percent": round((estimated_loss / values["account_equity"]) * 100.0, 4) if estimated_loss is not None else None,
+        "risk_reward_tp1": rr1,
+        "risk_reward_tp2": rr2,
+        "volume_step_assumption": 0.01,
         "explanation": explanation,
         "assumptions": assumptions,
         "warning": warning,
-        "mode": "estimate_only",
+        "mode": "ai_estimate_only",
     }
 
 
