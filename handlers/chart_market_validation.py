@@ -775,7 +775,7 @@ def _validate_screenshot_only(result, market_context):
     risk = abs(entry - stop)
     ratio = abs(target - entry) / risk if risk > 0 else 0.0
     if ratio + _REWARD_RISK_EPSILON < _MIN_REWARD_RISK:
-        return _reject(result, "TP1 offers less than 1.25 reward-to-risk based on the exact proposed prices.", "POOR_RISK_REWARD")
+        return _reject(result, "TP1 offers less than 1.50 reward-to-risk based on the exact proposed prices.", "POOR_RISK_REWARD")
 
     distance = abs(entry - current)
     if order_type == "MARKET" and distance > 0.30 * risk:
