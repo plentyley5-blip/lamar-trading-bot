@@ -106,6 +106,10 @@
       "destination": "/api/router?route=mt5_trader"
     },
     {
+      "source": "/api/risk_calculator",
+      "destination": "/api/router?route=risk_calculator"
+    },
+    {
       "source": "/api/trader_stats",
       "destination": "/api/router?route=trader_stats"
     },
