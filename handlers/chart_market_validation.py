@@ -652,6 +652,94 @@ def _derive_waiting_reference_levels(result, signal, current, swing, atr, max_pe
     result["warnings"] = warnings
     return True
 
+def _retain_screenshot_waiting_levels(result, provider_message):
+    """Preserve only a complete, arithmetically valid screenshot-based WAIT plan.
+
+    This is a deliberate fallback for provider outages. It cannot verify live
+    price, spreads, ATR or current candles, so it never returns an executable
+    MARKET/LIMIT/STOP instruction. Missing or invalid core prices still fail
+    closed and are cleared by the caller.
+    """
+    signal = str(result.get("signal") or "").upper()
+    setup = str(result.get("setup_status") or "").upper()
+    order_type = str(result.get("order_type") or "").upper()
+    if signal not in {"BUY", "SELL"} or setup != "WAITING" or order_type != "WAIT":
+        return False
+
+    current = _price(result.get("observed_current_price"))
+    entry = _price(result.get("entry_price"))
+    stop = _price(result.get("stop_price"))
+    target = _price(result.get("take_profit_1_price"))
+    target2 = _price(result.get("take_profit_2_price"))
+    if None in (current, entry, stop, target):
+        return False
+
+    if signal == "BUY":
+        if not (stop < entry < target and entry < current):
+            return False
+    else:
+        if not (target < entry < stop and entry > current):
+            return False
+
+    risk = abs(entry - stop)
+    if risk <= 0:
+        return False
+
+    entry_distance = abs(current - entry)
+    if entry_distance > 2.0 * risk:
+        return False
+
+    if target2 is None:
+        target2 = entry + (2.5 * risk if signal == "BUY" else -2.5 * risk)
+    if not (target2 > target if signal == "BUY" else target2 < target):
+        return False
+
+    ratio = abs(target - entry) / risk
+    if ratio + _REWARD_RISK_EPSILON < _MIN_REWARD_RISK:
+        return False
+
+    # Keep every human-readable display field aligned with the numeric values
+    # used in the checks. A stale string such as "N/A" must not survive.
+    result.update({
+        "setup_status": "WAITING",
+        "order_type": "WAIT",
+        "entry": format(entry, ".10g"),
+        "stop_loss": format(stop, ".10g"),
+        "take_profit_1": format(target, ".10g"),
+        "take_profit_2": format(target2, ".10g"),
+        "entry_price": entry,
+        "stop_price": stop,
+        "take_profit_1_price": target,
+        "take_profit_2_price": target2,
+        "risk_reward": "1:{:.2f}".format(ratio).rstrip("0").rstrip("."),
+    })
+
+    warnings = result.get("warnings")
+    if not isinstance(warnings, list):
+        warnings = []
+    warning = (
+        "SCREENSHOT-ONLY CONDITIONAL PLAN — NOT LIVE-VERIFIED AND NOT AN ORDER: "
+        "these exact levels passed directional price geometry and the 1.50R "
+        "minimum using the uploaded chart values only. Twelve Data candles, "
+        "ATR, spread and a fresh broker quote were unavailable. Wait for the "
+        "stated 15M pullback/continuation confirmation; recheck every level "
+        "against the live broker chart before considering any order."
+    )
+    if warning not in warnings:
+        warnings.append(warning)
+    result["warnings"] = warnings
+    result["market_validation_status"] = "SCREENSHOT_CONDITIONAL_ONLY"
+    result["market_validation_reasons"] = [
+        "Provider unavailable: conditional levels were retained from the uploaded chart only after exact price geometry, entry-distance and minimum reward-to-risk checks.",
+        str(provider_message or "Independent market reference data is unavailable.")[:220],
+    ]
+    result["explanation"] = (
+        str(result.get("explanation") or "").strip()
+        + " Conditional prices are screenshot-derived only and are not verified against a live market feed or broker quote."
+    ).strip()
+    return True
+
+
 def _validate_screenshot_only(result, market_context):
     """Conservative fallback for instruments absent from the configured OHLC feed.
 
@@ -940,9 +1028,14 @@ def validate_chart_analysis(result, market_context, trade_focus):
         signal = str(result.get("signal") or "").upper()
         setup = str(result.get("setup_status") or "").upper()
         if signal in {"BUY", "SELL"} and setup in {"READY", "WAITING", "LATE ENTRY"}:
-            # A provider outage must not erase a valid screenshot-based
-            # directional read or turn its confidence into zero. It only
-            # prevents price verification and executable order construction.
+            # A complete WAITING chart plan may retain exact screenshot-derived
+            # conditional levels when the independent provider is unavailable.
+            # This remains WAIT only: no live verification and no executable order.
+            if _retain_screenshot_waiting_levels(result, message):
+                return result
+
+            # Without a complete, geometrically valid screenshot plan, preserve
+            # the directional read but fail closed on every price field.
             result["setup_status"] = "WAITING"
             result["order_type"] = "WAIT"
             _clear_levels(result)
@@ -951,8 +1044,9 @@ def validate_chart_analysis(result, market_context, trade_focus):
                 warnings = []
             warning = (
                 "DIRECTIONAL READ ONLY — independent market data is unavailable. "
-                "The chart-based direction is retained, but exact levels and any "
-                "executable order are withheld until a fresh quote and candle feed return."
+                "A complete, valid screenshot-only conditional price plan was not "
+                "available, so exact levels and any executable order are withheld "
+                "until readable prices and independent market data return."
             )
             if warning not in warnings:
                 warnings.append(warning)
