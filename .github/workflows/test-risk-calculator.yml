@@ -1,0 +1,22 @@
+name: AI risk calculator tests
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+
+jobs:
+  risk-calculator-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run AI risk calculator tests
+        run: python -m unittest discover -s tests -p "test_risk_calculator.py" -v

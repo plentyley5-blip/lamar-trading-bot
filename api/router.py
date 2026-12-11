@@ -8,6 +8,8 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from api import risk_calculator
+
 from handlers import (
     analysis_history, analysis_submit, analysis_status, analysis_worker, analysis_setup_action, market_candles,
     analyze, auth, community, delete_account, health, market_quotes,
@@ -43,6 +45,7 @@ HANDLERS = {
         "subscription_status": subscription_status,
         "support_chat": support_chat,
         "mt5_trader": mt5_trader,
+        "risk_calculator": risk_calculator,
         "trader_stats": trader_stats,
         "trader_tools": trader_tools,
         "app_release_announcement": app_release_announcement,
