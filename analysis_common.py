@@ -1671,13 +1671,18 @@ def create_background_response(
             "responseJsonSchema":
                 OUTPUT_SCHEMA,
 
+            # The output budget includes Gemini 3.5's internal thinking tokens.
+            # This endpoint has a large, schema-constrained multimodal response;
+            # the previous 3,200-token cap could truncate the JSON before its
+            # closing brace. Keep thinking bounded and reserve enough output
+            # budget for the complete structured analysis.
             "thinkingConfig": {
                 "thinkingLevel":
-                    "medium",
+                    "low",
             },
 
             "maxOutputTokens":
-                3200,
+                8192,
         },
     }
 
@@ -2109,9 +2114,41 @@ def parse_completed_response(
         )
 
     except json.JSONDecodeError as exc:
-
+        candidates = (
+            response_data.get("candidates", [])
+            if isinstance(response_data, dict)
+            else []
+        )
+        candidate = candidates[0] if isinstance(candidates, list) and candidates else {}
+        finish_reason = (
+            str(candidate.get("finishReason", "")).strip()
+            if isinstance(candidate, dict)
+            else ""
+        )
+        usage = (
+            response_data.get("usageMetadata", {})
+            if isinstance(response_data, dict)
+            else {}
+        )
+        total_tokens = (
+            usage.get("totalTokenCount")
+            if isinstance(usage, dict)
+            else None
+        )
+        diagnostic = (
+            "Gemini stopped before completing its structured JSON response"
+            if finish_reason == "MAX_TOKENS"
+            else "Gemini returned malformed structured JSON"
+        )
+        details = []
+        if finish_reason:
+            details.append("finish reason=" + finish_reason)
+        if total_tokens is not None:
+            details.append("total tokens=" + str(total_tokens))
+        details.append("response characters=" + str(len(text)))
         raise RuntimeError(
-            "Gemini returned invalid analysis JSON."
+            diagnostic + " (" + ", ".join(details) + "). "
+            "Retry the analysis; no trade result was accepted."
         ) from exc
 
     if not isinstance(
