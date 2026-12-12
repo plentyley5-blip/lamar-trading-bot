@@ -1678,7 +1678,7 @@ def create_background_response(
             # budget for the complete structured analysis.
             "thinkingConfig": {
                 "thinkingLevel":
-                    "low",
+                    "medium",
             },
 
             "maxOutputTokens":
