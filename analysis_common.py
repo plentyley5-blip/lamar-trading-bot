@@ -2241,27 +2241,19 @@ def parse_completed_response(
         )
 
     # The model's status flag is advisory only. The normalized server-side
-    # comparison above is authoritative: ignore a model-reported MISMATCH when
-    # all readable chart tickers match the selected instrument after normalization.
+    # comparison above is authoritative: a false MISMATCH caused only by
+    # punctuation or separators must not block a chart whose ticker matches.
     if mismatches:
-        if mismatches:
-            details = "; ".join(
-                timeframe + " chart shows " + detected
-                for timeframe, detected in mismatches
-            )
-            raise RuntimeError(
-                "Instrument mismatch: you selected "
-                + selected_instrument
-                + ", but the uploaded "
-                + details
-                + ". Select the correct instrument or upload matching charts. "
-                  "No analysis was generated."
-            )
+        details = "; ".join(
+            timeframe + " chart shows " + detected
+            for timeframe, detected in mismatches
+        )
         raise RuntimeError(
-            "Instrument mismatch: Gemini detected that at least one uploaded "
-            "chart does not match the selected "
+            "Instrument mismatch: you selected "
             + selected_instrument
-            + ". Please check the 4H, 15M, and optional chart uploads. "
+            + ", but the uploaded "
+            + details
+            + ". Select the correct instrument or upload matching charts. "
               "No analysis was generated."
         )
 
