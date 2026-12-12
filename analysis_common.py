@@ -87,6 +87,16 @@ the visible ticker/symbol from every supplied chart screenshot.
 The user-selected instrument is NOT proof of what is shown in the image.
 Never assume the chart matches the selected instrument.
 
+SYMBOL FORMATTING NORMALIZATION:
+Ticker formatting may differ between the app's instrument ID and the broker's
+chart label. Before deciding whether two symbols are different, compare their
+uppercase alphanumeric characters after ignoring spaces, underscores, dots,
+hyphens, slashes, and other punctuation. For example,
+"BOOM_1000_INDEX" and "BOOM 1000 INDEX" are the same instrument.
+"Volatility_75_Index" and "Volatility 75 Index" are the same instrument.
+This removes formatting only; every letter and digit must still match.
+Never treat different index numbers, currency pairs, or instrument names as equal.
+
 Check these images separately:
 - Required 4H chart
 - Required 15M chart
@@ -1602,9 +1612,12 @@ def create_background_response(
         "Independently read the visible ticker from each supplied screenshot; "
         "never assume it matches the selected instrument.\n"
         "Compare the 4H, 15M, and every supplied optional chart against the "
-        "selected instrument.\n"
-        "If any chart differs, set chart_instrument_status=MISMATCH and do not "
-        "analyse the trade. If any supplied chart ticker is unclear, set "
+        "selected instrument. Compare symbols case-insensitively after removing "
+        "spaces, underscores, dots, hyphens, slashes and punctuation; for example, "
+        "BOOM_1000_INDEX equals BOOM 1000 INDEX. All letters and digits must still "
+        "match exactly, so different instrument names or index numbers are mismatches.\n"
+        "If any chart differs after this normalization, set chart_instrument_status=MISMATCH "
+        "and do not analyse the trade. If any supplied chart ticker is unclear, set "
         "chart_instrument_status=UNREADABLE and do not analyse the trade.\n"
         "Return only the ticker code in each detected_*_instrument field; "
         "use NONE only when that optional timeframe image was not supplied.\n"
@@ -2163,9 +2176,22 @@ def parse_completed_response(
     # Do not trust the selected instrument echoed by the model. Independently
     # validate the chart-identity fields before accepting any trade signal.
     selected_instrument = _clean_string(instrument).upper()
-    check_status = _clean_string(result.get("chart_instrument_status")).upper()
-    if check_status not in {"MATCH", "MISMATCH", "UNREADABLE"}:
-        check_status = "UNREADABLE"
+
+    def _symbol_key(value):
+        # Broker chart labels commonly replace underscores in app IDs with
+        # spaces, dots, or hyphens. Compare identity, not presentation.
+        return "".join(
+            character
+            for character in _clean_string(value).upper()
+            if character.isalnum()
+        )
+
+    selected_symbol_key = _symbol_key(selected_instrument)
+    if not selected_symbol_key:
+        raise RuntimeError(
+            "The selected instrument identifier is empty or invalid. "
+            "Please select the instrument again."
+        )
 
     supplied_optional = {
         str(value).strip().upper()
@@ -2193,15 +2219,19 @@ def parse_completed_response(
             unreadable.append(timeframe)
             continue
 
-        compact = "".join(character for character in detected if character.isalnum())
+        detected_symbol_key = _symbol_key(detected)
         # Broker suffixes such as EURUSDm or EURUSDpro are acceptable only
-        # when the complete selected ticker is the leading symbol.
-        if compact.startswith(selected_instrument) and len(compact) <= len(selected_instrument) + 5:
-            compact = selected_instrument
-        if compact != selected_instrument:
+        # when the complete selected ticker is the leading symbol. Normalize
+        # both sides first, so separator differences cannot cause false fails.
+        if (
+            detected_symbol_key.startswith(selected_symbol_key)
+            and len(detected_symbol_key) <= len(selected_symbol_key) + 5
+        ):
+            detected_symbol_key = selected_symbol_key
+        if detected_symbol_key != selected_symbol_key:
             mismatches.append((timeframe, detected))
 
-    if check_status == "UNREADABLE" or unreadable:
+    if unreadable:
         labels = ", ".join(unreadable) if unreadable else "one or more charts"
         raise RuntimeError(
             "Cannot verify chart instrument: the ticker on the "
@@ -2210,7 +2240,10 @@ def parse_completed_response(
               "with the symbol visible. No analysis was generated."
         )
 
-    if check_status == "MISMATCH" or mismatches:
+    # The model's status flag is advisory only. The normalized server-side
+    # comparison above is authoritative: ignore a model-reported MISMATCH when
+    # all readable chart tickers match the selected instrument after normalization.
+    if mismatches:
         if mismatches:
             details = "; ".join(
                 timeframe + " chart shows " + detected
