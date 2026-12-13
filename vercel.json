@@ -124,6 +124,10 @@
     {
       "source": "/api/chart_state",
       "destination": "/api/router?route=chart_state"
+    },
+    {
+      "source": "/api/chart_drawings",
+      "destination": "/api/router?route=chart_drawings"
     }
   ],
   "functions": {
