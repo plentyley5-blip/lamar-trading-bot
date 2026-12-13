@@ -11,7 +11,12 @@ ALTER TABLE public.profiles
 UPDATE public.profiles p
 SET trial_started_at = COALESCE(p.trial_started_at, now())
 WHERE NOT EXISTS (
-    SELECT 1 FROM public.subscriptions s WHERE s.user_id = p.id
+    SELECT 1
+    FROM public.subscriptions s
+    WHERE s.user_id = p.id
+      AND s.starts_at IS NOT NULL
+      AND s.expires_at IS NOT NULL
+      AND lower(coalesce(s.status, '')) NOT IN ('pending', 'failed', 'rejected', 'initiated')
 );
 
 ALTER TABLE public.profiles
