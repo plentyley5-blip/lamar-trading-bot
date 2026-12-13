@@ -713,7 +713,8 @@ class handler(BaseHTTPRequestHandler):
             rows = _attach_community_post_images(rows)
             rows = _attach_author_profiles(rows, str(user["id"]))
             rows = _attach_post_engagement(rows, str(user["id"]))
-            can_post = owner or _has_active_subscription(str(user["id"]))
+            from handlers.subscription_access import has_lm_analyzer_access
+            can_post = owner or has_lm_analyzer_access(str(user["id"]))
             _send(self, 200, {"posts": rows, "user_id": str(user["id"]), "can_post": can_post})
         except ValueError as exc:
             _send(self, 401, {"error": str(exc)})
@@ -741,6 +742,13 @@ class handler(BaseHTTPRequestHandler):
             user_id = str(user["id"])
             body = _read_body(self)
             action = str(body.get("action", "publish")).strip().lower()
+            # Expired-trial members can read Community but cannot interact or publish.
+            # Profile photos remain account settings and are not feed publishing.
+            if action != "profile_avatar" and not is_owner_user(user):
+                from handlers.subscription_access import has_lm_analyzer_access
+                if not has_lm_analyzer_access(user_id):
+                    _send(self, 403, {"error": "Your LM Analyzer trial has expired. View plans to interact with Community.", "code": "subscription_required"})
+                    return
             if action == "profile_avatar":
                 # All authenticated members, including support agents, can edit
                 # their own profile picture. The official channel avatar is separate.
@@ -804,7 +812,8 @@ class handler(BaseHTTPRequestHandler):
                     _send(self, 200, {"success": True, "following": False, "target_user_id": target_id})
                 return
             owner = is_owner_user(user)
-            if not owner and not _has_active_subscription(user_id):
+            from handlers.subscription_access import has_lm_analyzer_access
+            if not owner and not has_lm_analyzer_access(user_id):
                 _send(self, 403, {
                     "error": "An active LM Analyzer subscription is required to publish community posts.",
                     "code": "subscription_required",
