@@ -11,6 +11,7 @@ from api.user_security import (
     get_supabase_service_key,
     get_supabase_url,
     verify_access_token,
+    is_owner_user,
 )
 
 MAX_BODY = 24_000
@@ -127,8 +128,21 @@ class handler(BaseHTTPRequestHandler):
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             action = (query.get("action", ["lessons"])[0] or "lessons").strip().lower()
             if action == "lessons":
+                from handlers.subscription_access import has_lm_analyzer_access
+                # Resolve the authenticated user to apply the server-side
+                # LM Analyzer entitlement. A hidden client card is not a security boundary.
+                current_user = verify_access_token(extract_bearer_token(self))
+                premium_access = is_owner_user(current_user) or has_lm_analyzer_access(user_id)
+                visible_lessons = LESSONS if premium_access else [
+                    lesson for lesson in LESSONS if lesson["id"] != "premium-01"
+                ]
                 progress = user_rows("learning_progress", user_id, "lesson_id,completed,quiz_score,updated_at", "updated_at.desc", "200")
-                json_response(self, 200, {"lessons": LESSONS, "progress": progress})
+                json_response(self, 200, {
+                    "lessons": visible_lessons,
+                    "progress": progress,
+                    "premium_access": premium_access,
+                    "locked_lesson_ids": [] if premium_access else ["premium-01"],
+                })
             elif action == "journal":
                 entries = user_rows("trade_journal", user_id, "id,instrument,direction,entry_price,stop_loss,take_profit,account_balance,risk_percent,outcome,notes,created_at", "created_at.desc", "100")
                 json_response(self, 200, {"entries": entries})
@@ -148,6 +162,15 @@ class handler(BaseHTTPRequestHandler):
             action = str(data.get("action", "")).strip().lower()
             if action == "progress":
                 lesson_id = str(data.get("lesson_id", "")).strip()
+                if lesson_id == "premium-01":
+                    from handlers.subscription_access import has_lm_analyzer_access
+                    current_user = verify_access_token(extract_bearer_token(self))
+                    if not is_owner_user(current_user) and not has_lm_analyzer_access(user_id):
+                        json_response(self, 403, {
+                            "error": "Your LM Analyzer trial has expired. View plans to unlock this premium lesson.",
+                            "code": "subscription_required",
+                        })
+                        return
                 if lesson_id not in {lesson["id"] for lesson in LESSONS}:
                     raise ValueError("Unknown lesson.")
                 score = int(data.get("quiz_score", -1))
