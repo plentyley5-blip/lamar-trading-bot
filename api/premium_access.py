@@ -53,6 +53,16 @@ def is_paid_subscription_record(row):
     )
 
 
+def trial_window(trial_started_at, now=None):
+    """Return (active, started, expires) for the exact 72-hour trial window."""
+    now = now or datetime.now(timezone.utc)
+    started = _parse_timestamp(trial_started_at)
+    if started is None:
+        return False, None, None
+    expires = started + timedelta(hours=TRIAL_HOURS)
+    return started <= now < expires, started, expires
+
+
 def get_lm_analyzer_access(user_id):
     """Return a fail-closed entitlement snapshot for one authenticated user."""
     uid = urllib.parse.quote(str(user_id or "").strip(), safe="")
@@ -106,7 +116,8 @@ def get_lm_analyzer_access(user_id):
     profiles = _rows(
         "/rest/v1/profiles?id=eq." + uid + "&select=trial_started_at&limit=1"
     )
-    started = _parse_timestamp(profiles[0].get("trial_started_at")) if profiles else None
+    raw_trial_started = profiles[0].get("trial_started_at") if profiles else None
+    active, started, expires = trial_window(raw_trial_started, now)
     if started is None:
         return {
             "premium_access": False,
@@ -118,9 +129,6 @@ def get_lm_analyzer_access(user_id):
             "subscription": None,
             "subscription_expires_at": None,
         }
-
-    expires = started + timedelta(hours=TRIAL_HOURS)
-    active = started <= now < expires
     return {
         "premium_access": active,
         "access_type": "trial_72h" if active else "trial_expired",
