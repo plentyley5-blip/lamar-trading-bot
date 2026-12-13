@@ -904,6 +904,9 @@ class handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         try:
             user = _authenticate(self)
+            if not is_owner_user(user) and not has_lm_analyzer_premium_access(str(user["id"])):
+                _send(self, 403, {"error": "Your LM Analyzer trial or subscription has expired. Community is read-only until you subscribe.", "code": "subscription_required"})
+                return
             post_id = _query_post_id(self)
             owner = is_owner_user(user)
             params = {
