@@ -26,6 +26,7 @@ from analysis_common import (
     validate_image_data_url,
     validate_instrument,
 )
+from api.premium_access import is_paid_subscription_record
 from api.user_security import (
     extract_bearer_token,
     is_owner_user,
@@ -130,11 +131,7 @@ def _get_quota(user_id):
 
     # Only a completed subscription period counts as paid history. Failed or
     # pending checkout rows must not block an eligible introductory trial.
-    paid_subs = [
-        row for row in subs
-        if str((row or {}).get("status", "")).strip().lower() not in {"pending", "failed", "rejected", "initiated"}
-        and bool((row or {}).get("starts_at") and (row or {}).get("expires_at"))
-    ]
+    paid_subs = [row for row in subs if is_paid_subscription_record(row)]
     if paid_subs:
         subs = paid_subs
         active_subs = []
