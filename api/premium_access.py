@@ -73,7 +73,7 @@ def get_lm_analyzer_access(user_id):
     subscriptions = _rows(
         "/rest/v1/subscriptions?user_id=eq." + uid
         + "&select=plan,status,starts_at,expires_at,duration_days,duration_months,updated_at,created_at"
-        + "&order=updated_at.desc&limit=100"
+        + "&order=updated_at.desc&limit=1000"
     )
 
     # Only a row with a recorded subscription period represents a prior paid
