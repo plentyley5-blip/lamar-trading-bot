@@ -576,6 +576,17 @@ class handler(BaseHTTPRequestHandler):
             if not owner and quota is not None:
                 _sync_legacy_profile_count(user_id, int(quota.get("used", 0)) + 1)
 
+            # Trial entitlements intentionally have no finite remaining quota.
+            # Do not coerce None to int: the job is already queued and the worker
+            # may complete it before this response is written.
+            quota_used = (quota or {}).get("used")
+            quota_used = int(quota_used or 0)
+            quota_remaining = (quota or {}).get("remaining")
+            remaining_after_submission = (
+                None if quota_remaining is None
+                else max(0, int(quota_remaining) - 1)
+            )
+
             json_response(self, 202, {
                 "status": "queued",
                 "job_id": job_token,
@@ -585,8 +596,8 @@ class handler(BaseHTTPRequestHandler):
                 "daily_limit": None if owner or not quota or quota.get("quota_type") != "paid_daily" else quota.get("limit"),
                 "lifetime_limit": None if owner or not quota or quota.get("quota_type") != "free_lifetime" else 4,
                 "quota_type": "owner_unlimited" if owner else (quota or {}).get("quota_type"),
-                "used": None if owner else int((quota or {}).get("used", 0)) + 1,
-                "remaining": None if owner else max(0, int((quota or {}).get("remaining", 0)) - 1),
+                "used": None if owner else quota_used + 1,
+                "remaining": None if owner else remaining_after_submission,
             })
 
         except ValueError as exc:
