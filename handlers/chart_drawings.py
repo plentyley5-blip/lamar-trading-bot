@@ -152,6 +152,9 @@ class handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         try:
             user = _user(self)
+            if not _premium(user):
+                _send(self, 403, {"error": "Your LM Analyzer trial or subscription has expired. View Plans to manage chart drawings.", "code": "subscription_required"})
+                return
             from urllib.parse import parse_qs, urlsplit
             params = parse_qs(urlsplit(self.path).query)
             drawing_id = str((params.get("id") or [""])[0]).strip()
