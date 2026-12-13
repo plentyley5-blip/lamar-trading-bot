@@ -19,4 +19,4 @@ jobs:
       - name: Compile changed backend modules
         run: python -m py_compile handlers/chart_ai.py handlers/subscription_access.py handlers/auth.py handlers/analysis_submit.py handlers/community.py handlers/news.py handlers/news_signal.py handlers/live_market.py handlers/subscription_status.py handlers/analysis_setup_action.py api/analysis_chart_upload.py api/risk_calculator.py api/router.py
       - name: Run chart AI validation tests
-        run: python -m unittest tests.test_chart_ai -v
+        run: python -m unittest discover -s tests -p "test_chart_ai.py" -v
