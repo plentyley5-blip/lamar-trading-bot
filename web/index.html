@@ -617,6 +617,34 @@ button[data-act="refresh-news-signal"]{width:30px!important;height:30px!importan
 .auto-broker-form .btn{min-height:48px}
 .auto-vps-state{margin-top:10px}
 @media(max-width:420px){.auto-broker-row{grid-template-columns:1fr}}
+
+/* LM Chart workspace */
+.lm-chart-shell{margin:14px 0 16px;border:1px solid rgba(47,140,255,.32);background:linear-gradient(145deg,rgba(9,28,49,.98),rgba(4,13,25,.98));overflow:hidden}
+.lm-chart-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.lm-chart-title{font-size:19px;font-weight:950;letter-spacing:.5px;margin:0}
+.lm-chart-subtitle{font-size:11px;color:var(--muted);margin-top:5px;line-height:1.5}
+.lm-chart-intervals{display:flex;gap:6px;flex-wrap:wrap;margin:15px 0 10px}
+.lm-chart-intervals button,.lm-chart-tools button{border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);color:var(--muted);font-size:11px;font-weight:900;padding:9px 12px}
+.lm-chart-intervals button.active,.lm-chart-tools button.active{color:#fff;border-color:var(--bright);background:rgba(47,140,255,.2)}
+.lm-chart-frame{background:#061426;border:1px solid rgba(255,255,255,.09);border-radius:14px;padding:7px;overflow:hidden}
+.lm-chart-svg{width:100%;height:auto;display:block;aspect-ratio:900/340;cursor:crosshair;touch-action:pan-y}
+.lm-chart-tools{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0 8px}
+.lm-chart-tools button{padding:8px 10px}
+.lm-chart-tools .lm-chart-clear{color:var(--red);border-color:rgba(255,99,120,.35)}
+.lm-chart-status{display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
+.lm-chart-result{margin-top:13px;padding:14px;border-radius:15px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.09)}
+.lm-chart-result-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0}
+.lm-chart-result-cell{padding:10px;border-radius:11px;background:rgba(255,255,255,.045);min-width:0}
+.lm-chart-result-cell span{display:block;color:var(--muted);font-size:9px;font-weight:900;letter-spacing:.5px}
+.lm-chart-result-cell strong{display:block;margin-top:5px;font-size:14px;overflow-wrap:anywhere}
+.lm-chart-reasoning{padding-left:18px;color:#D7E2EF;font-size:12px;line-height:1.55}
+.lm-chart-drawing-list{display:flex;gap:6px;flex-wrap:wrap;margin-top:9px}
+.lm-chart-drawing-chip{display:inline-flex;gap:7px;align-items:center;border:1px solid rgba(47,140,255,.25);background:rgba(47,140,255,.08);border-radius:20px;padding:5px 9px;color:#D7E2EF;font-size:10px}
+.lm-chart-drawing-chip button{background:none;border:0;color:var(--red);font-weight:950;padding:0 2px}
+.lm-chart-question{min-height:82px;resize:vertical;line-height:1.45}
+.lm-chart-section-label{font-size:10px;letter-spacing:.8px;font-weight:950;color:var(--bright);margin:14px 0 7px}
+@media(max-width:520px){.lm-chart-result-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.lm-chart-shell{padding:14px}.lm-chart-frame{padding:3px}.lm-chart-intervals button{padding:8px 9px}}
+
 </style>
 
 <style id="lm-trade-setup-layout-fix">
@@ -708,7 +736,7 @@ const state={
  history:[],historyFilter:"ALL",selectedHistoryId:"",analysisExpandedSections:{"TRADE SETUP":true},analysisRiskOpen:false,analysisRiskForm:null,analysisRiskError:"",analysisRiskOutput:null,focusPickerOpen:false,timeframeSelectorOpen:false,quotes:[],marketCategory:"Forex",marketBusy:false,marketError:"",
  news:[],newsBusy:false,newsError:"",selectedEvent:null,selectedNewsInstrument:"",
  newsSignal:null,newsSignalBusy:false,newsSignalError:"",
- selectedInstrument:"EURUSD",instrumentPickerOpen:false,instrumentSearch:"",focus:"DAY TRADE",focusPickerOpen:false,timeframeSelectorOpen:false,optionalTimeframes:[],images:{H4:"",M15:"","1D":"","1H":"","5M":"","1M":""},imageNames:{},imageUploadBusy:{},imageErrors:{},analysisBusy:false,analysisError:"",analysisResult:null,chartSetup:null,chartSetupLoadedFor:"",chartSetupBusy:false,chartSetupError:"",chartSetupMessage:"",chartSetupActionBusy:"",chartSetupRequestId:0,
+ selectedInstrument:"EURUSD",instrumentPickerOpen:false,instrumentSearch:"",focus:"DAY TRADE",focusPickerOpen:false,timeframeSelectorOpen:false,optionalTimeframes:[],images:{H4:"",M15:"","1D":"","1H":"","5M":"","1M":""},imageNames:{},imageUploadBusy:{},imageErrors:{},analysisBusy:false,analysisError:"",analysisResult:null,chartSetup:null,chartSetupLoadedFor:"",chartSetupBusy:false,chartSetupError:"",chartSetupMessage:"",chartSetupActionBusy:"",chartSetupRequestId:0,lmChartInterval:"15min",lmChartCandles:[],lmChartBusy:false,lmChartError:"",lmChartUpdatedAt:"",lmChartStale:false,lmChartLoadingSymbol:"",lmChartRequestId:0,lmChartTool:"cursor",lmChartDrawings:[],lmChartDraft:null,lmChartQuestion:"Analyse the current market structure, key levels and the most likely next scenarios.",lmChartAnalysis:null,lmChartAnalysisModel:"",lmChartAnalysisUpdatedAt:"",lmChartAnalysisBusy:false,lmChartAnalysisError:"",
  communityPosts:[],communityBusy:false,communityError:"",communityCanPost:false,communityImage:"",communityMeta:null,communityProfile:null,communityProfileError:"",communityMembers:[],communityMembersLoading:false,communityMemberDirection:"followers",communityMembersError:"",communityFollowBusyId:"",profileAvatarBusy:false,activeCommentsPostId:"",communityComments:[],
  toolsTab:"TOOLS",selectedPlan:"monthly",relworxBusy:false,relworxChecking:false,relworxPhone:"",relworxMessage:"",relworxPayment:(()=>{try{const ref=sessionStorage.getItem("lm_relworx_pending_ref");return ref?{customer_reference:ref,plan:""}:null}catch(_){return null}})(),lessons:[],lessonProgress:[],selectedLessonId:"",selectedQuizOption:null,quizFeedback:"",journal:[],toolError:"",toolNotice:"",
  autoTrader:null,autoTraderError:"",autoTraderBusy:false,autoTraderVps:null,autoTraderBrokerServers:[],autoTraderBrokerName:"",autoTraderBrokerServer:"",autoTraderAccountLogin:"",autoTraderAccountMode:"demo",marketSelectedSymbol:"",marketInterval:"15min",marketCandles:[],marketChartBusy:false,marketChartError:"",marketChartUpdatedAt:"",marketAlerts:[],marketAlertsError:"",chatMessages:[],chatConversationId:"",chatBusy:false,chatTyping:false,chatError:"",chatLoading:false,chatSupportStatus:"bot",chatAssignedAgent:"",chatConversations:[],chatAgentIsAgent:false,chatAgentDisplayName:"",chatAgentScreen:"customer",chatAgentConversationId:"",chatAgentQueue:[],chatAgentQueueLoading:false,chatAgentQueueError:"",chatAgentActiveCount:0,chatAgentMaxActiveChats:1,chatAgentBusyId:"",chatAgentMessages:[],chatAgentLoading:false,chatAgentReplyDraft:"",chatAgentReplyBusy:false,chatAgentResolved:false,chatBotAvatarDataUrl:"",chatBotIsOwner:false,adminMonitor:null,adminMonitorBusy:false,adminMonitorError:"",adminMonitorConversationId:"",adminMonitorScrollTop:0,googleNonce:"",googleScriptLoading:false,
@@ -1177,7 +1205,152 @@ function chartSetupTrackerView(){
  return start+'<div class="row-between" style="gap:8px"><div><div class="eyebrow" style="color:var(--bright)">TRADE SAFETY TRACKER</div><h2 class="section-title" style="margin:6px 0 0">Current Trade Setup · '+safe(symbol)+'</h2></div><span class="pill '+(status==="CLEAR"?"green":status==="PENDING"||status==="RECOMMENDED"?"gold":"red")+'">'+safe(badge)+'</span></div><h3 style="font-size:12px;margin:12px 0 0">'+safe(title)+'</h3><p style="font-size:12px;line-height:1.6;margin:7px 0 0">'+safe(message)+'</p>'+details+actions+(state.chartSetupMessage?'<div class="success" style="margin-top:9px">'+safe(state.chartSetupMessage)+'</div>':"")+'<div class="row-between" style="margin-top:10px"><span class="caption">'+(allowed?"Saved setup protections remain active.":"Resolve this tracker state before requesting another chart analysis.")+'</span><button type="button" class="btn outline" data-act="refresh-chart-tracking">↻</button></div>'+end;
 }
 
-function analyzerView(){const p=profile(),selected=state.selectedInstrument,q=(state.instrumentSearch||"").trim().toUpperCase();const picker=state.instrumentPickerOpen?'<div class="instrument-overlay" style="position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.78);backdrop-filter:blur(12px);display:flex;align-items:center;justify-content:center;padding:16px"><section class="glass card" style="width:min(560px,100%);max-height:84vh;display:flex;flex-direction:column;padding:20px;border:1px solid var(--border);box-shadow:0 24px 80px rgba(0,0,0,.55)"><div class="row-between"><div><h2 class="section-title" style="font-size:22px">Choose Instrument</h2><div class="muted small">Search or scroll to select the market you want analysed.</div></div><button class="btn outline" data-act="close-instrument-picker" aria-label="Close instrument picker">×</button></div><input id="instrument-search" type="text" inputmode="search" enterkeyhint="search" autocapitalize="characters" autocorrect="off" spellcheck="false" value="'+safe(state.instrumentSearch||"")+'" placeholder="Search instrument…" autocomplete="off" aria-label="Search instruments" tabindex="0" style="position:relative;z-index:1002;display:block;width:100%;min-height:50px;margin:16px 0;padding:13px 15px;border-radius:14px;border:1px solid var(--border);background:rgba(255,255,255,.06);color:var(--white);font:inherit;font-size:16px;outline:none;pointer-events:auto;touch-action:manipulation;caret-color:var(--bright);-webkit-appearance:none;appearance:none"><div id="instrument-results" style="overflow-y:auto;min-height:0;flex:1">'+instrumentPickerResults(q,selected)+'</div></section></div>':'';return subHeader("LM ANALYZER","4H + 15M chart intelligence")+'<section class="glass card"><div class="row-between"><div><strong>'+safe(p.full_name||"Trader")+'</strong><div class="muted small">'+safe(p.email||"")+'</div></div><span class="pill '+(canAnalyze()?"green":"gold")+'">'+safe(isOwner()?"UNLIMITED":allowanceText())+'</span></div>'+(canAnalyze()?"":'<div class="notice">Your analysis allowance is unavailable or expired. Choose a paid plan to continue.</div><button class="btn full" data-sub="PLANS" style="margin-top:9px">VIEW PLANS</button>')+'</section><section class="glass card" style="margin-top:12px"><h2 class="section-title">Market selection</h2><div class="field-wrap"><label class="field-label">Choose instrument</label><button class="btn outline full" data-act="open-instrument-picker" style="display:flex;justify-content:space-between;align-items:center;min-height:50px"><strong>'+safe(selected)+'</strong><span>⌕ &nbsp; CHANGE</span></button><div class="caption" style="margin-top:7px">Selected instrument: <strong>'+safe(selected)+'</strong></div></div><div class="field-wrap"><label class="field-label">Trade focus</label><button type="button" class="btn outline full lm-selector-button" data-act="open-focus-selector"><strong>'+safe(state.focus)+'</strong><span>⌄</span></button></div></section>'+chartSetupTrackerView()+'<section class="glass card" style="margin-top:12px"><h2 class="section-title">Chart evidence</h2><div class="upload-grid" style="margin-top:12px">'+uploadBox("H4","4H · Higher timeframe")+uploadBox("M15","15M · Execution timeframe")+'</div><div class="field-wrap"><label class="field-label">Choose Other Timeframes</label><button type="button" class="lm-timeframe-selector" data-act="open-timeframe-selector"><span class="plus">+</span><span class="lm-timeframe-selector-copy"><strong>Choose Other Timeframes</strong><small>'+ (state.optionalTimeframes.length?state.optionalTimeframes.length+" selected · tap to edit":"Optional · select additional chart timeframes") +'</small></span><span>›</span></button><div class="upload-grid" style="margin-top:10px">'+state.optionalTimeframes.map(x=>uploadBox(x,x+" · Optional chart")).join("")+'</div></div><button class="btn full" style="margin-top:17px" data-act="submit-analysis" '+(state.analysisBusy||!canAnalyze()||!chartSetupCanAnalyze()?"disabled":"")+'>'+(state.analysisBusy?"ANALYSING…":"ANALYSE CHARTS")+'</button>'+(state.analysisError?'<div class="error">'+safe(state.analysisError)+'</div>':"")+(state.analysisResult?resultView(state.analysisResult):"")+'</section>'+picker+focusSelectorModal()+timeframeSelectorModal()}
+
+function lmChartPriceFormat(value){
+ if(value===null||value===undefined||value==="")return "—";
+ const n=Number(value);if(!Number.isFinite(n)||n<=0)return "—";
+ const digits=Math.abs(n)>=1000?2:Math.abs(n)>=100?3:Math.abs(n)>=10?4:Math.abs(n)>=1?5:6;
+ return n.toFixed(digits);
+}
+function lmChartRange(){
+ const rows=Array.isArray(state.lmChartCandles)?state.lmChartCandles:[];
+ if(!rows.length)return {high:1,low:0,range:1};
+ let high=Math.max(...rows.map(x=>Number(x.high)||0)),low=Math.min(...rows.map(x=>Number(x.low)||0));
+ if(!Number.isFinite(high)||!Number.isFinite(low)||high<=low){high=Math.max(1,high||1);low=high*.99}
+ const pad=(high-low)*.055;
+ return {high:high+pad,low:Math.max(0,low-pad),range:(high-low)+pad*2};
+}
+function lmChartIndexForTime(value,rows){
+ const stamp=String(value||"");let idx=rows.findIndex(x=>String(x.time)===stamp);
+ if(idx>=0)return idx;
+ const target=Date.parse(stamp);if(!Number.isFinite(target))return rows.length-1;
+ let best=rows.length-1,diff=Infinity;
+ rows.forEach((x,i)=>{const d=Math.abs(Date.parse(String(x.time))-target);if(Number.isFinite(d)&&d<diff){best=i;diff=d}});
+ return best;
+}
+function lmChartAnnotationsSvg(){
+ const rows=state.lmChartCandles||[];if(!rows.length)return "";
+ const {high,range}=lmChartRange(),left=58,right=842,top=18,bottom=286;
+ const y=v=>top+(high-Number(v))/range*(bottom-top);
+ const x=t=>left+(lmChartIndexForTime(t,rows)+.5)*(right-left)/rows.length;
+ const annotations=[];
+ (state.lmChartDrawings||[]).forEach(d=>annotations.push({...d,_source:"USER"}));
+ const a=state.lmChartAnalysis&&state.lmChartAnalysis.annotations;
+ if(Array.isArray(a))a.forEach(d=>annotations.push({...d,_source:"AI"}));
+ const levels=state.lmChartAnalysis&&state.lmChartAnalysis.levels||{};
+ if(Number(levels.entry)>0)annotations.push({type:"horizontal_line",price:Number(levels.entry),label:"AI ENTRY",_source:"LEVEL"});
+ if(Number(levels.stop_loss)>0)annotations.push({type:"horizontal_line",price:Number(levels.stop_loss),label:"AI STOP",_source:"LEVEL"});
+ (Array.isArray(levels.targets)?levels.targets:[]).slice(0,3).forEach((v,i)=>{if(Number(v)>0)annotations.push({type:"horizontal_line",price:Number(v),label:"AI TP"+(i+1),_source:"LEVEL"})});
+ let out="";
+ annotations.forEach(d=>{
+  const src=d._source||"AI",colour=src==="USER"?"#F5C76A":src==="LEVEL"?"#2F8CFF":"#C38BFF";
+  const label=safe(String(d.label||src).slice(0,80));
+  if(d.type==="horizontal_line"&&Number(d.price)>0){
+   const yy=y(d.price);if(yy<top-4||yy>bottom+4)return;
+   out+='<line x1="'+left+'" y1="'+yy.toFixed(2)+'" x2="'+right+'" y2="'+yy.toFixed(2)+'" stroke="'+colour+'" stroke-width="1.6" stroke-dasharray="'+(src==="USER"?"":"6 4")+'"/><text x="'+(right-4)+'" y="'+(yy-4).toFixed(2)+'" fill="'+colour+'" text-anchor="end" font-size="10" font-weight="800">'+label+' '+safe(lmChartPriceFormat(d.price))+'</text>';
+  }else if(Array.isArray(d.anchors)&&d.anchors.length){
+   const p1=d.anchors[0],x1=x(p1.time),y1=y(p1.price);
+   if(d.type==="text"){
+    out+='<text x="'+x1.toFixed(2)+'" y="'+(y1-7).toFixed(2)+'" fill="'+colour+'" font-size="12" font-weight="800">'+label+'</text>';
+   }else if(d.anchors.length>1){
+    const p2=d.anchors[1],x2=x(p2.time),y2=y(p2.price);
+    if(d.type==="rectangle"){
+     out+='<rect x="'+Math.min(x1,x2).toFixed(2)+'" y="'+Math.min(y1,y2).toFixed(2)+'" width="'+Math.max(2,Math.abs(x2-x1)).toFixed(2)+'" height="'+Math.max(2,Math.abs(y2-y1)).toFixed(2)+'" fill="'+colour+'" fill-opacity=".07" stroke="'+colour+'" stroke-width="1.5" stroke-dasharray="5 3"/>';
+    }else{
+     out+='<line x1="'+x1.toFixed(2)+'" y1="'+y1.toFixed(2)+'" x2="'+x2.toFixed(2)+'" y2="'+y2.toFixed(2)+'" stroke="'+colour+'" stroke-width="2" '+(d.type==="arrow"?'marker-end="url(#lm-chart-arrow)"':'stroke-dasharray="'+(src==="USER"?"":"5 3")+'"')+'/>';
+    }
+    if(label)out+='<text x="'+x2.toFixed(2)+'" y="'+(y2-7).toFixed(2)+'" fill="'+colour+'" font-size="10" font-weight="800">'+label+'</text>';
+   }
+  }
+ });
+ if(state.lmChartDraft&&state.lmChartDraft.anchors&&state.lmChartDraft.anchors.length){
+  const p=state.lmChartDraft.anchors[0];out+='<circle cx="'+x(p.time).toFixed(2)+'" cy="'+y(p.price).toFixed(2)+'" r="5" fill="#F5C76A" stroke="#fff" stroke-width="1.5"/>';
+ }
+ return out;
+}
+function lmChartSvg(){
+ const rows=(state.lmChartCandles||[]).slice(-100);
+ if(rows.length<2)return '<div class="muted small" style="padding:42px 12px;text-align:center">Candles are not available yet. Refresh the chart to retry.</div>';
+ const {high,range}=lmChartRange(),left=58,right=842,top=18,bottom=286,w=right-left,step=w/rows.length,body=Math.max(3,Math.min(10,step*.58));
+ const y=v=>top+(high-Number(v))/range*(bottom-top);
+ let grid="";
+ for(let i=0;i<5;i++){
+  const yy=top+i*(bottom-top)/4,price=high-i*range/4;
+  grid+='<line x1="'+left+'" y1="'+yy.toFixed(1)+'" x2="'+right+'" y2="'+yy.toFixed(1)+'" stroke="#294768" stroke-opacity=".72" stroke-dasharray="4 5"/><text x="895" y="'+(yy+3).toFixed(1)+'" fill="#AFC0D2" text-anchor="end" font-size="10">'+safe(lmChartPriceFormat(price))+'</text>';
+ }
+ const bars=rows.map((c,i)=>{
+  const x=left+(i+.5)*step,up=Number(c.close)>=Number(c.open),colour=up?"#36D399":"#FF6378";
+  const yo=y(c.open),yc=y(c.close),yt=y(c.high),yb=y(c.low),height=Math.max(1.6,Math.abs(yc-yo));
+  return '<line x1="'+x.toFixed(1)+'" y1="'+yt.toFixed(1)+'" x2="'+x.toFixed(1)+'" y2="'+yb.toFixed(1)+'" stroke="'+colour+'" stroke-width="1.5"/><rect x="'+(x-body/2).toFixed(1)+'" y="'+Math.min(yo,yc).toFixed(1)+'" width="'+body.toFixed(1)+'" height="'+height.toFixed(1)+'" rx="1" fill="'+colour+'"/>';
+ }).join("");
+ const marks=[0,Math.floor(rows.length/3),Math.floor(rows.length*2/3),rows.length-1].filter((v,i,a)=>a.indexOf(v)===i);
+ const times=marks.map(i=>'<text x="'+(left+(i+.5)*step).toFixed(1)+'" y="318" fill="#91A8C2" font-size="10" text-anchor="middle">'+safe(String(rows[i].time||"").replace("T"," ").slice(5,16))+'</text>').join("");
+ return '<svg class="lm-chart-svg" data-lmchart-plot="1" viewBox="0 0 900 340" preserveAspectRatio="none" role="img" aria-label="Live LM Chart candlestick chart"><defs><marker id="lm-chart-arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L7,3 z" fill="#F5C76A"/></marker></defs>'+grid+bars+lmChartAnnotationsSvg()+times+'</svg>';
+}
+function lmChartWorkspaceView(){
+ const intervals=[["1min","1m"],["5min","5m"],["15min","15m"],["30min","30m"],["1h","1H"],["4h","4H"],["1day","1D"]];
+ const tools=[["cursor","SELECT"],["horizontal_line","H-LINE"],["trendline","TREND"],["rectangle","ZONE"],["text","NOTE"],["arrow","ARROW"]];
+ const analysis=state.lmChartAnalysis;
+ const result=analysis?'<section class="lm-chart-result"><div class="row-between"><div><div class="eyebrow">LM AI CHART READOUT</div><strong style="font-size:17px">'+safe(analysis.signal||"WAIT")+' · '+safe(analysis.bias||"NEUTRAL")+'</strong></div><span class="pill '+(analysis.signal==="BUY"?"green":analysis.signal==="SELL"?"red":"gold")+'">'+safe(String(analysis.confidence||0))+'% CONFIDENCE</span></div><p style="font-size:12px;line-height:1.55;color:#D7E2EF">'+safe(analysis.summary||"No clear setup identified.")+'</p><div class="lm-chart-result-grid"><div class="lm-chart-result-cell"><span>ENTRY</span><strong>'+safe(lmChartPriceFormat(analysis.levels&&analysis.levels.entry))+'</strong></div><div class="lm-chart-result-cell"><span>STOP LOSS</span><strong>'+safe(lmChartPriceFormat(analysis.levels&&analysis.levels.stop_loss))+'</strong></div><div class="lm-chart-result-cell"><span>TARGET 1</span><strong>'+safe(lmChartPriceFormat(analysis.levels&&analysis.levels.targets&&analysis.levels.targets[0]))+'</strong></div><div class="lm-chart-result-cell"><span>TARGET 2</span><strong>'+safe(lmChartPriceFormat(analysis.levels&&analysis.levels.targets&&analysis.levels.targets[1]))+'</strong></div><div class="lm-chart-result-cell"><span>MARKET DATA</span><strong style="font-size:11px">Twelve Data</strong></div><div class="lm-chart-result-cell"><span>TIMEFRAME</span><strong>'+safe(state.lmChartInterval.toUpperCase())+'</strong></div></div>'+(analysis.reasoning&&analysis.reasoning.length?'<div class="lm-chart-section-label">REASONING</div><ol class="lm-chart-reasoning">'+analysis.reasoning.map(x=>'<li>'+safe(x)+'</li>').join("")+'</ol>':"")+'<div class="notice">'+safe(analysis.warning||"Scenario analysis only. This tool does not place trades.")+'</div><p class="caption">Model: '+safe(state.lmChartAnalysisModel||"LM AI")+' · Market data updated '+safe(formatDate(state.lmChartAnalysisUpdatedAt||state.lmChartUpdatedAt||""))+'</p></section>':"";
+ const drawingList=(state.lmChartDrawings||[]).map((d,i)=>'<span class="lm-chart-drawing-chip">'+safe(d.label||d.type.replace("_"," "))+'<button type="button" data-lmchart-remove="'+i+'" aria-label="Remove drawing">×</button></span>').join("");
+ return '<section class="glass card lm-chart-shell"><div class="lm-chart-head"><div><div class="eyebrow">LIVE MARKET INTELLIGENCE</div><h2 class="lm-chart-title">LM CHART</h2><div class="lm-chart-subtitle">Interactive candlesticks · manual drawing tools · LM AI analysis</div></div><div class="btn-row"><button type="button" class="btn outline" data-act="refresh-lm-chart" '+(state.lmChartBusy?'disabled':'')+'>↻ REFRESH</button><span class="pill blue">'+safe(state.selectedInstrument)+'</span></div></div><div class="lm-chart-intervals">'+intervals.map(x=>'<button type="button" class="'+(state.lmChartInterval===x[0]?"active":"")+'" data-lmchart-interval="'+x[0]+'">'+x[1]+'</button>').join("")+'</div>'+(state.lmChartBusy?'<div class="loading"><span class="spinner"></span>Loading live chart candles…</div>':"")+(state.lmChartError?'<div class="error">'+safe(state.lmChartError)+'</div>':"")+'<div class="lm-chart-frame">'+lmChartSvg()+'</div><div class="lm-chart-status"><span class="caption">Twelve Data · '+(state.lmChartCandles||[]).length+' candles'+(state.lmChartUpdatedAt?' · '+safe(formatDate(state.lmChartUpdatedAt)):"")+'</span><span class="pill '+(state.lmChartStale?"gold":"green")+'">'+(state.lmChartStale?"STALE CACHE":"MARKET DATA")+'</span></div><div class="lm-chart-section-label">DRAWING TOOLS · '+safe(state.lmChartTool.toUpperCase().replace("_"," "))+'</div><div class="lm-chart-tools">'+tools.map(x=>'<button type="button" class="'+(state.lmChartTool===x[0]?"active":"")+'" data-lmchart-tool="'+x[0]+'">'+x[1]+'</button>').join("")+'<button type="button" class="lm-chart-clear" data-act="clear-lm-chart-drawings">CLEAR DRAWINGS</button></div><p class="caption">Tap the chart to place a level or note. Trendlines, zones and arrows use two taps. Your drawings stay in this browser session and are sent to LM AI with your next analysis.</p>'+(drawingList?'<div class="lm-chart-drawing-list">'+drawingList+'</div>':"")+'<div class="field-wrap"><label class="field-label" for="lm-chart-question">Ask LM AI about this chart</label><textarea id="lm-chart-question" class="field lm-chart-question" maxlength="1200">'+safe(state.lmChartQuestion)+'</textarea></div><button type="button" class="btn full" data-act="analyse-lm-chart" '+(state.lmChartAnalysisBusy||state.lmChartBusy||!canAnalyze()||state.lmChartCandles.length<20?'disabled':'')+'>'+(state.lmChartAnalysisBusy?'<span class="spinner"></span> ANALYSING LIVE CHART…':'✦ ANALYSE WITH LM AI')+'</button>'+(state.lmChartAnalysisError?'<div class="error">'+safe(state.lmChartAnalysisError)+'</div>':"")+'<p class="caption">LM AI uses the server-side Twelve Data candle feed, not your screenshot. It does not send orders or connect to your broker.</p>'+result+'</section>';
+}
+async function loadLMChartCandles(force){
+ const symbol=String(state.selectedInstrument||"").trim().toUpperCase();
+ if(!symbol)return;
+ if(!force&&state.lmChartLoadingSymbol===symbol&&state.lmChartCandles.length>=20)return;
+ const requestId=++state.lmChartRequestId,interval=state.lmChartInterval;
+ state.lmChartBusy=true;state.lmChartError="";state.lmChartLoadingSymbol=symbol;render();
+ try{
+  const response=await api("/market_candles?symbol="+encodeURIComponent(symbol)+"&interval="+encodeURIComponent(interval));
+  if(requestId!==state.lmChartRequestId)return;
+  const candles=Array.isArray(response.candles)?response.candles:[];
+  if(candles.length<20)throw new Error("The provider returned fewer than 20 candles for this timeframe.");
+  state.lmChartCandles=candles.slice(-180);state.lmChartUpdatedAt=response.updated_at||"";
+  state.lmChartStale=!!response.stale;state.lmChartLoadingSymbol=symbol;
+ }catch(error){
+  if(requestId===state.lmChartRequestId){state.lmChartError=error&&error.message?error.message:"The live chart could not be loaded.";state.lmChartCandles=[]}
+ }finally{
+  if(requestId===state.lmChartRequestId){state.lmChartBusy=false;if(state.sub==="ANALYZER")render()}
+ }
+}
+function handleLMChartPlotClick(event,svg){
+ const rows=state.lmChartCandles||[];if(rows.length<20)return;
+ const tool=state.lmChartTool;if(tool==="cursor")return;
+ const rect=svg.getBoundingClientRect(),px=(event.clientX-rect.left)/Math.max(1,rect.width)*900,py=(event.clientY-rect.top)/Math.max(1,rect.height)*340;
+ const left=58,right=842,top=18,bottom=286;if(px<left||px>right||py<top||py>bottom)return;
+ const idx=Math.max(0,Math.min(rows.length-1,Math.floor((px-left)/(right-left)*rows.length)));
+ const {high,low}=lmChartRange(),price=high-(py-top)/(bottom-top)*(high-low);
+ const point={time:String(rows[idx].time),price:Number(price.toPrecision(10))};
+ if(tool==="horizontal_line"){
+  state.lmChartDrawings.push({type:tool,label:"Manual level",price:point.price});state.lmChartTool="cursor";
+ }else if(tool==="text"){
+  const label=window.prompt("Enter a chart note:","Watch this level");if(label&&label.trim())state.lmChartDrawings.push({type:"text",label:label.trim().slice(0,80),anchors:[point]});state.lmChartTool="cursor";
+ }else if(["trendline","rectangle","arrow"].includes(tool)){
+  if(!state.lmChartDraft||state.lmChartDraft.type!==tool){state.lmChartDraft={type:tool,anchors:[point]}}
+  else{
+   state.lmChartDrawings.push({type:tool,label:tool==="rectangle"?"Marked zone":tool==="arrow"?"Direction arrow":"Trendline",anchors:[state.lmChartDraft.anchors[0],point]});
+   state.lmChartDraft=null;state.lmChartTool="cursor";
+  }
+ }
+ render();
+}
+async function analyseLMChart(){
+ if(!canAnalyze()&&!isOwner()){state.sub="PLANS";state.message="Your LM Analyzer trial or subscription has expired. View plans to continue.";state.msgType="notice";render();return}
+ if(state.lmChartCandles.length<20){state.lmChartAnalysisError="Load at least 20 candles before analysing.";render();return}
+ state.lmChartAnalysisBusy=true;state.lmChartAnalysisError="";render();
+ try{
+  const payload={symbol:state.selectedInstrument,timeframe:state.lmChartInterval,candles:state.lmChartCandles.slice(-180),question:String(state.lmChartQuestion||"").slice(0,1200),drawings:state.lmChartDrawings.slice(0,80)};
+  const response=await api("/router?route=chart_ai",{method:"POST",body:payload});
+  if(!response||!response.analysis)throw new Error("LM AI did not return a chart analysis.");
+  state.lmChartAnalysis=response.analysis;state.lmChartAnalysisModel=response.model||"LM AI";state.lmChartAnalysisUpdatedAt=response.market_data_updated_at||"";
+ }catch(error){
+  state.lmChartAnalysisError=error&&error.message?error.message:"LM AI chart analysis failed.";
+  if(/subscription|trial|access|sign in/i.test(state.lmChartAnalysisError)&&!canAnalyze()&&!isOwner()){state.sub="PLANS";state.lmChartAnalysisError=""}
+ }finally{state.lmChartAnalysisBusy=false;render()}
+}
+
+function analyzerView(){const p=profile(),selected=state.selectedInstrument,q=(state.instrumentSearch||"").trim().toUpperCase();const picker=state.instrumentPickerOpen?'<div class="instrument-overlay" style="position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.78);backdrop-filter:blur(12px);display:flex;align-items:center;justify-content:center;padding:16px"><section class="glass card" style="width:min(560px,100%);max-height:84vh;display:flex;flex-direction:column;padding:20px;border:1px solid var(--border);box-shadow:0 24px 80px rgba(0,0,0,.55)"><div class="row-between"><div><h2 class="section-title" style="font-size:22px">Choose Instrument</h2><div class="muted small">Search or scroll to select the market you want analysed.</div></div><button class="btn outline" data-act="close-instrument-picker" aria-label="Close instrument picker">×</button></div><input id="instrument-search" type="text" inputmode="search" enterkeyhint="search" autocapitalize="characters" autocorrect="off" spellcheck="false" value="'+safe(state.instrumentSearch||"")+'" placeholder="Search instrument…" autocomplete="off" aria-label="Search instruments" tabindex="0" style="position:relative;z-index:1002;display:block;width:100%;min-height:50px;margin:16px 0;padding:13px 15px;border-radius:14px;border:1px solid var(--border);background:rgba(255,255,255,.06);color:var(--white);font:inherit;font-size:16px;outline:none;pointer-events:auto;touch-action:manipulation;caret-color:var(--bright);-webkit-appearance:none;appearance:none"><div id="instrument-results" style="overflow-y:auto;min-height:0;flex:1">'+instrumentPickerResults(q,selected)+'</div></section></div>':'';return subHeader("LM ANALYZER","4H + 15M chart intelligence")+'<section class="glass card"><div class="row-between"><div><strong>'+safe(p.full_name||"Trader")+'</strong><div class="muted small">'+safe(p.email||"")+'</div></div><span class="pill '+(canAnalyze()?"green":"gold")+'">'+safe(isOwner()?"UNLIMITED":allowanceText())+'</span></div>'+(canAnalyze()?"":'<div class="notice">Your analysis allowance is unavailable or expired. Choose a paid plan to continue.</div><button class="btn full" data-sub="PLANS" style="margin-top:9px">VIEW PLANS</button>')+'</section><section class="glass card" style="margin-top:12px"><h2 class="section-title">Market selection</h2><div class="field-wrap"><label class="field-label">Choose instrument</label><button class="btn outline full" data-act="open-instrument-picker" style="display:flex;justify-content:space-between;align-items:center;min-height:50px"><strong>'+safe(selected)+'</strong><span>⌕ &nbsp; CHANGE</span></button><div class="caption" style="margin-top:7px">Selected instrument: <strong>'+safe(selected)+'</strong></div></div><div class="field-wrap"><label class="field-label">Trade focus</label><button type="button" class="btn outline full lm-selector-button" data-act="open-focus-selector"><strong>'+safe(state.focus)+'</strong><span>⌄</span></button></div></section>'+chartSetupTrackerView()+lmChartWorkspaceView()+'<section class="glass card" style="margin-top:12px"><h2 class="section-title">Chart evidence</h2><div class="upload-grid" style="margin-top:12px">'+uploadBox("H4","4H · Higher timeframe")+uploadBox("M15","15M · Execution timeframe")+'</div><div class="field-wrap"><label class="field-label">Choose Other Timeframes</label><button type="button" class="lm-timeframe-selector" data-act="open-timeframe-selector"><span class="plus">+</span><span class="lm-timeframe-selector-copy"><strong>Choose Other Timeframes</strong><small>'+ (state.optionalTimeframes.length?state.optionalTimeframes.length+" selected · tap to edit":"Optional · select additional chart timeframes") +'</small></span><span>›</span></button><div class="upload-grid" style="margin-top:10px">'+state.optionalTimeframes.map(x=>uploadBox(x,x+" · Optional chart")).join("")+'</div></div><button class="btn full" style="margin-top:17px" data-act="submit-analysis" '+(state.analysisBusy||!canAnalyze()||!chartSetupCanAnalyze()?"disabled":"")+'>'+(state.analysisBusy?"ANALYSING…":"ANALYSE CHARTS")+'</button>'+(state.analysisError?'<div class="error">'+safe(state.analysisError)+'</div>':"")+(state.analysisResult?resultView(state.analysisResult):"")+'</section>'+picker+focusSelectorModal()+timeframeSelectorModal()}
 
 function focusSelectorModal(){
  if(!state.focusPickerOpen)return "";
@@ -1990,7 +2163,7 @@ function render(force=false){
  }
 }
 function go(page){state.sub="";state.page=page;state.message="";if(page==="TRADE")loadHistory().then(render);if(page==="PROFILE"){loadCommunityProfileWeb();loadHistory().then(render)}if(page==="COMMUNITY")loadCommunity();if(page==="MARKETS")loadMarkets();render()}
-function openSub(s){if(s==="ANALYZER"&&!canAnalyze()){state.sub="PLANS";state.message=quotaType()==="free_lifetime"?"You have used all 4 free analyses. View plans to continue.":"Your analysis access is unavailable. View plans to continue.";state.msgType="notice";render();return}state.sub=s;state.message="";if(s==="ANALYZER")loadChartSetup(state.selectedInstrument,true);if(s==="HIGH_IMPACT_NEWS"){if(!canNews()){state.sub="PLANS"}else loadNews()}if(s==="LIVE_CHAT")loadSupportChat();if(s==="ADMIN_MONITORING")loadAdminMonitorWeb();if(s==="FOLLOWERS"||s==="FOLLOWING"){state.communityMemberDirection=s.toLowerCase();loadCommunityMembersWeb()}if(s==="LEARNING")loadLessons();if(s==="JOURNAL")loadJournal();if(s==="MT5_AUTO_TRADER")loadAutoTrader();render()}
+function openSub(s){if(s==="ANALYZER"&&!canAnalyze()){state.sub="PLANS";state.message=quotaType()==="free_lifetime"?"You have used all 4 free analyses. View plans to continue.":"Your analysis access is unavailable. View plans to continue.";state.msgType="notice";render();return}state.sub=s;state.message="";if(s==="ANALYZER"){loadChartSetup(state.selectedInstrument,true);loadLMChartCandles(true)}if(s==="HIGH_IMPACT_NEWS"){if(!canNews()){state.sub="PLANS"}else loadNews()}if(s==="LIVE_CHAT")loadSupportChat();if(s==="ADMIN_MONITORING")loadAdminMonitorWeb();if(s==="FOLLOWERS"||s==="FOLLOWING"){state.communityMemberDirection=s.toLowerCase();loadCommunityMembersWeb()}if(s==="LEARNING")loadLessons();if(s==="JOURNAL")loadJournal();if(s==="MT5_AUTO_TRADER")loadAutoTrader();render()}
 function back(){if(state.sub==="NEWS_SIGNAL"){state.sub="NEWS_INSTRUMENTS"}else if(state.sub==="NEWS_INSTRUMENTS"){state.sub="HIGH_IMPACT_NEWS"}else{state.sub=""}render()}
 async function startup(){await restoreSupabaseBrowserSession();if(!state.token){render();return}try{await loadProfile();render();loadDashboardStats();if(canNews())loadNews();}catch(e){if(state.refresh){try{await refreshSession();await loadProfile();render();loadDashboardStats();return}catch(_){}}await logout();state.message=e.message;state.msgType="error";render()}}
 document.addEventListener("focusin",e=>{if(e.target?.closest?.(".auto-broker-form"))autoTraderBrokerFocusLock=true});
@@ -2009,7 +2182,7 @@ document.addEventListener("change",e=>{
  }
 });
 document.addEventListener("click",async e=>{
- const riskOverlay=e.target.closest(".analysis-risk-overlay");if(riskOverlay&&e.target===riskOverlay){state.analysisRiskOpen=false;state.analysisRiskError="";render();return}
+ const lmPlot=e.target.closest("[data-lmchart-plot]");if(lmPlot){handleLMChartPlotClick(e,lmPlot);return}const lmInterval=e.target.closest("[data-lmchart-interval]");if(lmInterval){state.lmChartInterval=lmInterval.dataset.lmchartInterval;state.lmChartCandles=[];state.lmChartUpdatedAt="";state.lmChartError="";state.lmChartAnalysis=null;state.lmChartDraft=null;loadLMChartCandles(true);return}const lmTool=e.target.closest("[data-lmchart-tool]");if(lmTool){state.lmChartTool=lmTool.dataset.lmchartTool;state.lmChartDraft=null;render();return}const lmRemove=e.target.closest("[data-lmchart-remove]");if(lmRemove){state.lmChartDrawings.splice(Number(lmRemove.dataset.lmchartRemove),1);render();return}const riskOverlay=e.target.closest(".analysis-risk-overlay");if(riskOverlay&&e.target===riskOverlay){state.analysisRiskOpen=false;state.analysisRiskError="";render();return}
  const choiceOverlay=e.target.closest(".lm-choice-overlay");if(choiceOverlay&&e.target===choiceOverlay){state.focusPickerOpen=false;state.timeframeSelectorOpen=false;render();return}
  const accordionToggle=e.target.closest("[data-analysis-toggle]");if(accordionToggle){const key=accordionToggle.dataset.analysisToggle,section=accordionToggle.closest(".analysis-accordion"),body=section&&section.querySelector(".analysis-accordion-body"),expanded=!!(section&&section.classList.contains("expanded"));if(section&&body){section.classList.toggle("expanded",!expanded);body.style.display=expanded?"none":"block";accordionToggle.setAttribute("aria-expanded",expanded?"false":"true");const mark=accordionToggle.querySelector(".analysis-accordion-toggle");if(mark)mark.textContent=expanded?"+":"−";state.analysisExpandedSections=state.analysisExpandedSections||{};state.analysisExpandedSections[key]=!expanded}return}
  const copyTrade=e.target.closest("[data-copy-trade]");if(copyTrade){const value=copyTrade.dataset.copyTrade||"";try{await navigator.clipboard.writeText(value);copyTrade.textContent="✓"}catch(_){showMsg(value,"notice")}return}
@@ -2035,6 +2208,9 @@ document.addEventListener("click",async e=>{
  if(a==="open-focus-selector"){state.focusPickerOpen=true;render()}
  if(a==="close-focus-selector"){state.focusPickerOpen=false;render()}
  if(a==="open-timeframe-selector"){state.timeframeSelectorOpen=true;render()}
+ if(a==="refresh-lm-chart")await loadLMChartCandles(true);
+ if(a==="analyse-lm-chart")await analyseLMChart();
+ if(a==="clear-lm-chart-drawings"){state.lmChartDrawings=[];state.lmChartDraft=null;state.lmChartAnalysis=null;render()}
  if(a==="refresh-chart-tracking")await loadChartSetup(state.selectedInstrument,true);
  if(a==="initialize-chart-tracking")await performChartSetupAction("INITIALIZE_CLEAN");
  if(a==="confirm-chart-setup-taken")await performChartSetupAction("CONFIRM_TAKEN");
@@ -2096,7 +2272,7 @@ document.addEventListener("click",async e=>{
  const like=e.target.closest("[data-like-post]");if(like){togglePostLike(like.dataset.likePost);return}const comments=e.target.closest("[data-comments]");if(comments){loadPostComments(comments.dataset.comments);return}const sendComment=e.target.closest("[data-send-comment]");if(sendComment){sendPostComment(sendComment.dataset.sendComment);return}const lesson=e.target.closest("[data-lesson]");if(lesson){state.selectedLessonId=lesson.dataset.lesson;state.selectedQuizOption=null;state.quizFeedback="";render();return}const answer=e.target.closest("[data-quiz-answer]");if(answer){state.selectedQuizOption=Number(answer.dataset.quizAnswer);state.quizFeedback="";render();return}const historyItem=e.target.closest("[data-history-id]");if(historyItem){state.selectedHistoryId=historyItem.dataset.historyId;state.analysisExpandedSections={"TRADE SETUP":true};state.analysisRiskOpen=false;state.analysisRiskOutput=null;state.analysisRiskError="";render();return}const filter=e.target.closest("[data-filter]");if(filter){state.historyFilter=filter.dataset.filter;render();return}
  const cat=e.target.closest("[data-category]");if(cat){state.marketCategory=cat.dataset.category;loadMarkets();return}const md=e.target.closest("[data-market-detail]");if(md){state.marketSelectedSymbol=md.dataset.marketDetail;state.marketInterval="15min";state.marketCandles=[];render();loadMarketCandles();return}const interval=e.target.closest("[data-interval]");if(interval){state.marketInterval=interval.dataset.interval;loadMarketCandles();return}const alertAnalysis=e.target.closest("[data-alert-analysis]");if(alertAnalysis){state.selectedInstrument=alertAnalysis.dataset.alertAnalysis;openSub("ANALYZER");return}
  const plan=e.target.closest("[data-plan]");if(plan){state.selectedPlan=plan.dataset.plan;render();return}
- const instr=e.target.closest("[data-instrument]");if(instr){state.selectedInstrument=instr.dataset.instrument;state.instrumentPickerOpen=false;state.instrumentSearch="";if(state.sub==="ANALYZER")loadChartSetup(state.selectedInstrument,true);render();return}
+ const instr=e.target.closest("[data-instrument]");if(instr){state.selectedInstrument=instr.dataset.instrument;state.instrumentPickerOpen=false;state.instrumentSearch="";if(state.sub==="ANALYZER"){loadChartSetup(state.selectedInstrument,true);state.lmChartCandles=[];state.lmChartUpdatedAt="";loadLMChartCandles(true)}state.lmChartAnalysis=null;state.lmChartDrawings=[];state.lmChartDraft=null;render();return}
  const foc=e.target.closest("[data-focus-selection]");if(foc){state.focus=foc.dataset.focusSelection;state.focusPickerOpen=false;render();return}
  const timeframe=e.target.closest("[data-timeframe-selection]");if(timeframe){const key=timeframe.dataset.timeframeSelection,previous=state.optionalTimeframes[0];if(previous===key){state.optionalTimeframes=[];state.images[key]="";}else{if(previous)state.images[previous]="";state.optionalTimeframes=[key];state.images[key]="";}state.timeframeSelectorOpen=false;render();return}
  const homeNews=e.target.closest("[data-home-news]");if(homeNews){if(!canNews())return openSub("PLANS");state.selectedEvent=state.news[Number(homeNews.dataset.homeNews)];state.sub="NEWS_INSTRUMENTS";render();return}const ev=e.target.closest("[data-event]");if(ev){state.selectedEvent=state.news[Number(ev.dataset.event)];state.sub="NEWS_INSTRUMENTS";render();return}
@@ -2105,7 +2281,7 @@ document.addEventListener("click",async e=>{
  const appearance=e.target.closest("[data-appearance]");if(appearance){state.appearance=appearance.dataset.appearance;localStorage.setItem("lm_appearance",state.appearance);showMsg("Appearance preference saved for this browser.","success");return}
  const toolIndex=e.target.closest("[data-tool-index]");if(toolIndex){state.toolIndex=Number(toolIndex.dataset.toolIndex)||0;render();return}const toolAction=e.target.closest("[data-tool-action]");if(toolAction){const action=toolAction.dataset.toolAction;if(action==="HIGH_IMPACT_NEWS")return openSub("HIGH_IMPACT_NEWS");if(action==="BROKER"){window.open("https://one.exnessonelink.com/a/gzhynodvm1","_blank","noopener");return}if(action==="COMMUNITY_LINK"){window.open("https://t.me/lamar_fx958","_blank","noopener");return}}const memberDirection=e.target.closest("[data-member-direction]");if(memberDirection){state.communityMemberDirection=memberDirection.dataset.memberDirection;state.sub=state.communityMemberDirection.toUpperCase();loadCommunityMembersWeb();render();return}const follow=e.target.closest("[data-toggle-follow]");if(follow){toggleCommunityFollow(follow.dataset.toggleFollow,follow.dataset.following==="true");return}const url=e.target.closest("[data-url]");if(url){window.open(url.dataset.url,"_blank","noopener");return}
 });
-document.addEventListener("input",e=>{if(e.target.id==="relworx-msisdn")state.relworxPhone=e.target.value;if(e.target.id==="agent-chat-draft")state.chatAgentReplyDraft=e.target.value;if(e.target.id==="risk-instrument"){const symbol=e.target.value.trim().toUpperCase(),saved=loadWebLotProfile(symbol);["tick-size","tick-value","volume-step","min-volume"].forEach((field,i)=>{const input=$("risk-"+field);if(input)input.value=saved?[saved.tickSize,saved.tickValue,saved.volumeStep,saved.minVolume][i]:""})}if(e.target.matches("[data-risk-field]")){state.analysisRiskForm=state.analysisRiskForm||{};state.analysisRiskForm[e.target.dataset.riskField]=e.target.value;state.analysisRiskError=""}if(e.target.id==="community-body")state.communityDraft=e.target.value;if(e.target.id==="chat-draft"){state.chatDraft=e.target.value;const send=$("chat-send");if(send)send.disabled=state.chatBusy||(!e.target.value.trim()&&!state.chatAttachment)}if(e.target.id==="instrument-search"){state.instrumentSearch=e.target.value;const results=$("instrument-results");if(results)results.innerHTML=instrumentPickerResults(state.instrumentSearch,state.selectedInstrument)}});
+document.addEventListener("input",e=>{if(e.target.id==="lm-chart-question")state.lmChartQuestion=e.target.value;if(e.target.id==="relworx-msisdn")state.relworxPhone=e.target.value;if(e.target.id==="agent-chat-draft")state.chatAgentReplyDraft=e.target.value;if(e.target.id==="risk-instrument"){const symbol=e.target.value.trim().toUpperCase(),saved=loadWebLotProfile(symbol);["tick-size","tick-value","volume-step","min-volume"].forEach((field,i)=>{const input=$("risk-"+field);if(input)input.value=saved?[saved.tickSize,saved.tickValue,saved.volumeStep,saved.minVolume][i]:""})}if(e.target.matches("[data-risk-field]")){state.analysisRiskForm=state.analysisRiskForm||{};state.analysisRiskForm[e.target.dataset.riskField]=e.target.value;state.analysisRiskError=""}if(e.target.id==="community-body")state.communityDraft=e.target.value;if(e.target.id==="chat-draft"){state.chatDraft=e.target.value;const send=$("chat-send");if(send)send.disabled=state.chatBusy||(!e.target.value.trim()&&!state.chatAttachment)}if(e.target.id==="instrument-search"){state.instrumentSearch=e.target.value;const results=$("instrument-results");if(results)results.innerHTML=instrumentPickerResults(state.instrumentSearch,state.selectedInstrument)}});
 document.addEventListener("change",async e=>{if(e.target.id==="instrument-select"){state.selectedInstrument=e.target.value;render();return}if(e.target.id==="chat-image"){const file=e.target.files&&e.target.files[0];if(file){try{state.chatAttachment=await compressSupportImage(file);render()}catch(err){state.chatError=err.message;render()}}}
  if(e.target.id==="profile-avatar"){
  const file=e.target.files&&e.target.files[0];if(file){
