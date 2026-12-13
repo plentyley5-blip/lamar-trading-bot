@@ -1,6 +1,7 @@
 -- LM Analyzer 72-hour introductory trial and unified premium entitlement.
 -- Apply this migration before deploying the matching API branch.
--- Eligibility excludes legacy accounts that used the four-analysis trial or had paid plans.
+-- Existing free accounts receive one 72-hour transition trial at rollout.
+-- Existing/past LM Analyzer paid subscribers do not receive a new trial.
 -- LM AUTO TRADER remains a separate subscription product.
 -- A non-cascading email fingerprint prevents deletion/re-registration from resetting a trial.
 
@@ -28,20 +29,24 @@ insert into public.lm_analyzer_trial_config (id, rollout_at)
 values (1, now())
 on conflict (id) do nothing;
 
--- Snapshot all pre-rollout accounts as already ineligible. This preserves the
--- old four-analysis offer history and prevents deleting/recreating an account
--- with the same email from turning a legacy user into a new trial user.
+-- Give existing free accounts one transition trial because this 72-hour offer
+-- replaces the old four-analysis introductory allowance. Existing paid customers
+-- are excluded; their current paid plan remains authoritative. The email fingerprint
+-- prevents deletion/re-registration from resetting this transition trial.
 insert into public.lm_analyzer_trials (user_id, email_hash, starts_at, expires_at)
 select
     u.id,
     md5(lower(btrim(u.email))),
-    c.rollout_at - interval '72 hours',
-    c.rollout_at - interval '1 second'
+    c.rollout_at,
+    c.rollout_at + interval '72 hours'
 from auth.users u
 cross join public.lm_analyzer_trial_config c
 where c.id = 1
   and u.email is not null
   and btrim(u.email) <> ''
+  and not exists (
+      select 1 from public.subscriptions s where s.user_id = u.id
+  )
 on conflict do nothing;
 
 -- The existing shared-cache migration seeded most candle intervals but omitted
@@ -87,12 +92,8 @@ begin
     select c.rollout_at into v_trial_rollout_at
       from public.lm_analyzer_trial_config c where c.id = 1;
 
-    -- Accounts created before the trial launch are not silently granted a second
-    -- introductory offer during rollout. Existing paid plans are handled above.
-    if v_trial_rollout_at is null or v_user_created_at < v_trial_rollout_at then
-        return jsonb_build_object(
-            'access_kind', 'legacy_account', 'premium_access', false, 'trial_active', false,
-            'trial_starts_at', null, 'trial_expires_at', null, 'subscription', null);
+    if v_trial_rollout_at is null then
+        raise exception 'LM Analyzer trial rollout configuration is missing';
     end if;
 
     select jsonb_build_object(
@@ -122,6 +123,14 @@ begin
             'premium_access', v_trial.expires_at > v_now, 'trial_active', v_trial.expires_at > v_now,
             'trial_starts_at', v_trial.starts_at, 'trial_expires_at', v_trial.expires_at,
             'subscription', null);
+    end if;
+
+    -- Old accounts without an existing free-transition claim or active paid plan
+    -- are not eligible for a new-account trial.
+    if v_user_created_at < v_trial_rollout_at then
+        return jsonb_build_object(
+            'access_kind', 'legacy_account', 'premium_access', false, 'trial_active', false,
+            'trial_starts_at', null, 'trial_expires_at', null, 'subscription', null);
     end if;
 
     select exists (
