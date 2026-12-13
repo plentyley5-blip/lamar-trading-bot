@@ -7,6 +7,7 @@ from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler
 
+from api.premium_access import is_paid_subscription_record
 from api.user_security import (
     get_supabase_anon_key,
     get_supabase_service_key,
@@ -188,11 +189,7 @@ def _profile_quota(user):
         + "&select=plan,duration_months,duration_days,status,starts_at,expires_at,updated_at,created_at&order=expires_at.desc&limit=1000"
     )
 
-    paid_subscriptions = [
-        row for row in subscriptions
-        if str((row or {}).get("status", "")).strip().lower() not in {"pending", "failed", "rejected", "initiated"}
-        and bool((row or {}).get("starts_at") and (row or {}).get("expires_at"))
-    ]
+    paid_subscriptions = [row for row in subscriptions if is_paid_subscription_record(row)]
     if paid_subscriptions:
         subscriptions = paid_subscriptions
         sub = subscriptions[0] or {}
