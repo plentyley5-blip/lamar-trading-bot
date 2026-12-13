@@ -79,6 +79,12 @@ class handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             user_id = _user(self)
+            current_user = verify_access_token(extract_bearer_token(self))
+            from api.user_security import is_owner_user
+            from handlers.subscription_access import has_lm_analyzer_access
+            if not is_owner_user(current_user) and not has_lm_analyzer_access(user_id):
+                json_response(self, 403, {"error": "Your LM Analyzer trial has expired. View plans to change chart setup.", "code": "subscription_required"})
+                return
             payload = _read_body(self)
             instrument = _instrument(payload.get("instrument"))
             action = str(payload.get("action", "")).strip().upper()
