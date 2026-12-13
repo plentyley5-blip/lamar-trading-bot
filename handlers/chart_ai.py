@@ -1,10 +1,12 @@
 """Premium LM AI analysis for the currently selected live chart. No order execution."""
-import json, math, re, urllib.error, urllib.parse, urllib.request
+import json, math, re, os, datetime as dt, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler
 from analysis_common import GEMINI_API_BASE, GEMINI_MODEL, GEMINI_FALLBACK_MODELS, api_key, json_response
 from api.user_security import extract_bearer_token, verify_access_token, is_owner_user
 from handlers.subscription_access import has_lm_analyzer_access
+from handlers.market_candles import _candles as fetch_provider_candles, INTERVALS as MARKET_INTERVALS
+from service_cache import read_shared_cache, write_shared_cache, claim_shared_cache_refresh, release_shared_cache_refresh, claim_provider_credits
 
 MAX_BODY=180000
 MAX_CANDLES=180
@@ -54,6 +56,47 @@ def _validate(payload):
             drawings.append({"type":kind,"label":str(d.get("label") or "")[:80],
                              "price":d.get("price"),"anchors":d.get("anchors") if isinstance(d.get("anchors"),list) else []})
     return symbol,timeframe,candles,question,drawings
+
+def _current_market_candles(symbol, timeframe):
+    """Use the same provider/cache as LM Chart and refuse stale AI inputs."""
+    interval = MARKET_INTERVALS.get(timeframe)
+    if not interval:
+        raise ValueError("This chart timeframe is not available from the current market-data provider.")
+    cache_key = "market_candles_" + symbol + "_" + interval
+    cached = read_shared_cache(cache_key)
+    cache_payload = cached.get("payload") if isinstance(cached, dict) else None
+    cache_stamp = str(cached.get("updated_at") or "") if isinstance(cached, dict) else ""
+
+    def age_seconds(stamp):
+        try:
+            parsed = dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=dt.timezone.utc)
+            return (dt.datetime.now(dt.timezone.utc) - parsed).total_seconds()
+        except Exception:
+            return 10**9
+
+    age = age_seconds(cache_stamp)
+    if isinstance(cache_payload, dict) and age <= 55:
+        return cache_payload, cache_stamp
+    if not claim_shared_cache_refresh(cache_key, lock_seconds=25):
+        if isinstance(cache_payload, dict) and age <= 90:
+            return cache_payload, cache_stamp
+        raise RuntimeError("Market candles are refreshing. Retry the LM AI analysis shortly.")
+    try:
+        credits = claim_provider_credits(1, credit_limit=8, window_seconds=60)
+        if credits < 1:
+            release_shared_cache_refresh(cache_key)
+            if isinstance(cache_payload, dict) and age <= 90:
+                return cache_payload, cache_stamp
+            raise RuntimeError("The shared market-data refresh allowance is temporarily used. Retry shortly.")
+        result = fetch_provider_candles(symbol, interval, os.environ.get("TWELVE_DATA_API_KEY", "").strip())
+        write_shared_cache(cache_key, result)
+        return result, str(result.get("updated_at") or "")
+    except Exception:
+        release_shared_cache_refresh(cache_key)
+        raise
+
 
 def _ask_gemini(prompt):
     key=api_key(); models=[]
@@ -143,7 +186,12 @@ class handler(BaseHTTPRequestHandler):
             if not user_id: json_response(self,401,{"error":"Sign in to use LM AI."}); return
             if not is_owner_user(user) and not has_lm_analyzer_access(user_id):
                 json_response(self,403,{"error":"Your LM Analyzer trial has expired. View plans to use LM AI.","code":"subscription_required"}); return
-            symbol,timeframe,candles,question,drawings=_validate(_read_body(self))
+            symbol,timeframe,client_candles,question,drawings=_validate(_read_body(self))
+            market_payload, market_updated_at = _current_market_candles(symbol, timeframe)
+            candles = market_payload.get("candles") if isinstance(market_payload, dict) else None
+            if not isinstance(candles, list) or len(candles) < 20:
+                raise RuntimeError("The market-data provider did not return enough current candles for a reliable analysis.")
+            # Client OHLC is validated for request integrity, but the provider/cache response is authoritative.
             prompt=("You are LM AI, a cautious chart analysis assistant. Analyse only supplied OHLC and drawings. "
                 "Do not claim hidden order flow, actual order-book liquidity, news or certain future movement. "
                 "Distinguish bias from confirmed entry. Return WAIT unless entry, invalidation stop and at least one justified target exist. "
@@ -155,6 +203,7 @@ class handler(BaseHTTPRequestHandler):
                 +json.dumps(drawings,separators=(",",":"))+"\nOHLC oldest-to-newest: "+json.dumps(candles,separators=(",",":")))
             raw,model=_ask_gemini(prompt); result=_clean_result(raw)
             json_response(self,200,{"symbol":symbol,"timeframe":timeframe,"model":model,
+                "market_data_provider":"Twelve Data","market_data_updated_at":market_updated_at,
                 "server_time":datetime.now(timezone.utc).isoformat(),"analysis":result})
         except ValueError as exc: json_response(self,400,{"error":str(exc)})
         except RuntimeError as exc: json_response(self,503,{"error":str(exc)[:220]})
