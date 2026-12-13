@@ -80,7 +80,7 @@ def _current_market_candles(symbol, timeframe):
     if isinstance(cache_payload, dict) and age <= 55:
         return cache_payload, cache_stamp
     if not claim_shared_cache_refresh(cache_key, lock_seconds=25):
-        if isinstance(cache_payload, dict) and age <= 90:
+        if isinstance(cache_payload, dict) and age <= 55:
             return cache_payload, cache_stamp
         raise RuntimeError("Market candles are refreshing. Retry the LM AI analysis shortly.")
     try:
