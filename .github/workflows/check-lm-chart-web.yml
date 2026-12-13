@@ -19,9 +19,9 @@ jobs:
           node <<'NODE'
           const fs = require("node:fs");
           const html = fs.readFileSync("web/index.html", "utf8");
-          const blocks = [...html.matchAll(/<script\\b([^>]*)>([\\s\\S]*?)<\\/script>/gi)]
-            .filter(match => !/application\\/ld\\+json/i.test(match[1]))
-            .filter(match => !/\\bsrc\\s*=/i.test(match[1]))
+          const blocks = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)]
+            .filter(match => !/application\/ld\+json/i.test(match[1]))
+            .filter(match => !/\bsrc\s*=/i.test(match[1]))
             .map(match => match[2]);
           if (!blocks.length) throw new Error("No inline JavaScript blocks found.");
           blocks.forEach((source, index) => {
