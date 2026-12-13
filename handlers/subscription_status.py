@@ -97,7 +97,7 @@ class handler(BaseHTTPRequestHandler):
         subscription = rows[0] if rows else None
         access = get_lm_analyzer_access(user_id)
         _json(self, 200, {
-            "active": subscription is not None,
+            "active": bool(access.get("subscription_active")),
             "subscription": subscription,
             "premium_access": bool(access.get("premium_access")),
             "trial_active": bool(access.get("trial_active")),
