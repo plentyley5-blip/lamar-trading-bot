@@ -28,6 +28,22 @@ insert into public.lm_analyzer_trial_config (id, rollout_at)
 values (1, now())
 on conflict (id) do nothing;
 
+-- The existing shared-cache migration seeded most candle intervals but omitted
+-- 30-minute candles. Seed those rows so LM Chart can use the agreed 30m selector.
+insert into public.lm_service_cache (cache_key)
+select 'market_candles_' || symbol || '_30min'
+from unnest(array[
+    'EURUSD','GBPUSD','USDJPY','USDCHF','USDCAD','AUDUSD','NZDUSD',
+    'EURGBP','EURJPY','EURCHF','EURAUD','EURCAD','EURNZD',
+    'GBPJPY','GBPCHF','GBPAUD','GBPCAD','GBPNZD',
+    'AUDJPY','AUDCAD','AUDCHF','AUDNZD','CADJPY','CADCHF','CHFJPY','NZDJPY','NZDCAD','NZDCHF',
+    'XAUUSD','XAGUSD','XPTUSD','WTI','BRENT','COPPER',
+    'BTCUSD','ETHUSD','SOLUSD','XRPUSD','LTCUSD','ADAUSD',
+    'AAPL','MSFT','NVDA','TSLA','AMZN','GOOGL','META',
+    'US500','NAS100','US30','GER40','UK100'
+]::text[]) as symbols(symbol)
+on conflict (cache_key) do nothing;
+
 create or replace function public.get_or_start_lm_analyzer_trial(p_user_id uuid)
 returns jsonb
 language plpgsql
