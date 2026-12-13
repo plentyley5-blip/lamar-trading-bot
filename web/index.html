@@ -738,9 +738,10 @@ async function api(path,options){
 function profile(){return state.profile||{}}
 function isOwner(){return !!profile().is_owner}
 function quotaType(){return String(profile().quota_type||"blocked")}
-function canAnalyze(){const p=profile();const freeAvailable=p.quota_type==="free_lifetime"&&Number(p.used||0)<4;const paidAvailable=p.quota_type==="paid_daily"&&p.subscription_active;return isOwner()||((freeAvailable||paidAvailable)&&p.analysis_allowed!==false&&Number(p.remaining||0)>0)}
-function canNews(){return isOwner()||(quotaType()==="paid_daily"&&!!profile().subscription_active)}
-function allowanceText(){const p=profile();if(isOwner())return "Owner · Unlimited";if(p.quota_type==="free_lifetime")return Number(p.used||0)+" / "+Number(p.lifetime_limit||4)+" lifetime";if(p.quota_type==="paid_daily")return Number(p.used||0)+" / "+Number(p.daily_limit||0)+" today";return "Access paused"}
+function trialCountdownText(){const raw=profile().trial_expires_at||"";if(!raw)return "72-hour trial";const end=Date.parse(raw);if(!Number.isFinite(end))return "72-hour trial";const left=Math.max(0,end-Date.now());if(left<=0)return "Trial expired";const total=Math.floor(left/1000),h=Math.floor(total/3600),m=Math.floor((total%3600)/60),sec=total%60;return h+"h "+String(m).padStart(2,"0")+"m "+String(sec).padStart(2,"0")+"s remaining"}
+function canAnalyze(){const p=profile();const trialAvailable=p.quota_type==="trial"&&p.trial_active===true&&p.premium_access===true;const freeAvailable=p.quota_type==="free_lifetime"&&Number(p.used||0)<4;const paidAvailable=p.quota_type==="paid_daily"&&p.subscription_active;return isOwner()||(p.analysis_allowed!==false&&(trialAvailable||paidAvailable||(freeAvailable&&Number(p.remaining||0)>0)))}
+function canNews(){const p=profile();return isOwner()||(p.quota_type==="trial"&&p.trial_active===true&&p.premium_access===true)||(p.quota_type==="paid_daily"&&!!p.subscription_active)}
+function allowanceText(){const p=profile();if(isOwner())return "Owner · Unlimited";if(p.quota_type==="trial"&&p.trial_active)return "72-hour trial · "+trialCountdownText();if(p.quota_type==="free_lifetime")return Number(p.used||0)+" / "+Number(p.lifetime_limit||4)+" lifetime";if(p.quota_type==="paid_daily")return Number(p.used||0)+" / "+Number(p.daily_limit||0)+" today";return "Access paused"}
 function head(){const p=profile(),initial=(p.full_name||p.email||"L").trim().charAt(0).toUpperCase(),avatar=getLocalProfileAvatar()||(state.communityProfile||{}).avatar_url||"",avatarMarkup=avatar?'<img src="'+safe(avatar)+'" alt="Profile photo">':safe(initial);return '<header class="brandbar"><div class="brand-lockup"><div class="brand-mark">LM</div><div><div class="brand-name">LM ANALYZER</div><div class="brand-sub">4H + 15M CHART INTELLIGENCE</div></div></div><div class="user-chip"><div class="avatar">'+avatarMarkup+'</div><div><div class="user-name">'+safe(p.full_name||"Trader")+'</div><div class="user-state">'+safe(allowanceText())+'</div></div></div></header>'}
 function nav(){const items=["HOME","TRADE","COMMUNITY","MARKETS","TOOLS","PROFILE"];return '<nav class="bottom-nav">'+items.map(x=>'<button class="nav-item '+(state.page===x?"active":"")+'" data-page="'+x+'">'+x+'</button>').join("")+'</nav>'}
 function pageHead(title,sub){return '<div class="page-head"><h1>'+safe(title)+'</h1><p>'+safe(sub)+'</p></div>'}
@@ -786,7 +787,7 @@ async function submitAuth(){
  }catch(e){state.message=e.message;state.msgType="error"}
  finally{state.busy=false;render()}
 }
-async function loadProfile(){const r=await api("/auth",{method:"POST",body:{action:"profile"}});state.profile={...(r.profile||{}),...(r.user||{}),is_owner:!!r.is_owner,quota_type:r.quota_type||"blocked",used:Number(r.used||r.daily_analysis_count||0),daily_limit:Number(r.daily_limit||0),lifetime_limit:Number(r.lifetime_limit||4),remaining:Number(r.remaining||0),analysis_allowed:!!r.analysis_allowed,subscription_active:!!r.subscription_active,subscription_plan:r.subscription_plan||"",subscription_expires_at:r.subscription_expires_at||""};}
+async function loadProfile(){const r=await api("/auth",{method:"POST",body:{action:"profile"}});state.profile={...(r.profile||{}),...(r.user||{}),is_owner:!!r.is_owner,quota_type:r.quota_type||"blocked",used:Number(r.used||r.daily_analysis_count||0),daily_limit:r.daily_limit==null?null:Number(r.daily_limit),lifetime_limit:r.lifetime_limit==null?null:Number(r.lifetime_limit),remaining:r.remaining==null?null:Number(r.remaining),analysis_allowed:!!r.analysis_allowed,subscription_active:!!r.subscription_active,subscription_plan:r.subscription_plan||"",subscription_expires_at:r.subscription_expires_at||"",premium_access:!!r.premium_access,trial_active:!!r.trial_active,trial_starts_at:r.trial_starts_at||"",trial_expires_at:r.trial_expires_at||"",access_kind:r.access_kind||""};}
 async function refreshSession(){if(!state.refresh)throw new Error("Your session has expired. Please sign in again.");const r=await api("/auth",{method:"POST",body:{action:"refresh",refresh_token:state.refresh},auth:false});state.token=r.access_token;state.refresh=r.refresh_token||state.refresh;localStorage.setItem("lm_access_token",state.token);localStorage.setItem("lm_refresh_token",state.refresh)}
 async function logout(){state.token="";state.refresh="";state.profile=null;state.communityDraft="";state.communityImage="";state.communityPosts=[];state.autoTrader=null;localStorage.removeItem("lm_access_token");localStorage.removeItem("lm_refresh_token");state.sub="";state.page="HOME";render()}
 function statCard(label,value,sub){return '<div class="stat"><div class="stat-label">'+safe(label)+'</div><div class="stat-value">'+safe(value)+'</div><div class="stat-sub">'+safe(sub)+'</div></div>'}
@@ -806,8 +807,9 @@ function featuredTool(){
 function homeView(){
  const p=profile(),available=canAnalyze();
  const exhausted=quotaType()==="free_lifetime"&&Number(p.used||0)>=4;
+ const trialExpired=!!p.trial_expires_at&&!p.trial_active&&!p.subscription_active&&!isOwner();
  const cta=available?'<button class="start-orb" data-sub="ANALYZER" aria-label="Start analysis"><span class="star">✦</span><strong>START</strong><strong>ANALYSIS</strong></button>':'<button class="start-orb" data-sub="PLANS" aria-label="View plans"><span class="star">✦</span><strong>VIEW</strong><strong>PLANS</strong></button>';
- const caption=available?"Your current allowance: "+safe(allowanceText()):exhausted?"You have used all 4 free analyses. View plans to continue.":"Your analysis access is unavailable. View plans to continue.";
+ const caption=available?"Your current access: "+safe(allowanceText()):trialExpired?"Your 72-hour free trial has expired. View plans to unlock premium access.":exhausted?"You have used all 4 free analyses. View plans to continue.":"Your analysis access is unavailable. View plans to continue.";
  return '<div class="home-dashboard"><header class="dashboard-welcome"><h1>Welcome, '+safe((p.full_name||"Trader").split(" ")[0])+'</h1><p>Ready to analyse the market?</p></header>'+tradersRightNow().replace('<section class="glass card"','<section class="glass card dashboard-stat-card"')+'<section class="glass chart-intelligence-card"><h2>Chart Intelligence</h2><p>Select your market, upload 4H and 15M charts, and analyse the setup.</p>'+cta+'<div class="caption">'+caption+'</div></section><div class="dashboard-section-title"><h2>LM Analyzer Recommended Tools</h2><span class="pill">AUTO ROTATES</span></div><div class="featured-tool-card">'+featuredTool()+'</div><section class="glass news-teaser"><div class="news-mark">◷</div><div style="flex:1"><h3>View High Impact News</h3><p>'+(canNews()?"Forex events · AI market outlooks":"Premium feature · Active subscription required")+'</p></div><button type="button" class="news-teaser-arrow" data-sub="HIGH_IMPACT_NEWS" aria-label="View High Impact News">›</button></section></div>';
 }
 
@@ -1015,7 +1017,7 @@ function getLocalProfileAvatar(){
 }
 function profileView(){
  const p=profile(),c=state.communityProfile||{};
- const status=isOwner()?"★ OWNER · UNLIMITED":quotaType()==="paid_daily"&&p.subscription_active?"ACTIVE PAID PLAN":quotaType()==="free_lifetime"?"FREE · "+Number(p.remaining||0)+" LEFT":"ACCESS PAUSED";
+ const status=isOwner()?"★ OWNER · UNLIMITED":quotaType()==="trial"&&p.trial_active?"72-HOUR FREE TRIAL · "+trialCountdownText():quotaType()==="paid_daily"&&p.subscription_active?"ACTIVE PAID PLAN":quotaType()==="free_lifetime"?"FREE · "+Number(p.remaining||0)+" LEFT":p.trial_expires_at?"FREE TRIAL EXPIRED · VIEW PLANS":"ACCESS PAUSED";
  const badge=(c.is_verified||isOwner())?verifiedBadgeHtml("Verified LM Analyzer account"):"";
  const avatar=getLocalProfileAvatar()||c.avatar_url||"";
  const avatarMarkup=avatar?'<img src="'+safe(avatar)+'" alt="Profile photo">':safe((p.full_name||"L").charAt(0).toUpperCase());
@@ -2142,6 +2144,7 @@ document.addEventListener("keydown",e=>{
 });
 startup();
 setInterval(()=>{if(state.token&&state.profile&&state.page==="HOME"&&!state.sub){state.toolIndex=(state.toolIndex+1)%3;render()}},10000);
+setInterval(()=>{if(state.token)loadProfile().then(()=>render()).catch(()=>{})},60000);
 setInterval(()=>{if(state.token)loadDashboardStats()},60000);
 setInterval(()=>{if(state.token&&canNews())loadNews()},600000);
 setInterval(()=>{if(state.token&&state.page==="MARKETS"&&!state.sub){if(state.marketSelectedSymbol)loadMarketCandles();else loadMarkets()}},60000);
