@@ -30,6 +30,7 @@ from api.user_security import (
     is_owner_user,
     verify_access_token,
 )
+from api.premium_access import has_lm_analyzer_premium_access
 
 MAX_BODY_BYTES = 2_150_000
 MAX_POST_LENGTH = 5_000
@@ -713,7 +714,7 @@ class handler(BaseHTTPRequestHandler):
             rows = _attach_community_post_images(rows)
             rows = _attach_author_profiles(rows, str(user["id"]))
             rows = _attach_post_engagement(rows, str(user["id"]))
-            can_post = owner or _has_active_subscription(str(user["id"]))
+            can_post = owner or has_lm_analyzer_premium_access(str(user["id"]))
             _send(self, 200, {"posts": rows, "user_id": str(user["id"]), "can_post": can_post})
         except ValueError as exc:
             _send(self, 401, {"error": str(exc)})
@@ -777,6 +778,9 @@ class handler(BaseHTTPRequestHandler):
                     _supabase("DELETE", "/rest/v1/community_post_likes?" + like_query, prefer="return=minimal")
                     _send(self, 200, {"success": True, "liked": False, "post_id": post_id})
                 else:
+                    if not is_owner_user(user) and not has_lm_analyzer_premium_access(user_id):
+                        _send(self, 403, {"error": "Your LM Analyzer trial or subscription has expired. View Plans to continue.", "code": "subscription_required"})
+                        return
                     comment_text = str(body.get("body", "")).strip()
                     if not comment_text:
                         raise ValueError("Write a comment before sending.")
@@ -804,7 +808,7 @@ class handler(BaseHTTPRequestHandler):
                     _send(self, 200, {"success": True, "following": False, "target_user_id": target_id})
                 return
             owner = is_owner_user(user)
-            if not owner and not _has_active_subscription(user_id):
+            if not owner and not has_lm_analyzer_premium_access(user_id):
                 _send(self, 403, {
                     "error": "An active LM Analyzer subscription is required to publish community posts.",
                     "code": "subscription_required",
