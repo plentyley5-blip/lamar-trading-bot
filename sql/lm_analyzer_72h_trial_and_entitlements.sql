@@ -28,6 +28,22 @@ insert into public.lm_analyzer_trial_config (id, rollout_at)
 values (1, now())
 on conflict (id) do nothing;
 
+-- Snapshot all pre-rollout accounts as already ineligible. This preserves the
+-- old four-analysis offer history and prevents deleting/recreating an account
+-- with the same email from turning a legacy user into a new trial user.
+insert into public.lm_analyzer_trials (user_id, email_hash, starts_at, expires_at)
+select
+    u.id,
+    md5(lower(btrim(u.email))),
+    c.rollout_at - interval '72 hours',
+    c.rollout_at - interval '1 second'
+from auth.users u
+cross join public.lm_analyzer_trial_config c
+where c.id = 1
+  and u.email is not null
+  and btrim(u.email) <> ''
+on conflict do nothing;
+
 -- The existing shared-cache migration seeded most candle intervals but omitted
 -- 30-minute candles. Seed those rows so LM Chart can use the agreed 30m selector.
 insert into public.lm_service_cache (cache_key)
