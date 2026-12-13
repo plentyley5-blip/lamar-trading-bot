@@ -75,7 +75,7 @@ def _clean_drawings(value):
     return result
 
 
-def _call_gemini(question, symbol, interval, candles):
+def _call_gemini(question, symbol, interval, candles, user_drawings=None, indicators=None):
     key = os.getenv("GEMINI_API_KEY", "").strip()
     if not key:
         raise RuntimeError("LM AI is not configured.")
@@ -91,6 +91,8 @@ def _call_gemini(question, symbol, interval, candles):
         "{type:'text',label}. Use numeric prices copied or derived only from supplied candles. "
         "Do not force a setup. If evidence is insufficient return NEUTRAL and NO_TRADE. "
         "Symbol: " + symbol + "; timeframe: " + interval + ". User request: " + question[:1800]
+        + ". Existing chart drawings and selected indicators (treat as user context, not verified market facts): "
+        + json.dumps({"drawings": user_drawings or [], "indicators": indicators or []}, separators=(",", ":"))
         + ". OHLC candles (oldest first): " + json.dumps(candles[-100:], separators=(",", ":"))
     )
     payload = json.dumps({
@@ -171,7 +173,10 @@ class handler(BaseHTTPRequestHandler):
             candles = source.get("candles") or []
             if len(candles) < 20:
                 raise RuntimeError("There is not enough verified candle history to analyse this chart.")
-            result = _call_gemini(question, symbol, interval, candles)
+            user_drawings = _clean_drawings(body.get("user_drawings"))
+            allowed_indicators = {"Bollinger Bands", "EMA", "SMA", "RSI", "MACD", "ATR", "VWAP"}
+            indicators = [str(x) for x in (body.get("indicators") or [])[:10] if str(x) in allowed_indicators]
+            result = _call_gemini(question, symbol, interval, candles, user_drawings, indicators)
             result["market_data_updated_at"] = source.get("updated_at")
             _send(self, 200, result)
         except ValueError as exc:
