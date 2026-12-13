@@ -66,7 +66,7 @@ GRANT ALL ON public.lm_chart_drawings TO service_role;
 CREATE OR REPLACE FUNCTION public.protect_lm_analyzer_trial_started_at()
 RETURNS trigger
 LANGUAGE plpgsql
-AS $
+AS $lm_trial$
 BEGIN
     IF current_user NOT IN ('service_role', 'postgres', 'supabase_admin') THEN
         IF TG_OP = 'INSERT' THEN
@@ -77,7 +77,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$;
+$lm_trial$;
 
 DROP TRIGGER IF EXISTS protect_lm_analyzer_trial_started_at ON public.profiles;
 CREATE TRIGGER protect_lm_analyzer_trial_started_at
