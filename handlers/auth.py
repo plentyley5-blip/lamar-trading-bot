@@ -188,7 +188,13 @@ def _profile_quota(user):
         + "&select=plan,duration_months,duration_days,status,starts_at,expires_at&order=expires_at.desc&limit=1"
     )
 
-    if subscriptions:
+    paid_subscriptions = [
+        row for row in subscriptions
+        if str((row or {}).get("status", "")).strip().lower() not in {"pending", "failed", "rejected", "initiated"}
+        and bool((row or {}).get("starts_at") and (row or {}).get("expires_at"))
+    ]
+    if paid_subscriptions:
+        subscriptions = paid_subscriptions
         sub = subscriptions[0] or {}
         try:
             starts = datetime.fromisoformat(str(sub.get("starts_at", "")).replace("Z", "+00:00"))
