@@ -179,72 +179,74 @@ def _quota_rows(path):
 
 
 def _profile_quota(user):
-    """Return quota data using existing subscriptions and analysis_jobs only."""
+    """Resolve trial/paid access centrally and preserve existing paid-plan daily quotas."""
+    from handlers.subscription_access import get_lm_analyzer_entitlement
     user_id = urllib.parse.quote(str(user.get("id", "")), safe="")
-    now_utc = datetime.now(timezone.utc)
-    now_local = now_utc.astimezone(_KAMPALA)
-    subscriptions = _quota_rows(
-        "/rest/v1/subscriptions?user_id=eq." + user_id
-        + "&select=plan,duration_months,duration_days,status,starts_at,expires_at&order=expires_at.desc&limit=1"
-    )
+    entitlement = get_lm_analyzer_entitlement(user_id)
+    access_kind = str(entitlement.get("access_kind") or "blocked")
+    subscription = entitlement.get("subscription") if isinstance(entitlement.get("subscription"), dict) else {}
 
-    if subscriptions:
-        sub = subscriptions[0] or {}
+    if access_kind == "trial" and entitlement.get("premium_access"):
+        return {
+            "quota_type": "trial", "used": 0, "daily_limit": None,
+            "lifetime_limit": None, "remaining": None, "analysis_allowed": True,
+            "subscription_active": False, "premium_access": True, "trial_active": True,
+            "trial_starts_at": entitlement.get("trial_starts_at"),
+            "trial_expires_at": entitlement.get("trial_expires_at"), "access_kind": "trial",
+        }
+
+    if access_kind == "subscription" and entitlement.get("premium_access"):
+        now_utc = datetime.now(timezone.utc)
+        starts_raw = str(subscription.get("starts_at") or "")
+        expires_raw = str(subscription.get("expires_at") or "")
         try:
-            starts = datetime.fromisoformat(str(sub.get("starts_at", "")).replace("Z", "+00:00"))
-            expires = datetime.fromisoformat(str(sub.get("expires_at", "")).replace("Z", "+00:00"))
-            if starts.tzinfo is None:
-                starts = starts.replace(tzinfo=timezone.utc)
-            if expires.tzinfo is None:
-                expires = expires.replace(tzinfo=timezone.utc)
+            starts = datetime.fromisoformat(starts_raw.replace("Z", "+00:00"))
+            expires = datetime.fromisoformat(expires_raw.replace("Z", "+00:00"))
+            if starts.tzinfo is None: starts = starts.replace(tzinfo=timezone.utc)
+            if expires.tzinfo is None: expires = expires.replace(tzinfo=timezone.utc)
         except (TypeError, ValueError):
-            return {"quota_type": "blocked", "used": 0, "daily_limit": 0, "lifetime_limit": None, "remaining": 0, "analysis_allowed": False, "subscription_active": False}
-
-        active = str(sub.get("status", "")).strip().lower() == "active" and starts <= now_utc and expires > now_utc
-        if not active:
-            return {"quota_type": "blocked", "used": 0, "daily_limit": 0, "lifetime_limit": None, "remaining": 0, "analysis_allowed": False, "subscription_active": False}
-
-        try:
-            months = int(sub.get("duration_months") or 0)
-        except (TypeError, ValueError):
-            months = 0
-        plan_name = str(sub.get("plan") or "").strip().lower()
-        try:
-            days = int(sub.get("duration_days") or 0)
-        except (TypeError, ValueError):
-            days = 0
-
-        # Keep Profile quota eligibility aligned with analysis_submit.py.
-        # Weekly subscriptions are seven-day entitlements with five analyses/day.
-        if plan_name in {"weekly", "week"} and days == 7 and months == 0:
-            limit = 5
-        else:
-            limit = {1: 10, 3: 30, 6: 50}.get(months)
-
+            return {"quota_type": "blocked", "used": 0, "daily_limit": 0, "lifetime_limit": None,
+                    "remaining": 0, "analysis_allowed": False, "subscription_active": False,
+                    "premium_access": False, "trial_active": False}
+        if not (starts <= now_utc < expires):
+            return {"quota_type": "blocked", "used": 0, "daily_limit": 0, "lifetime_limit": None,
+                    "remaining": 0, "analysis_allowed": False, "subscription_active": False,
+                    "premium_access": False, "trial_active": False}
+        months = int(subscription.get("duration_months") or 0)
+        days = int(subscription.get("duration_days") or 0)
+        plan_name = str(subscription.get("plan") or "").strip().lower()
+        limit = 5 if plan_name in {"weekly", "week"} and days == 7 and months == 0 else {1: 10, 3: 30, 6: 50}.get(months)
         if not limit:
-            return {"quota_type": "blocked", "used": 0, "daily_limit": 0, "lifetime_limit": None, "remaining": 0, "analysis_allowed": False, "subscription_active": False}
-
-        start_local = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
-        end_local = start_local + timedelta(days=1)
-        start_utc = start_local.astimezone(timezone.utc).isoformat()
-        end_utc = end_local.astimezone(timezone.utc).isoformat()
+            return {"quota_type": "blocked", "used": 0, "daily_limit": 0, "lifetime_limit": None,
+                    "remaining": 0, "analysis_allowed": False, "subscription_active": False,
+                    "premium_access": False, "trial_active": False}
+        now_local = now_utc.astimezone(_KAMPALA)
+        day_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+        day_end = day_start + timedelta(days=1)
         jobs = _quota_rows(
             "/rest/v1/analysis_jobs?user_id=eq." + user_id
             + "&status=" + _QUOTA_JOB_STATUSES
-            + "&created_at=gte." + urllib.parse.quote(start_utc, safe="")
-            + "&created_at=lt." + urllib.parse.quote(end_utc, safe="")
+            + "&created_at=gte." + urllib.parse.quote(day_start.astimezone(timezone.utc).isoformat(), safe="")
+            + "&created_at=lt." + urllib.parse.quote(day_end.astimezone(timezone.utc).isoformat(), safe="")
             + "&select=id&limit=1000"
         )
         used = len(jobs)
-        return {"quota_type": "paid_daily", "used": used, "daily_limit": limit, "lifetime_limit": None, "remaining": max(0, limit-used), "analysis_allowed": used < limit, "subscription_active": True, "subscription_plan": str(sub.get("plan") or ""), "subscription_expires_at": sub.get("expires_at")}
+        return {
+            "quota_type": "paid_daily", "used": used, "daily_limit": limit,
+            "lifetime_limit": None, "remaining": max(0, limit-used),
+            "analysis_allowed": used < limit, "subscription_active": True,
+            "premium_access": True, "trial_active": False,
+            "subscription_plan": str(subscription.get("plan") or ""),
+            "subscription_expires_at": expires_raw, "access_kind": "subscription",
+        }
 
-    jobs = _quota_rows(
-        "/rest/v1/analysis_jobs?user_id=eq." + user_id
-        + "&status=" + _QUOTA_JOB_STATUSES
-        + "&select=id&limit=5"
-    )
-    used = len(jobs)
-    return {"quota_type": "free_lifetime", "used": used, "daily_limit": None, "lifetime_limit": 4, "remaining": max(0, 4-used), "analysis_allowed": used < 4, "subscription_active": False}
+    return {
+        "quota_type": "blocked", "used": 0, "daily_limit": 0,
+        "lifetime_limit": None, "remaining": 0, "analysis_allowed": False,
+        "subscription_active": False, "premium_access": False, "trial_active": False,
+        "trial_starts_at": entitlement.get("trial_starts_at"),
+        "trial_expires_at": entitlement.get("trial_expires_at"), "access_kind": access_kind,
+    }
 
 
 def _profile_payload(user, profile):
@@ -273,6 +275,11 @@ def _profile_payload(user, profile):
         "subscription_active": quota.get("subscription_active"),
         "subscription_plan": quota.get("subscription_plan", ""),
         "subscription_expires_at": quota.get("subscription_expires_at", ""),
+        "premium_access": quota.get("premium_access", owner),
+        "trial_active": quota.get("trial_active", False),
+        "trial_starts_at": quota.get("trial_starts_at", ""),
+        "trial_expires_at": quota.get("trial_expires_at", ""),
+        "access_kind": quota.get("access_kind", "owner" if owner else "blocked"),
     }
 
 

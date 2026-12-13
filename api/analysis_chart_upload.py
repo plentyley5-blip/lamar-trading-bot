@@ -105,6 +105,11 @@ class handler(BaseHTTPRequestHandler):
         try:
             user = authenticate_user(self)
             user_id = str(user.get("id", "")).strip()
+            from api.user_security import is_owner_user
+            from handlers.subscription_access import has_lm_analyzer_access
+            if not is_owner_user(user) and not has_lm_analyzer_access(user_id):
+                json_response(self, 403, {"error": "Your LM Analyzer trial has expired. View plans to upload charts.", "code": "subscription_required"})
+                return
             body = read_json(self)
             timeframe = str(body.get("timeframe", "")).strip().upper()
             if timeframe not in OPTIONAL_TIMEFRAMES:

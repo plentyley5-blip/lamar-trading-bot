@@ -3,7 +3,7 @@ import json, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler
 from analysis_common import json_response
 from api.user_security import extract_bearer_token, verify_access_token, is_owner_user
-from handlers.subscription_access import has_active_subscription
+from handlers.subscription_access import has_lm_analyzer_access
 
 def _get(path):
     from api.user_security import get_supabase_service_key, get_supabase_url
@@ -40,9 +40,19 @@ class handler(BaseHTTPRequestHandler):
                 if isinstance(alert,dict):
                     items.append({**alert,"delivery_status":row.get("status","sent"),
                                   "plan_tier":row.get("plan_tier","free"),"delivered_at":row.get("created_at","")})
-            paid=has_active_subscription(user_id) or is_owner_user(user)
+            paid=is_owner_user(user) or has_lm_analyzer_access(user_id)
+            free_instruments=["EURUSD","GBPUSD","USDJPY"]
+            free_timeframes=["15min","1h"]
+            if not paid:
+                # Never disclose paid-tier deliveries through the nominal free response.
+                allowed_instruments=set(free_instruments)
+                allowed_timeframes=set(free_timeframes)
+                items=[item for item in items
+                       if str(item.get("plan_tier") or "free").strip().lower()=="free"
+                       and str(item.get("instrument") or "").strip().upper() in allowed_instruments
+                       and str(item.get("timeframe") or "").strip().lower() in allowed_timeframes]
             json_response(self,200,{"ok":True,"provider":"Twelve Data","plan_tier":"paid" if paid else "free",
-                "free_instruments":["EURUSD","GBPUSD","USDJPY"],"free_timeframes":["15min","1h"],"items":items})
+                "free_instruments":free_instruments,"free_timeframes":free_timeframes,"items":items})
         except Exception as exc:
             print("live_market history error:",type(exc).__name__)
             json_response(self,503,{"error":"Live Market history could not be loaded."})
