@@ -57,15 +57,11 @@ class handler(BaseHTTPRequestHandler):
         if not token:
             _json(self, 401, {"error": "Authentication required."})
             return
-
         supabase_url = os.getenv("SUPABASE_URL", "").rstrip("/")
         anon_key = os.getenv("SUPABASE_ANON_KEY", "").strip()
-        service_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
-        if not supabase_url or not anon_key or not service_key:
+        if not supabase_url or not anon_key or not os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip():
             _json(self, 503, {"error": "Subscription service is not configured."})
             return
-
-        # Validate the user's access token with Supabase Auth.
         code, user = _request(
             supabase_url + "/auth/v1/user",
             {"apikey": anon_key, "Authorization": "Bearer " + token, "Accept": "application/json"},
@@ -73,28 +69,19 @@ class handler(BaseHTTPRequestHandler):
         if code != 200 or not isinstance(user, dict) or not user.get("id"):
             _json(self, 401, {"error": "Session is invalid or expired."})
             return
-
-        user_id = str(user["id"])
-        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        query = (
-            supabase_url
-            + "/rest/v1/subscriptions?"
-            + urllib.parse.urlencode({
-                "user_id": "eq." + user_id,
-                "status": "eq.active",
-                "expires_at": "gt." + now,
-                "select": "plan,amount_ugx,duration_months,starts_at,expires_at,status",
-                "order": "expires_at.desc",
-                "limit": "1",
-            })
-        )
-        code, rows = _request(query, _headers(service=True))
-        if code != 200 or not isinstance(rows, list):
-            _json(self, 503, {"error": "Subscription status could not be read."})
+        try:
+            from handlers.subscription_access import get_lm_analyzer_entitlement
+            entitlement = get_lm_analyzer_entitlement(str(user["id"]))
+        except Exception:
+            _json(self, 503, {"error": "LM Analyzer entitlement could not be verified."})
             return
-
-        subscription = rows[0] if rows else None
+        subscription = entitlement.get("subscription") if isinstance(entitlement.get("subscription"), dict) else None
         _json(self, 200, {
             "active": subscription is not None,
             "subscription": subscription,
+            "premium_access": bool(entitlement.get("premium_access")),
+            "trial_active": bool(entitlement.get("trial_active")),
+            "trial_starts_at": entitlement.get("trial_starts_at") or "",
+            "trial_expires_at": entitlement.get("trial_expires_at") or "",
+            "access_kind": entitlement.get("access_kind") or "blocked",
         })
