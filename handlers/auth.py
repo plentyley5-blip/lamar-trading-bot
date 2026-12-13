@@ -127,7 +127,7 @@ def _profile_row(user_id):
         get_supabase_url()
         + "/rest/v1/profiles?id=eq."
         + urllib.parse.quote(str(user_id), safe="")
-        + "&select=id,full_name,email,avatar_path,daily_analysis_count,last_analysis_date,created_at"
+        + "&select=id,full_name,email,avatar_path,daily_analysis_count,last_analysis_date,created_at,trial_started_at"
         + "&limit=1"
     )
     data = _request(url, headers=_service_headers())
@@ -236,22 +236,45 @@ def _profile_quota(user):
             + "&select=id&limit=1000"
         )
         used = len(jobs)
-        return {"quota_type": "paid_daily", "used": used, "daily_limit": limit, "lifetime_limit": None, "remaining": max(0, limit-used), "analysis_allowed": used < limit, "subscription_active": True, "subscription_plan": str(sub.get("plan") or ""), "subscription_expires_at": sub.get("expires_at")}
+        return {"quota_type": "paid_daily", "used": used, "daily_limit": limit, "lifetime_limit": None, "remaining": max(0, limit-used), "analysis_allowed": used < limit, "subscription_active": True, "subscription_plan": str(sub.get("plan") or ""), "subscription_expires_at": sub.get("expires_at"), "premium_access": True, "trial_active": False}
 
-    jobs = _quota_rows(
-        "/rest/v1/analysis_jobs?user_id=eq." + user_id
-        + "&status=" + _QUOTA_JOB_STATUSES
-        + "&select=id&limit=5"
+    # The former four-analysis lifetime allowance is replaced by one
+    # server-timestamped 72-hour premium trial.
+    trial_rows = _quota_rows(
+        "/rest/v1/profiles?id=eq." + user_id + "&select=trial_started_at&limit=1"
     )
-    used = len(jobs)
-    return {"quota_type": "free_lifetime", "used": used, "daily_limit": None, "lifetime_limit": 4, "remaining": max(0, 4-used), "analysis_allowed": used < 4, "subscription_active": False}
+    trial_started = None
+    if trial_rows:
+        try:
+            trial_started = datetime.fromisoformat(str(trial_rows[0].get("trial_started_at") or "").replace("Z", "+00:00"))
+            if trial_started.tzinfo is None:
+                trial_started = trial_started.replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            trial_started = None
+    trial_expires = trial_started + timedelta(hours=72) if trial_started else None
+    trial_active = bool(trial_started and trial_started <= now_utc < trial_expires)
+    if trial_active:
+        return {
+            "quota_type": "trial_72h", "used": 0, "daily_limit": None,
+            "lifetime_limit": None, "remaining": None, "analysis_allowed": True,
+            "subscription_active": False, "premium_access": True, "trial_active": True,
+            "trial_started_at": trial_started.isoformat().replace("+00:00", "Z"),
+            "trial_expires_at": trial_expires.isoformat().replace("+00:00", "Z"),
+        }
+    return {
+        "quota_type": "blocked", "used": 0, "daily_limit": 0,
+        "lifetime_limit": None, "remaining": 0, "analysis_allowed": False,
+        "subscription_active": False, "premium_access": False, "trial_active": False,
+        "trial_started_at": trial_started.isoformat().replace("+00:00", "Z") if trial_started else "",
+        "trial_expires_at": trial_expires.isoformat().replace("+00:00", "Z") if trial_expires else "",
+    }
 
 
 def _profile_payload(user, profile):
     owner = is_owner_user(user)
     count = int(profile.get("daily_analysis_count", 0) or 0)
     if owner:
-        quota = {"quota_type": "owner_unlimited", "used": None, "daily_limit": None, "lifetime_limit": None, "remaining": None, "analysis_allowed": True, "subscription_active": True}
+        quota = {"quota_type": "owner_unlimited", "used": None, "daily_limit": None, "lifetime_limit": None, "remaining": None, "analysis_allowed": True, "subscription_active": True, "premium_access": True, "trial_active": False}
     else:
         quota = _profile_quota(user)
         count = int(quota.get("used", 0) or 0)
@@ -273,6 +296,10 @@ def _profile_payload(user, profile):
         "subscription_active": quota.get("subscription_active"),
         "subscription_plan": quota.get("subscription_plan", ""),
         "subscription_expires_at": quota.get("subscription_expires_at", ""),
+        "premium_access": quota.get("premium_access", False),
+        "trial_active": quota.get("trial_active", False),
+        "trial_started_at": quota.get("trial_started_at", ""),
+        "trial_expires_at": quota.get("trial_expires_at", ""),
     }
 
 
