@@ -17,6 +17,17 @@ alter table public.lm_analyzer_trials enable row level security;
 revoke all on table public.lm_analyzer_trials from anon, authenticated;
 grant all on table public.lm_analyzer_trials to service_role;
 
+create table if not exists public.lm_analyzer_trial_config (
+    id integer primary key check (id = 1),
+    rollout_at timestamptz not null default now()
+);
+alter table public.lm_analyzer_trial_config enable row level security;
+revoke all on table public.lm_analyzer_trial_config from anon, authenticated;
+grant all on table public.lm_analyzer_trial_config to service_role;
+insert into public.lm_analyzer_trial_config (id, rollout_at)
+values (1, now())
+on conflict (id) do nothing;
+
 create or replace function public.get_or_start_lm_analyzer_trial(p_user_id uuid)
 returns jsonb
 language plpgsql
@@ -29,13 +40,28 @@ declare
     v_trial public.lm_analyzer_trials%rowtype;
     v_email text;
     v_email_hash text;
+    v_user_created_at timestamptz;
+    v_trial_rollout_at timestamptz;
     v_has_subscription_history boolean := false;
     v_has_legacy_analysis_history boolean := false;
 begin
     if p_user_id is null then raise exception 'p_user_id is required'; end if;
-    select lower(btrim(u.email)) into v_email from auth.users u where u.id = p_user_id;
+    select lower(btrim(u.email)), u.created_at
+      into v_email, v_user_created_at
+      from auth.users u
+     where u.id = p_user_id;
     if v_email is null or v_email = '' then raise exception 'The authenticated user email could not be resolved'; end if;
     v_email_hash := md5(v_email);
+    select c.rollout_at into v_trial_rollout_at
+      from public.lm_analyzer_trial_config c where c.id = 1;
+
+    -- Accounts created before the trial launch are not silently granted a second
+    -- introductory offer during rollout. Existing paid plans are handled above.
+    if v_trial_rollout_at is null or v_user_created_at < v_trial_rollout_at then
+        return jsonb_build_object(
+            'access_kind', 'legacy_account', 'premium_access', false, 'trial_active', false,
+            'trial_starts_at', null, 'trial_expires_at', null, 'subscription', null);
+    end if;
 
     select jsonb_build_object(
         'plan', s.plan, 'amount_ugx', s.amount_ugx,
@@ -66,10 +92,18 @@ begin
             'subscription', null);
     end if;
 
-    select exists (select 1 from public.subscriptions s where s.user_id = p_user_id)
-      into v_has_subscription_history;
-    select exists (select 1 from public.analysis_jobs j where j.user_id = p_user_id)
-      into v_has_legacy_analysis_history;
+    select exists (
+        select 1
+          from public.subscriptions s
+          join auth.users prior_user on prior_user.id = s.user_id
+         where lower(btrim(prior_user.email)) = v_email
+    ) into v_has_subscription_history;
+    select exists (
+        select 1
+          from public.analysis_jobs j
+          join auth.users prior_user on prior_user.id = j.user_id
+         where lower(btrim(prior_user.email)) = v_email
+    ) into v_has_legacy_analysis_history;
 
     if v_has_subscription_history or v_has_legacy_analysis_history then
         return jsonb_build_object(
