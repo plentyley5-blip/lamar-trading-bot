@@ -1229,7 +1229,7 @@ function lmChartIndexForTime(value,rows){
  return best;
 }
 function lmChartAnnotationsSvg(){
- const rows=state.lmChartCandles||[];if(!rows.length)return "";
+ const rows=(state.lmChartCandles||[]).slice(-100);if(!rows.length)return "";
  const {high,range}=lmChartRange(),left=58,right=842,top=18,bottom=286;
  const y=v=>top+(high-Number(v))/range*(bottom-top);
  const x=t=>left+(lmChartIndexForTime(t,rows)+.5)*(right-left)/rows.length;
@@ -1315,7 +1315,7 @@ async function loadLMChartCandles(force){
  }
 }
 function handleLMChartPlotClick(event,svg){
- const rows=state.lmChartCandles||[];if(rows.length<20)return;
+ const rows=(state.lmChartCandles||[]).slice(-100);if(rows.length<20)return;
  const tool=state.lmChartTool;if(tool==="cursor")return;
  const rect=svg.getBoundingClientRect(),px=(event.clientX-rect.left)/Math.max(1,rect.width)*900,py=(event.clientY-rect.top)/Math.max(1,rect.height)*340;
  const left=58,right=842,top=18,bottom=286;if(px<left||px>right||py<top||py>bottom)return;
