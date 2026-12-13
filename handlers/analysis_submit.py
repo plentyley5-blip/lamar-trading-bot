@@ -128,8 +128,15 @@ def _get_quota(user_id):
     now_utc = datetime.now(timezone.utc)
     now_local = now_utc.astimezone(KAMPALA)
 
-    # A user with any subscription history must never fall back to the free allowance.
-    if subs:
+    # Only a completed subscription period counts as paid history. Failed or
+    # pending checkout rows must not block an eligible introductory trial.
+    paid_subs = [
+        row for row in subs
+        if str((row or {}).get("status", "")).strip().lower() not in {"pending", "failed", "rejected", "initiated"}
+        and bool((row or {}).get("starts_at") and (row or {}).get("expires_at"))
+    ]
+    if paid_subs:
+        subs = paid_subs
         active_subs = []
         for sub in subs:
             if str((sub or {}).get("status", "")).strip().lower() != "active":
