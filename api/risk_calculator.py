@@ -396,6 +396,11 @@ class handler(BaseHTTPRequestHandler):
             user = verify_access_token(access_token)
             if not isinstance(user, dict) or not str(user.get("id", "")).strip():
                 raise RequestValidationError("Please sign in again before using Risk Calculator.")
+            from api.user_security import is_owner_user
+            from handlers.subscription_access import has_lm_analyzer_access
+            if not is_owner_user(user) and not has_lm_analyzer_access(str(user.get("id"))):
+                json_response(self, 403, {"error": "Your LM Analyzer trial has expired. View plans to use Risk Calculator.", "code": "subscription_required"})
+                return
             body = _read_json(self)
             values = _validate_input(body)
             ai = _ask_gemini(values)
