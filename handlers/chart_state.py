@@ -6,7 +6,8 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler
 
-from api.user_security import extract_bearer_token, get_supabase_service_key, get_supabase_url, verify_access_token
+from api.user_security import extract_bearer_token, get_supabase_service_key, get_supabase_url, verify_access_token, is_owner_user
+from api.premium_access import has_lm_analyzer_premium_access
 
 TABLE = "lm_chart_user_state"
 VALID_SYMBOL = re.compile(r"^[A-Z0-9._-]{3,24}$")
@@ -86,6 +87,9 @@ class handler(BaseHTTPRequestHandler):
             if length <= 0 or length > 32 * 1024:
                 raise ValueError("Invalid LM Chart preference request.")
             body = json.loads(self.rfile.read(length).decode("utf-8"))
+            if not is_owner_user(user) and not has_lm_analyzer_premium_access(str(user.get("id") or "")):
+                _send(self, 403, {"error": "Your LM Analyzer trial or subscription has expired. View Plans to update your chart workspace.", "code": "subscription_required"})
+                return
             symbols = body.get("watchlist_symbols", ["EURUSD","GBPUSD","USDJPY","XAUUSD","BTCUSD","ETHUSD","AUDJPY"])
             drawings = body.get("drawing_favorites", ["trendline","horizontal_line","rectangle","fibonacci"])
             position = str(body.get("toolbar_position") or "bottom")
