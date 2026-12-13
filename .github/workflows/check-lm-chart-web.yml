@@ -1,0 +1,41 @@
+name: LM Chart website JavaScript validation
+
+on:
+  pull_request:
+    branches: [lm-analyzer-web-parity]
+  push:
+    branches: [lm-chart-web-integration-2026-12-14]
+
+jobs:
+  check-inline-javascript:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Parse every inline JavaScript block in the website
+        run: |
+          node <<'NODE'
+          const fs = require("node:fs");
+          const html = fs.readFileSync("web/index.html", "utf8");
+          const blocks = [...html.matchAll(/<script\\b([^>]*)>([\\s\\S]*?)<\\/script>/gi)]
+            .filter(match => !/application\\/ld\\+json/i.test(match[1]))
+            .filter(match => !/\\bsrc\\s*=/i.test(match[1]))
+            .map(match => match[2]);
+          if (!blocks.length) throw new Error("No inline JavaScript blocks found.");
+          blocks.forEach((source, index) => {
+            try { new Function(source); }
+            catch (error) {
+              console.error("Inline script " + (index + 1) + " failed syntax validation:");
+              throw error;
+            }
+          });
+          console.log("Validated " + blocks.length + " inline JavaScript block(s).");
+          NODE
+      - name: Confirm LM Chart integration hooks exist
+        run: |
+          grep -q 'function lmChartWorkspaceView' web/index.html
+          grep -q '/router?route=chart_ai' web/index.html
+          grep -q 'data-lmchart-interval' web/index.html
+          grep -q 'function handleLMChartPlotClick' web/index.html
