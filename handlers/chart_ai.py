@@ -6,6 +6,7 @@ import re
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler
+from datetime import datetime
 
 from analysis_common import GEMINI_MODEL, GEMINI_FALLBACK_MODELS, GEMINI_API_BASE
 from api.user_security import extract_bearer_token, is_owner_user, verify_access_token
@@ -65,10 +66,22 @@ def _clean_drawings(value):
             safe = []
             try:
                 for anchor in anchors:
-                    t, p = int(anchor["time"]), float(anchor["price"])
-                    if t <= 0 or not math.isfinite(p) or p <= 0:
+                    raw_time = str(anchor.get("time") or "").strip()
+                    if not raw_time or len(raw_time) > 40:
                         raise ValueError()
-                    safe.append({"time": t, "price": p})
+                    try:
+                        normalized_time = str(int(raw_time))
+                        if int(normalized_time) <= 0:
+                            raise ValueError()
+                    except ValueError:
+                        parsed_time = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
+                        if parsed_time.tzinfo is None:
+                            parsed_time = parsed_time.replace(tzinfo=__import__("datetime").timezone.utc)
+                        normalized_time = parsed_time.isoformat().replace("+00:00", "Z")
+                    p = float(anchor["price"])
+                    if not math.isfinite(p) or p <= 0:
+                        raise ValueError()
+                    safe.append({"time": normalized_time, "price": p})
                 item["anchors"] = safe
             except Exception:
                 continue
@@ -119,7 +132,7 @@ def _call_chart_ai(question, symbol, interval, candles, user_drawings=None, indi
                 "Accept": "application/json"
             }, method="POST")
             try:
-                with urllib.request.urlopen(request, timeout=14) as response:
+                with urllib.request.urlopen(request, timeout=8) as response:
                     data = json.loads(response.read().decode("utf-8", errors="replace"))
                 pieces = []
                 for candidate in data.get("candidates", []):
@@ -160,7 +173,7 @@ def _call_chart_ai(question, symbol, interval, candles, user_drawings=None, indi
             "Accept": "application/json"
         }, method="POST")
         try:
-            with urllib.request.urlopen(request, timeout=24) as response:
+            with urllib.request.urlopen(request, timeout=15) as response:
                 data = json.loads(response.read().decode("utf-8", errors="replace"))
             choices = data.get("choices") or []
             content = (choices[0].get("message") or {}).get("content") if choices else ""
