@@ -118,84 +118,44 @@ def _get_rows(path, timeout=15):
     return result
 
 def _get_quota(user_id):
-    """Read the latest subscription history and the existing job-history quota ledger."""
+    """Resolve trial/paid access centrally; introductory trials have no count cap."""
+    from handlers.subscription_access import get_lm_analyzer_entitlement
+    entitlement = get_lm_analyzer_entitlement(user_id)
+    access_kind = str(entitlement.get("access_kind") or "blocked")
+    if access_kind == "trial" and entitlement.get("premium_access"):
+        return {"allowed": True, "reason": "ok", "quota_type": "trial",
+                "limit": None, "used": 0, "remaining": None,
+                "trial_expires_at": entitlement.get("trial_expires_at")}
+    if access_kind != "subscription" or not entitlement.get("premium_access"):
+        reason = "trial_expired" if access_kind == "expired_trial" else "subscription_expired"
+        return {"allowed": False, "reason": reason, "quota_type": "blocked",
+                "limit": 0, "used": 0, "remaining": 0}
+    sub = entitlement.get("subscription") if isinstance(entitlement.get("subscription"), dict) else {}
+    try:
+        months = int(sub.get("duration_months") or 0)
+        days = int(sub.get("duration_days") or 0)
+    except (TypeError, ValueError):
+        months, days = 0, 0
+    plan_name = str(sub.get("plan") or "").strip().lower()
+    limit = 5 if plan_name in {"weekly", "week"} and days == 7 and months == 0 else {1: 10, 3: 30, 6: 50}.get(months)
+    if not limit:
+        return {"allowed": False, "reason": "unsupported_plan", "quota_type": "blocked",
+                "limit": 0, "used": 0, "remaining": 0}
     uid = urllib.parse.quote(str(user_id), safe="")
-    subs = _get_rows(
-        "/rest/v1/subscriptions?user_id=eq." + uid
-        + "&select=plan,duration_months,duration_days,status,starts_at,expires_at,updated_at,created_at"
-        + "&order=updated_at.desc&limit=1000"
-    )
-    now_utc = datetime.now(timezone.utc)
-    now_local = now_utc.astimezone(KAMPALA)
-
-    # A user with any subscription history must never fall back to the free allowance.
-    if subs:
-        active_subs = []
-        for sub in subs:
-            if str((sub or {}).get("status", "")).strip().lower() != "active":
-                continue
-            try:
-                starts = datetime.fromisoformat(str(sub.get("starts_at", "")).replace("Z", "+00:00"))
-                expires = datetime.fromisoformat(str(sub.get("expires_at", "")).replace("Z", "+00:00"))
-                if starts.tzinfo is None:
-                    starts = starts.replace(tzinfo=timezone.utc)
-                if expires.tzinfo is None:
-                    expires = expires.replace(tzinfo=timezone.utc)
-            except (TypeError, ValueError):
-                continue
-            if starts <= now_utc < expires:
-                active_subs.append((sub, starts, expires))
-
-        if not active_subs:
-            return {"allowed": False, "reason": "subscription_expired", "quota_type": "blocked", "limit": 0, "used": 0, "remaining": 0}
-
-        # Prefer the most recently updated valid entitlement. Google Play base-plan
-        # replacements should normally leave one active row, but this is deterministic
-        # even when older payment-provider history remains in the table.
-        active_subs.sort(key=lambda item: str(item[0].get("updated_at") or item[0].get("created_at") or ""), reverse=True)
-        sub = active_subs[0][0]
-        try:
-            months = int(sub.get("duration_months") or 0)
-        except (TypeError, ValueError):
-            months = 0
-        try:
-            days = int(sub.get("duration_days") or 0)
-        except (TypeError, ValueError):
-            days = 0
-
-        plan_name = str(sub.get("plan") or "").strip().lower()
-        if plan_name in {"weekly", "week"} and days == 7 and months == 0:
-            limit = 5
-        else:
-            limits = {1: 10, 3: 30, 6: 50}
-            limit = limits.get(months)
-        if not limit:
-            return {"allowed": False, "reason": "unsupported_plan", "quota_type": "blocked", "limit": 0, "used": 0, "remaining": 0}
-
-        day_start_local = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
-        day_end_local = day_start_local + timedelta(days=1)
-        start_utc = day_start_local.astimezone(timezone.utc).isoformat()
-        end_utc = day_end_local.astimezone(timezone.utc).isoformat()
-        jobs = _get_rows(
-            "/rest/v1/analysis_jobs?user_id=eq." + uid
-            + "&status=" + ACTIVE_QUOTA_STATUSES
-            + "&created_at=gte." + urllib.parse.quote(start_utc, safe="")
-            + "&created_at=lt." + urllib.parse.quote(end_utc, safe="")
-            + "&select=id&limit=1000"
-        )
-        used = len(jobs)
-        return {"allowed": used < limit, "reason": "ok" if used < limit else "daily_limit", "quota_type": "paid_daily", "limit": limit, "used": used, "remaining": max(0, limit-used), "plan": str(sub.get("plan") or "")}
-
-    # No subscription row means a never-subscribed free account. Existing jobs
-    # are the only available lifetime ledger without adding a database column.
+    now_local = datetime.now(timezone.utc).astimezone(KAMPALA)
+    day_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+    day_end = day_start + timedelta(days=1)
     jobs = _get_rows(
         "/rest/v1/analysis_jobs?user_id=eq." + uid
         + "&status=" + ACTIVE_QUOTA_STATUSES
-        + "&select=id&limit=5"
+        + "&created_at=gte." + urllib.parse.quote(day_start.astimezone(timezone.utc).isoformat(), safe="")
+        + "&created_at=lt." + urllib.parse.quote(day_end.astimezone(timezone.utc).isoformat(), safe="")
+        + "&select=id&limit=1000"
     )
     used = len(jobs)
-    limit = 4
-    return {"allowed": used < limit, "reason": "ok" if used < limit else "free_lifetime_limit", "quota_type": "free_lifetime", "limit": limit, "used": used, "remaining": max(0, limit-used)}
+    return {"allowed": used < limit, "reason": "ok" if used < limit else "daily_limit",
+            "quota_type": "paid_daily", "limit": limit, "used": used,
+            "remaining": max(0, limit-used), "plan": str(sub.get("plan") or "")}
 
 
 def _sync_legacy_profile_count(user_id, used):
@@ -573,8 +533,8 @@ class handler(BaseHTTPRequestHandler):
                 quota = _get_quota(user_id)
                 if not quota.get("allowed"):
                     reason = quota.get("reason")
-                    if reason == "subscription_expired":
-                        message = "Your LM Analyzer subscription has expired or is inactive. Renew to continue analysing charts."
+                    if reason in {"subscription_expired", "trial_expired"}:
+                        message = "Your 72-hour LM Analyzer trial or subscription has expired. View plans to unlock chart analysis."
                         status_code = 403
                     elif reason == "unsupported_plan":
                         message = "This subscription plan does not include analysis access. Please contact LM Analyzer support."
@@ -589,7 +549,8 @@ class handler(BaseHTTPRequestHandler):
                         "error": message, "reason": reason,
                         "quota_type": quota.get("quota_type"),
                         "daily_limit": quota.get("limit") if quota.get("quota_type") == "paid_daily" else None,
-                        "lifetime_limit": 4 if quota.get("quota_type") == "free_lifetime" else None,
+                        "lifetime_limit": None,
+                        "premium_access": False,
                         "used": quota.get("used", 0), "remaining": 0, "is_owner": False,
                     })
                     return
