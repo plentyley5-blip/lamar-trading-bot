@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler
 
 from api.user_security import extract_bearer_token, get_supabase_service_key, get_supabase_url, verify_access_token, is_owner_user
 from api.premium_access import has_lm_analyzer_premium_access
+from handlers.market_candles import SYMBOLS
 
 TABLE = "lm_chart_user_state"
 VALID_SYMBOL = re.compile(r"^[A-Z0-9._-]{3,24}$")
@@ -96,8 +97,8 @@ class handler(BaseHTTPRequestHandler):
             if not isinstance(symbols, list) or not 1 <= len(symbols) <= 100:
                 raise ValueError("Choose between 1 and 100 watchlist symbols.")
             symbols = list(dict.fromkeys(str(x).strip().upper() for x in symbols))
-            if any(not VALID_SYMBOL.fullmatch(x) for x in symbols):
-                raise ValueError("A watchlist symbol is invalid.")
+            if any(not VALID_SYMBOL.fullmatch(x) or x not in SYMBOLS or not SYMBOLS.get(x) for x in symbols):
+                raise ValueError("A watchlist symbol is invalid or has no verified market-data mapping.")
             if not isinstance(drawings, list) or len(drawings) > 20:
                 raise ValueError("The drawing favourites list is invalid.")
             drawings = list(dict.fromkeys(str(x).strip().lower() for x in drawings))
@@ -113,6 +114,7 @@ class handler(BaseHTTPRequestHandler):
                 "toolbar_position": position,
                 "toolbar_offset_x": max(-1000, min(1000, int(body.get("toolbar_offset_x", 0)))),
                 "toolbar_offset_y": max(-2000, min(2000, int(body.get("toolbar_offset_y", 0)))),
+                "updated_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat().replace("+00:00", "Z"),
             }
             rows = _request("POST", "/rest/v1/" + TABLE + "?on_conflict=user_id", payload, prefer="resolution=merge-duplicates,return=representation")
             _send(self, 200, {"success": True, "state": rows[0] if isinstance(rows, list) and rows else payload})
