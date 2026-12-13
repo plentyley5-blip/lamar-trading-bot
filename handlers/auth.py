@@ -185,7 +185,7 @@ def _profile_quota(user):
     now_local = now_utc.astimezone(_KAMPALA)
     subscriptions = _quota_rows(
         "/rest/v1/subscriptions?user_id=eq." + user_id
-        + "&select=plan,duration_months,duration_days,status,starts_at,expires_at&order=expires_at.desc&limit=1"
+        + "&select=plan,duration_months,duration_days,status,starts_at,expires_at,updated_at,created_at&order=expires_at.desc&limit=1000"
     )
 
     paid_subscriptions = [
