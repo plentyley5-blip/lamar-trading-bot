@@ -43,6 +43,16 @@ def _parse_timestamp(value):
         return None
 
 
+def is_paid_subscription_record(row):
+    """True only for rows representing a real subscription period, not checkout attempts."""
+    if not isinstance(row, dict):
+        return False
+    status = str(row.get("status") or "").strip().lower()
+    return status not in {"", "pending", "failed", "rejected", "initiated"} and bool(
+        row.get("starts_at") and row.get("expires_at")
+    )
+
+
 def get_lm_analyzer_access(user_id):
     """Return a fail-closed entitlement snapshot for one authenticated user."""
     uid = urllib.parse.quote(str(user_id or "").strip(), safe="")
@@ -58,11 +68,7 @@ def get_lm_analyzer_access(user_id):
 
     # Only a row with a recorded subscription period represents a prior paid
     # entitlement. Pending/failed checkout attempts do not consume the trial.
-    paid_history = [
-        row for row in subscriptions
-        if str(row.get("status") or "").strip().lower() not in {"pending", "failed", "rejected", "initiated"}
-        and bool(row.get("starts_at") and row.get("expires_at"))
-    ]
+    paid_history = [row for row in subscriptions if is_paid_subscription_record(row)]
     if paid_history:
         subscriptions = paid_history
         active = []
