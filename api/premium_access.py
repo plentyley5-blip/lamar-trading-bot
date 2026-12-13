@@ -56,9 +56,15 @@ def get_lm_analyzer_access(user_id):
         + "&order=updated_at.desc&limit=100"
     )
 
-    # Any paid-subscription history means the account must renew after expiry;
-    # it must never fall back into a fresh 72-hour trial.
-    if subscriptions:
+    # Only a row with a recorded subscription period represents a prior paid
+    # entitlement. Pending/failed checkout attempts do not consume the trial.
+    paid_history = [
+        row for row in subscriptions
+        if str(row.get("status") or "").strip().lower() not in {"pending", "failed", "rejected", "initiated"}
+        and bool(row.get("starts_at") and row.get("expires_at"))
+    ]
+    if paid_history:
+        subscriptions = paid_history
         active = []
         for row in subscriptions:
             if str(row.get("status") or "").strip().lower() != "active":
