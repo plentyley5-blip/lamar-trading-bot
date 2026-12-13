@@ -761,6 +761,9 @@ class handler(BaseHTTPRequestHandler):
                 _send(self, 200, {"success": True, "avatar_url": avatar_url})
                 return
             if action in ("like", "unlike", "comment"):
+                if not is_owner_user(user) and not has_lm_analyzer_premium_access(user_id):
+                    _send(self, 403, {"error": "Your LM Analyzer trial or subscription has expired. Community is read-only until you subscribe.", "code": "subscription_required"})
+                    return
                 post_id = str(body.get("post_id", "")).strip()
                 if not post_id or len(post_id) > 64:
                     raise ValueError("A valid post_id is required.")
@@ -794,6 +797,9 @@ class handler(BaseHTTPRequestHandler):
                     _send(self, 201, {"success": True, "comment": _attach_comment_authors([comment])[0]})
                 return
             if action in ("follow", "unfollow"):
+                if not is_owner_user(user) and not has_lm_analyzer_premium_access(user_id):
+                    _send(self, 403, {"error": "Your LM Analyzer trial or subscription has expired. Community is read-only until you subscribe.", "code": "subscription_required"})
+                    return
                 target_id = str(body.get("target_user_id", "")).strip()
                 if not target_id or len(target_id) > 64:
                     raise ValueError("A valid target_user_id is required.")
