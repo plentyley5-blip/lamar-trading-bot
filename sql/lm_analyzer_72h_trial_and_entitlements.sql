@@ -212,7 +212,7 @@ returns trigger
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $
+as $$
 declare
     v_email text;
 begin
@@ -225,7 +225,7 @@ begin
     end if;
     return new;
 end;
-$;
+$$;
 
 revoke all on function public.capture_lm_analyzer_paid_email_fingerprint() from public, anon, authenticated;
 grant execute on function public.capture_lm_analyzer_paid_email_fingerprint() to service_role;
@@ -242,7 +242,7 @@ returns trigger
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $
+as $$
 declare
     v_email text := lower(btrim(new.email));
     v_rollout_at timestamptz;
@@ -277,7 +277,7 @@ begin
 
     return new;
 end;
-$;
+$$;
 
 revoke all on function public.start_lm_analyzer_trial_on_signup() from public, anon, authenticated;
 grant execute on function public.start_lm_analyzer_trial_on_signup() to service_role;
