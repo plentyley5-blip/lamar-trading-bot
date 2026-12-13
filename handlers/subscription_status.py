@@ -3,6 +3,7 @@ import os
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+from api.premium_access import get_lm_analyzer_access
 from http.server import BaseHTTPRequestHandler
 
 
@@ -94,7 +95,13 @@ class handler(BaseHTTPRequestHandler):
             return
 
         subscription = rows[0] if rows else None
+        access = get_lm_analyzer_access(user_id)
         _json(self, 200, {
-            "active": subscription is not None,
+            "active": bool(access.get("subscription_active")),
             "subscription": subscription,
+            "premium_access": bool(access.get("premium_access")),
+            "trial_active": bool(access.get("trial_active")),
+            "trial_started_at": access.get("trial_started_at") or "",
+            "trial_expires_at": access.get("trial_expires_at") or "",
+            "access_type": access.get("access_type") or "blocked",
         })

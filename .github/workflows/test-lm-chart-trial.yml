@@ -1,0 +1,28 @@
+name: LM Chart and 72-hour trial tests
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - feature/lm-chart-miniapp-72h-trial
+
+permissions:
+  contents: read
+
+jobs:
+  trial-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run LM trial tests
+        run: python -m unittest discover -s tests -p "test_lm_chart_trial_window.py" -v
+      - name: Compile changed backend Python modules
+        run: |
+          python -m py_compile api/premium_access.py handlers/chart_ai.py handlers/chart_state.py handlers/chart_drawings.py handlers/auth.py handlers/analysis_submit.py handlers/community.py handlers/news.py handlers/news_signal.py handlers/subscription_status.py handlers/analysis_setup_action.py api/analysis_chart_upload.py api/router.py

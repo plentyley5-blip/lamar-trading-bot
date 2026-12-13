@@ -17,6 +17,7 @@ from handlers import (
     subscription_access, subscription_status, support_chat, mt5_trader,
     trader_stats, trader_tools, app_release_announcement, app_update,
 )
+from handlers import chart_ai, chart_state, chart_drawings
 
 HANDLERS = {
     name: module for name, module in {
@@ -50,6 +51,9 @@ HANDLERS = {
         "trader_tools": trader_tools,
         "app_release_announcement": app_release_announcement,
         "app_update": app_update,
+        "chart_ai": chart_ai,
+        "chart_state": chart_state,
+        "chart_drawings": chart_drawings,
     }.items()
 }
 

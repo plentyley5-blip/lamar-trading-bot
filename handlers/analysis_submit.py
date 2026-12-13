@@ -26,6 +26,7 @@ from analysis_common import (
     validate_image_data_url,
     validate_instrument,
 )
+from api.premium_access import is_paid_subscription_record
 from api.user_security import (
     extract_bearer_token,
     is_owner_user,
@@ -128,8 +129,11 @@ def _get_quota(user_id):
     now_utc = datetime.now(timezone.utc)
     now_local = now_utc.astimezone(KAMPALA)
 
-    # A user with any subscription history must never fall back to the free allowance.
-    if subs:
+    # Only a completed subscription period counts as paid history. Failed or
+    # pending checkout rows must not block an eligible introductory trial.
+    paid_subs = [row for row in subs if is_paid_subscription_record(row)]
+    if paid_subs:
+        subs = paid_subs
         active_subs = []
         for sub in subs:
             if str((sub or {}).get("status", "")).strip().lower() != "active":
@@ -184,18 +188,26 @@ def _get_quota(user_id):
             + "&select=id&limit=1000"
         )
         used = len(jobs)
-        return {"allowed": used < limit, "reason": "ok" if used < limit else "daily_limit", "quota_type": "paid_daily", "limit": limit, "used": used, "remaining": max(0, limit-used), "plan": str(sub.get("plan") or "")}
+        return {"allowed": used < limit, "reason": "ok" if used < limit else "daily_limit", "quota_type": "paid_daily", "limit": limit, "used": used, "remaining": max(0, limit-used), "plan": str(sub.get("plan") or ""), "premium_access": True}
 
-    # No subscription row means a never-subscribed free account. Existing jobs
-    # are the only available lifetime ledger without adding a database column.
-    jobs = _get_rows(
-        "/rest/v1/analysis_jobs?user_id=eq." + uid
-        + "&status=" + ACTIVE_QUOTA_STATUSES
-        + "&select=id&limit=5"
+    # A one-time 72-hour premium trial replaces the former four-analysis
+    # lifetime allowance. The timestamp is stored on the server profile.
+    profile_rows = _get_rows(
+        "/rest/v1/profiles?id=eq." + uid + "&select=trial_started_at&limit=1"
     )
-    used = len(jobs)
-    limit = 4
-    return {"allowed": used < limit, "reason": "ok" if used < limit else "free_lifetime_limit", "quota_type": "free_lifetime", "limit": limit, "used": used, "remaining": max(0, limit-used)}
+    trial_started = None
+    if profile_rows:
+        try:
+            trial_started = datetime.fromisoformat(str(profile_rows[0].get("trial_started_at") or "").replace("Z", "+00:00"))
+            if trial_started.tzinfo is None:
+                trial_started = trial_started.replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            trial_started = None
+    trial_expires = trial_started + timedelta(hours=72) if trial_started else None
+    trial_active = bool(trial_started and trial_started <= now_utc < trial_expires)
+    if trial_active:
+        return {"allowed": True, "reason": "ok", "quota_type": "trial_72h", "limit": None, "used": 0, "remaining": None, "premium_access": True, "trial_expires_at": trial_expires.isoformat().replace("+00:00", "Z")}
+    return {"allowed": False, "reason": "trial_expired", "quota_type": "blocked", "limit": 0, "used": 0, "remaining": 0, "premium_access": False}
 
 
 def _sync_legacy_profile_count(user_id, used):
@@ -579,9 +591,9 @@ class handler(BaseHTTPRequestHandler):
                     elif reason == "unsupported_plan":
                         message = "This subscription plan does not include analysis access. Please contact LM Analyzer support."
                         status_code = 403
-                    elif reason == "free_lifetime_limit":
-                        message = "Your 4 free lifetime analyses have been used. Subscribe to continue."
-                        status_code = 429
+                    elif reason in {"trial_expired", "subscription_expired"}:
+                        message = "Your 72-hour LM Analyzer trial has expired. View Plans to continue."
+                        status_code = 403
                     else:
                         message = "Your daily analysis limit has been reached. Try again after midnight Uganda time."
                         status_code = 429
@@ -622,7 +634,7 @@ class handler(BaseHTTPRequestHandler):
                 "poll_after_seconds": 2,
                 "is_owner": owner,
                 "daily_limit": None if owner or not quota or quota.get("quota_type") != "paid_daily" else quota.get("limit"),
-                "lifetime_limit": None if owner or not quota or quota.get("quota_type") != "free_lifetime" else 4,
+                "lifetime_limit": None,
                 "quota_type": "owner_unlimited" if owner else (quota or {}).get("quota_type"),
                 "used": None if owner else int((quota or {}).get("used", 0)) + 1,
                 "remaining": None if owner else max(0, int((quota or {}).get("remaining", 0)) - 1),

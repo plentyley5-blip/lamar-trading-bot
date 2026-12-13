@@ -19,7 +19,7 @@ from api.user_security import (
     extract_bearer_token, verify_access_token, is_owner_user,
     get_supabase_service_key, get_supabase_url,
 )
-from handlers.subscription_access import has_active_subscription
+from api.premium_access import has_lm_analyzer_premium_access
 from handlers.geopolitical_context import get_geopolitical_context
 from service_cache import (
     SharedCacheError, read_shared_cache, claim_shared_cache_refresh,
@@ -1537,7 +1537,7 @@ def _authorized_user(request):
     user_id = str(user.get("id", "")).strip() if isinstance(user, dict) else ""
     if not user_id:
         return None, (401, {"error": "A valid signed-in session is required."})
-    if not is_owner_user(user) and not has_active_subscription(user_id):
+    if not is_owner_user(user) and not has_lm_analyzer_premium_access(user_id):
         return None, (403, {
             "error": "An active LM Analyzer subscription is required to access High Impact News AI signals.",
             "premium_feature": "high_impact_news"

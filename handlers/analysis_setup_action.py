@@ -8,7 +8,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler
 
 from analysis_common import json_response, validate_instrument
-from api.user_security import extract_bearer_token, verify_access_token
+from api.user_security import extract_bearer_token, verify_access_token, is_owner_user
+from api.premium_access import has_lm_analyzer_premium_access
 from handlers.chart_trade_plan import (
     apply_chart_setup_action,
     load_chart_setup_for_ui,
@@ -78,7 +79,13 @@ class handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            user_id = _user(self)
+            user = verify_access_token(extract_bearer_token(self))
+            user_id = str((user or {}).get("id") or "").strip()
+            if not user_id:
+                raise PermissionError("A valid signed-in session is required.")
+            if not is_owner_user(user) and not has_lm_analyzer_premium_access(user_id):
+                json_response(self, 403, {"error": "Your LM Analyzer trial or subscription has expired. View Plans to update chart setup actions.", "code": "subscription_required"})
+                return
             payload = _read_body(self)
             instrument = _instrument(payload.get("instrument"))
             action = str(payload.get("action", "")).strip().upper()

@@ -14,7 +14,8 @@ from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler
 
 from analysis_common import json_response, validate_image_data_url
-from api.user_security import extract_bearer_token, verify_access_token
+from api.user_security import extract_bearer_token, verify_access_token, is_owner_user
+from api.premium_access import has_lm_analyzer_premium_access
 
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
@@ -105,6 +106,9 @@ class handler(BaseHTTPRequestHandler):
         try:
             user = authenticate_user(self)
             user_id = str(user.get("id", "")).strip()
+            if not is_owner_user(user) and not has_lm_analyzer_premium_access(user_id):
+                json_response(self, 403, {"error": "Your LM Analyzer trial or subscription has expired. View Plans to upload charts.", "reason": "subscription_required"})
+                return
             body = read_json(self)
             timeframe = str(body.get("timeframe", "")).strip().upper()
             if timeframe not in OPTIONAL_TIMEFRAMES:

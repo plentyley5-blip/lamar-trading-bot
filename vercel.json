@@ -116,6 +116,18 @@
     {
       "source": "/api/trader_tools",
       "destination": "/api/router?route=trader_tools"
+    },
+    {
+      "source": "/api/chart_ai",
+      "destination": "/api/router?route=chart_ai"
+    },
+    {
+      "source": "/api/chart_state",
+      "destination": "/api/router?route=chart_state"
+    },
+    {
+      "source": "/api/chart_drawings",
+      "destination": "/api/router?route=chart_drawings"
     }
   ],
   "functions": {
