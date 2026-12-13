@@ -40,7 +40,7 @@ class handler(BaseHTTPRequestHandler):
                 if isinstance(alert,dict):
                     items.append({**alert,"delivery_status":row.get("status","sent"),
                                   "plan_tier":row.get("plan_tier","free"),"delivered_at":row.get("created_at","")})
-            paid=has_lm_analyzer_access(user_id) or is_owner_user(user)
+            paid=is_owner_user(user) or has_lm_analyzer_access(user_id)
             json_response(self,200,{"ok":True,"provider":"Twelve Data","plan_tier":"paid" if paid else "free",
                 "free_instruments":["EURUSD","GBPUSD","USDJPY"],"free_timeframes":["15min","1h"],"items":items})
         except Exception as exc:
