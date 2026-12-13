@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler
 from analysis_common import GEMINI_API_BASE, GEMINI_MODEL, GEMINI_FALLBACK_MODELS, api_key, json_response
 from api.user_security import extract_bearer_token, verify_access_token, is_owner_user
-from handlers.subscription_access import has_active_subscription
+from handlers.subscription_access import has_lm_analyzer_access
 from handlers.market_candles import _candles as fetch_provider_candles, INTERVALS as MARKET_INTERVALS
 from service_cache import read_shared_cache, write_shared_cache, claim_shared_cache_refresh, release_shared_cache_refresh, claim_provider_credits
 
@@ -184,8 +184,8 @@ class handler(BaseHTTPRequestHandler):
         try:
             user=verify_access_token(extract_bearer_token(self)); user_id=str(user.get("id") or "").strip()
             if not user_id: json_response(self,401,{"error":"Sign in to use LM AI."}); return
-            if not is_owner_user(user) and not has_active_subscription(user_id):
-                json_response(self,403,{"error":"LM AI chart analysis requires an active LM Analyzer subscription. Open View Plans to unlock it.","code":"subscription_required"}); return
+            if not is_owner_user(user) and not has_lm_analyzer_access(user_id):
+                json_response(self,403,{"error":"Your LM Analyzer trial has expired. View plans to use LM AI.","code":"subscription_required"}); return
             symbol,timeframe,client_candles,question,drawings=_validate(_read_body(self))
             market_payload, market_updated_at = _current_market_candles(symbol, timeframe)
             candles = market_payload.get("candles") if isinstance(market_payload, dict) else None
