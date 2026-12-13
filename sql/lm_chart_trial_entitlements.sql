@@ -55,6 +55,38 @@ ALTER TABLE public.lm_chart_drawings ENABLE ROW LEVEL SECURITY;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.lm_chart_user_state TO authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.lm_chart_drawings TO authenticated;
 
+-- The backend uses the Supabase service role after verifying the user's JWT and
+-- ownership. Keep service-role access explicit; never expose this key to Android.
+GRANT ALL ON public.lm_chart_user_state TO service_role;
+GRANT ALL ON public.lm_chart_drawings TO service_role;
+
+-- Trial start is server-managed and immutable for ordinary authenticated clients.
+-- New profile inserts receive a server timestamp; client UPDATE requests cannot
+-- move the timestamp forward/backward or clear it to restart the trial.
+CREATE OR REPLACE FUNCTION public.protect_lm_analyzer_trial_started_at()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $
+BEGIN
+    IF current_user NOT IN ('service_role', 'postgres', 'supabase_admin') THEN
+        IF TG_OP = 'INSERT' THEN
+            NEW.trial_started_at := COALESCE(NEW.trial_started_at, now());
+        ELSE
+            NEW.trial_started_at := OLD.trial_started_at;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$;
+
+DROP TRIGGER IF EXISTS protect_lm_analyzer_trial_started_at ON public.profiles;
+CREATE TRIGGER protect_lm_analyzer_trial_started_at
+BEFORE INSERT OR UPDATE ON public.profiles
+FOR EACH ROW
+EXECUTE FUNCTION public.protect_lm_analyzer_trial_started_at();
+
+REVOKE ALL ON FUNCTION public.protect_lm_analyzer_trial_started_at() FROM PUBLIC;
+
 DROP POLICY IF EXISTS "Users manage own LM Chart state" ON public.lm_chart_user_state;
 CREATE POLICY "Users manage own LM Chart state"
 ON public.lm_chart_user_state
