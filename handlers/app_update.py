@@ -202,11 +202,16 @@ def _notify_release(row):
         result = notify_user_ids(
             user_ids[start:start + MAX_USER_IDS_PER_PUSH],
             "LM Analyzer update available",
-            "Version {} is ready. Open LM Analyzer to update.".format(row["version_name"]),
+            "Version {} is ready. Tap to open LM Analyzer and install the verified update.".format(row["version_name"]),
             {
                 "type": "app_update_available",
+                "notification_target": "update_center",
+                "update_available": "true",
+                "package_name": row.get("package_name") or PACKAGE_NAME,
                 "release_version": row["version_name"],
                 "release_version_code": str(row["version_code"]),
+                "min_supported_version_code": str(row.get("min_supported_version_code") or 1),
+                "force_update": str(bool(row.get("force_update", False))).lower(),
             },
         ) or {}
         sent += int(result.get("sent", 0) or 0)
