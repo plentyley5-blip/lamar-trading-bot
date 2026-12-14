@@ -1,5 +1,7 @@
 import unittest
+from unittest.mock import patch
 
+import handlers.app_update as app_update
 from handlers.app_update import (
     PACKAGE_NAME,
     public_manifest,
@@ -80,6 +82,37 @@ class AppUpdateValidationTests(unittest.TestCase):
         manifest = public_manifest(row, 7)
         self.assertTrue(manifest["update_available"])
         self.assertTrue(manifest["force_update"])
+
+
+    @patch("api.lm_push.notify_user_ids")
+    @patch("handlers.app_update._active_user_ids", return_value=["user-1", "user-2"])
+    def test_update_push_has_android_update_center_contract(self, active_users, send_push):
+        send_push.return_value = {"sent": 2, "failed": 0, "failure_types": {}}
+        row = {
+            "package_name": PACKAGE_NAME,
+            "version_code": 13,
+            "version_name": "2.4.1",
+            "min_supported_version_code": 9,
+            "force_update": True,
+        }
+
+        result = app_update._notify_release(row)
+
+        self.assertEqual(result["registered_users"], 2)
+        self.assertEqual(result["devices_sent"], 2)
+        active_users.assert_called_once_with()
+        send_push.assert_called_once()
+        args = send_push.call_args.args
+        self.assertEqual(args[0], ["user-1", "user-2"])
+        self.assertEqual(args[1], "LM Analyzer update available")
+        self.assertIn("Tap to open LM Analyzer", args[2])
+        self.assertEqual(args[3]["type"], "app_update_available")
+        self.assertEqual(args[3]["notification_target"], "update_center")
+        self.assertEqual(args[3]["update_available"], "true")
+        self.assertEqual(args[3]["package_name"], PACKAGE_NAME)
+        self.assertEqual(args[3]["release_version_code"], "13")
+        self.assertEqual(args[3]["min_supported_version_code"], "9")
+        self.assertEqual(args[3]["force_update"], "true")
 
     def test_no_update_for_current_version(self):
         row = {"version_code": 12, "min_supported_version_code": 1}
