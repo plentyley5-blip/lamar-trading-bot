@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feat/in-app-apk-updates
+      - fix/app-update-notification-contract-2026-12-14
   pull_request:
     branches:
       - main
