@@ -1513,13 +1513,19 @@ def _continuous_monitoring_result(user_id, event, symbol, rows, market_age, asse
         confidence = evidence_score(existing.get("confidence") or 0)
         if old_price_state == "ENTRY_TRIGGERED":
             warning = (
+                ("AI provider unavailable; existing levels were checked using completed candles only. " if (assessment or {}).get("_market_only_reconciliation") else "") +
                 "A completed candle since the prior assessment touched the stored entry price. This confirms a price trigger only; broker fill is NOT verified. "
                 "Check the live quote and execution manually. Do not treat this as a pending order."
             )
         elif old_price_state in ("AMBIGUOUS", "DATA_UNAVAILABLE"):
             warning = (
+                ("AI provider unavailable; no fresh directional assessment was made. " if (assessment or {}).get("_market_only_reconciliation") else "") +
                 "A previous candle touched both entry and stop, so OHLC data cannot establish which happened first. "
                 "Stored levels are reference-only and will not be reactivated automatically. Verify the sequence on a lower timeframe."
+            )
+        elif (assessment or {}).get("_market_only_reconciliation"):
+            warning = (
+                "AI provider unavailable; no new direction or trade levels were generated. The existing setup was checked against newly completed candles and retained only because its protective stop boundary was not touched."
             )
         elif opposing_refresh:
             warning = (
@@ -1548,7 +1554,10 @@ def _continuous_monitoring_result(user_id, event, symbol, rows, market_age, asse
         order_type = "NONE"
         confidence = 0
         if old_price_state == "INVALIDATED":
-            warning = "The latest completed candle crossed the stored protective stop boundary. The previous setup is objectively invalidated; its levels are withdrawn."
+            warning = (
+                ("AI provider unavailable; the stored stop boundary was checked using completed candles only. " if (assessment or {}).get("_market_only_reconciliation") else "") +
+                "The latest completed candle crossed the stored protective stop boundary. The previous setup is objectively invalidated; its levels are withdrawn."
+            )
         elif old_price_state == "TARGET_2_REACHED":
             warning = "The previous conditional setup's TP2 price area was touched. That setup is retired so this instrument can qualify for a new independent setup; this is a price touch only, not a verified broker fill or profit."
         elif old_price_state == "UNVERIFIABLE":
