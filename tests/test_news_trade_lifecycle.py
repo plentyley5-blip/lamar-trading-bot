@@ -534,5 +534,111 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         self.assertEqual(result["last_lifecycle_event"], "TARGET_2_TOUCHED")
 
 
+
+class NewsZoneClearanceAndOfflineLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.event = {
+            "currency": "USD",
+            "title": "Consumer Price Index m/m",
+            "date": "Tue 01 Dec 2026",
+            "time": "12:00",
+            "actual": "",
+            "forecast": "0.3%",
+            "previous": "0.2%",
+            "impact": "High",
+        }
+        self.event_at = datetime(2026, 12, 1, 12, 0, tzinfo=news.TZ)
+        self.user = {"id": "11111111-1111-1111-1111-111111111111"}
+        self.rows = [
+            {
+                "time": self.event_at - timedelta(minutes=30-index),
+                "open": 1.1000,
+                "high": 1.1010,
+                "low": 1.0990,
+                "close": 1.1000,
+            }
+            for index in range(30)
+        ]
+
+    def test_buy_stop_must_clear_overhead_resistance_zone(self):
+        zone = [{
+            "kind": "RESISTANCE", "lower": 1.1004, "upper": 1.1010,
+        }]
+        self.assertFalse(
+            news._entry_clears_key_zones(self.rows, "BUY", "1.1005", zone)
+        )
+        self.assertTrue(
+            news._entry_clears_key_zones(self.rows, "BUY", "1.1013", zone)
+        )
+
+    def test_sell_stop_must_clear_underlying_support_zone(self):
+        zone = [{
+            "kind": "SUPPORT", "lower": 1.0990, "upper": 1.0995,
+        }]
+        self.assertFalse(
+            news._entry_clears_key_zones(self.rows, "SELL", "1.0992", zone)
+        )
+        self.assertTrue(
+            news._entry_clears_key_zones(self.rows, "SELL", "1.0987", zone)
+        )
+
+    def test_market_only_reconciliation_invalidates_existing_setup_when_new_candle_hits_stop(self):
+        candles = [dict(row) for row in self.rows]
+        prior_stamp = candles[-2]["time"]
+        candles[-1].update({
+            "open": 1.1000, "high": 1.1004, "low": 1.0985, "close": 1.0988,
+        })
+        original = {
+            "id": "setup-offline-stop",
+            "user_id": self.user["id"],
+            "event_key": news._event_key(self.event, self.event_at),
+            "instrument": "EURUSD",
+            "event_currency": "USD",
+            "event_title": self.event["title"],
+            "event_at": self.event_at.isoformat(),
+            "signal": "BUY",
+            "confidence": 72,
+            "setup_status": "STAGED",
+            "order_type": "BUY_STOP",
+            "entry": "1.1010",
+            "stop_loss": "1.0990",
+            "take_profit_1": "1.1040",
+            "take_profit_2": "1.1060",
+            "setup_payload": {
+                "market_data_updated_at": prior_stamp.isoformat(),
+                "risk_warnings": [],
+                "directional_bias": "BUY",
+                "trend_structure": "Stored bullish structure",
+                "event_bias": "Stored event context",
+                "key_zones": [],
+            },
+            "execution_status": "MANUAL_ONLY",
+            "updated_at": prior_stamp.isoformat(),
+        }
+        saved = []
+
+        def save(_method, _path, payload=None, **_kwargs):
+            row = dict(original, **payload)
+            saved.append(row)
+            return [row]
+
+        with (
+            patch.object(news, "_now", return_value=self.event_at + timedelta(minutes=45)),
+            patch.object(news, "_age_seconds", return_value=0),
+            patch.object(news, "_load_setup", return_value=original),
+            patch.object(news, "_db_request", side_effect=save),
+        ):
+            result = news.reconcile_existing_news_lifecycle(
+                self.user, self.event, "EURUSD", candles, 10, shared_geo={}
+            )
+
+        self.assertEqual(result["setup_status"], "INVALIDATED")
+        self.assertEqual(result["signal"], "WAIT")
+        self.assertEqual(result["notification_type"], "INVALIDATED")
+        self.assertEqual(result["entry"], "")
+        self.assertIn("AI provider unavailable", result["warning"])
+        self.assertTrue(saved)
+
+
 if __name__ == "__main__":
     unittest.main()
