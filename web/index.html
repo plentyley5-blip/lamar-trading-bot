@@ -1631,6 +1631,59 @@ function lmChartIndicatorSvg(rows,left,right,top,bottom,high,range){
  }
  return out;
 }
+function lmChartOpenObjectEditor(index){
+ const d=(state.lmChartDrawings||[])[index];if(!d)return;
+ const anchors=Array.isArray(d.anchors)?d.anchors:[];
+ state.lmChartObjectEditDraft={
+  index,type:d.type||"",label:d.label||"",
+  price:d.price==null?"":String(d.price),
+  startPrice:anchors[0]?.price==null?"":String(anchors[0].price),
+  endPrice:anchors[1]?.price==null?"":String(anchors[1].price),
+  targetPrice:d.targetPrice==null?"":String(d.targetPrice),
+  levels:Array.isArray(d.levels)?d.levels.join(", "):"0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.618"
+ };
+ state.lmChartObjectManagerOpen=true;render();
+}
+function lmChartSaveObjectEditor(){
+ const draft=state.lmChartObjectEditDraft;if(!draft)return;
+ const next=(state.lmChartDrawings||[]).map((original,index)=>{
+  if(index!==Number(draft.index))return original;
+  const drawing={...original,label:String(draft.label||"").trim().slice(0,80)||original.label||"Drawing"};
+  const parsePrice=value=>{const n=Number(value);return Number.isFinite(n)&&n>0?n:null};
+  if(drawing.type==="horizontal_line"){
+   const price=parsePrice(draft.price);if(price===null)throw new Error("Enter a valid positive price for this horizontal line.");
+   drawing.price=price;
+  }
+  if(Array.isArray(drawing.anchors)&&drawing.anchors.length){
+   const anchors=drawing.anchors.map(x=>({...x}));
+   const start=parsePrice(draft.startPrice),end=parsePrice(draft.endPrice);
+   if(start!==null)anchors[0].price=start;
+   if(anchors.length>1&&end!==null)anchors[1].price=end;
+   drawing.anchors=anchors;
+  }
+  if(["long_position","short_position"].includes(drawing.type)){
+   const target=parsePrice(draft.targetPrice);if(target!==null)drawing.targetPrice=target;
+  }
+  if(drawing.type==="fibonacci"){
+   const levels=String(draft.levels||"").split(",").map(x=>Number(x.trim())).filter(x=>Number.isFinite(x)&&x>=0&&x<=5);
+   if(!levels.length)throw new Error("Enter at least one Fibonacci ratio between 0 and 5.");
+   drawing.levels=[...new Set(levels)].sort((a,b)=>a-b);
+  }
+  return drawing;
+ });
+ lmChartCommitDrawings(next);state.lmChartObjectEditDraft=null;state.lmChartObjectManagerOpen=true;render();
+}
+function lmChartObjectManagerView(){
+ const rows=(state.lmChartDrawings||[]).map((d,index)=>{
+  const type=String(d.type||"drawing").replace(/_/g," ").toUpperCase();
+  const detail=d.type==="horizontal_line"?lmChartPriceFormat(d.price):Array.isArray(d.anchors)&&d.anchors.length?lmChartPriceFormat(d.anchors[0].price):"";
+  return '<div class="lm-chart-object-row"><button type="button" data-lmchart-edit-object="'+index+'"><strong>'+safe(d.label||type)+'</strong><span>'+safe(type)+(detail?" · "+safe(detail):"")+'</span></button><button type="button" data-lmchart-remove-object="'+index+'" aria-label="Delete chart object">×</button></div>';
+ }).join("");
+ const d=state.lmChartObjectEditDraft;
+ const field=(name,label,value)=>'<label class="lm-chart-object-field"><span>'+label+'</span><input class="field" data-lmchart-object-field="'+name+'" value="'+safe(value||"")+'" autocomplete="off"></label>';
+ const edit=d?'<div class="lm-chart-object-editor"><div class="eyebrow">EDIT OBJECT</div>'+field("label","Label",d.label)+(d.type==="horizontal_line"?field("price","Price",d.price):"")+(d.startPrice!==""?field("startPrice","Start price",d.startPrice):"")+(d.endPrice!==""?field("endPrice","End price",d.endPrice):"")+(["long_position","short_position"].includes(d.type)?field("targetPrice","Target price (optional)",d.targetPrice):"")+(d.type==="fibonacci"?field("levels","Fibonacci ratios (comma separated)",d.levels):"")+'<div class="btn-row"><button type="button" class="btn" data-act="save-lm-chart-object">SAVE OBJECT</button><button type="button" class="btn outline" data-act="cancel-lm-chart-object">CANCEL</button></div></div>':"";
+ return '<section class="lm-chart-object-manager"><div class="row-between"><strong>CHART OBJECTS · '+(state.lmChartDrawings||[]).length+'</strong><button type="button" class="btn subtle" data-act="toggle-lm-chart-objects">CLOSE</button></div>'+(rows||'<p class="caption">No chart objects yet. Select a drawing tool and place it on the candles.</p>')+edit+'</section>';
+}
 function lmChartWorkspaceView(){
  if(state.lmChartDestination==="WATCHLIST")return lmChartWatchlistView();
  if(state.lmChartDestination==="EXPLORE")return lmChartExploreView();
