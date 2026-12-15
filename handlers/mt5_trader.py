@@ -1042,6 +1042,26 @@ def _configure_user_device(user, body):
     return result
 
 
+def _vps_risk_settings(body):
+    """Validate the exact six controls exposed by the LM AUTO TRADER mini-app."""
+    ranges = {
+        "risk_per_trade": (0.1, 1.0, False),
+        "max_daily_loss_percent": (0.5, 5.0, False),
+        "max_open_positions": (1, 10, True),
+        "max_trades_per_day": (1, 50, True),
+        "max_lot": (0.01, 0.50, False),
+        "profit_target_usd": (5, 100, False),
+    }
+    payload = {}
+    for key, (minimum, maximum, integer) in ranges.items():
+        if key not in body:
+            continue
+        payload[key] = _number(body[key], key, minimum, maximum, integer=integer)
+    if not payload:
+        raise RequestError("Change at least one LM AUTO TRADER risk setting before saving.")
+    return payload
+
+
 def _sanitize_vps_response(value):
     """Never reflect submitted secrets back to the browser."""
     if isinstance(value, dict):
@@ -1204,12 +1224,7 @@ class handler(BaseHTTPRequestHandler):
                 elif action == "vps_session_stop":
                     result = _vps_request("session_stop", user, {})
                 else:
-                    allowed = (
-                        "risk_per_trade", "max_daily_loss_percent", "max_open_positions",
-                        "max_trades_per_day", "max_lot", "min_confidence",
-                        "max_signal_age_minutes", "max_entry_deviation_points", "max_spread_points", "auto_trade_enabled",
-                    )
-                    payload = {key: body[key] for key in allowed if key in body}
+                    payload = _vps_risk_settings(body)
                     result = _vps_request("configure", user, payload)
                 json_response(self, 200, result)
                 return
