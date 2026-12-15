@@ -27,7 +27,7 @@ input int    InpMaxSpreadPoints = 120;
 input int    InpMaximumSlippagePoints = 25;
 input int    InpDecisionIntervalMs = 500;
 input int    InpReentryCooldownSeconds = 2;
-input double InpMinProfitToClose = 0.03;         // Net account-currency profit, after booked entry commission.
+input double InpMinProfitToClose = 0.00;         // Net account-currency profit, after booked entry commission.
 input double InpTrailArmProfit = 0.20;
 input double InpTrailGivebackPercent = 40.0;
 input double InpBasketTargetMoney = 2.00;        // Session target in account currency.
@@ -607,9 +607,9 @@ void ManageOpenPositions(const int buy_score, const int sell_score)
          CloseTicket(ticket, "profit-lock trail protected a favourable move");
    }
 
-   if(direction == 0) return;
-   if(direction == 1 && CountManagedPositionsBySide(false) > 0) return;
-   if(direction == -1 && CountManagedPositionsBySide(true) > 0) return;
+   // In a hedging account the new direction may be opened while an older
+   // opposite position is left alone until it can be closed profitably.
+   // Netting accounts are gated in OpenPosition because the broker nets volume.
 }
 
 double LastEntryPrice(const bool is_buy)
@@ -661,8 +661,13 @@ bool OpenPosition(const bool is_buy, const double atr)
    if(CountTradesToday() >= InpMaxTradesPerDay) return false;
    if((uint)(GetTickCount() - g_last_entry_ms) < 2000) return false;
    if((uint)(GetTickCount() - g_last_exit_ms) < (uint)(InpReentryCooldownSeconds * 1000)) return false;
-   if(is_buy && CountManagedPositionsBySide(false) > 0) return false;
-   if(!is_buy && CountManagedPositionsBySide(true) > 0) return false;
+   bool hedging_account =
+      ((ENUM_ACCOUNT_MARGIN_MODE)AccountInfoInteger(ACCOUNT_MARGIN_MODE) == ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
+   if(!hedging_account)
+   {
+      if(is_buy && CountManagedPositionsBySide(false) > 0) return false;
+      if(!is_buy && CountManagedPositionsBySide(true) > 0) return false;
+   }
 
    MqlTick tick;
    if(!SymbolInfoTick(g_symbol, tick) || !SpreadAllows(tick)) return false;
