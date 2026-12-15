@@ -16,10 +16,12 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Compile MT5 API handler
-        run: python -m py_compile handlers/mt5_trader.py
-      - name: Run MT5 bridge and scalper runtime tests
-        run: python -m unittest discover -s tests -p "test_mt5*.py" -v
+      - name: Compile MT5 backend and managed VPS modules
+        run: python -m py_compile handlers/mt5_trader.py managed_vps/server.py managed_vps/worker.py managed_vps/strategy.py managed_vps/settings.py
+      - name: Run MT5 bridge and managed VPS risk tests
+        run: |
+          python -m unittest discover -s tests -p "test_mt5*.py" -v
+          python -m unittest discover -s tests -p "test_managed_vps*.py" -v
       - name: Check autonomous EA strategy contract
         run: |
           python - <<'PY'
