@@ -1526,6 +1526,9 @@ function lmChartTimeAtIndex(index,candles){
 }
 function lmChartIndexForTime(value,rows){
  const target=lmChartUtcMillis(value);if(!Number.isFinite(target)||!rows.length)return 0;
+ const first=lmChartUtcMillis(rows[0].time),last=lmChartUtcMillis(rows[rows.length-1].time),step=lmChartIntervalMillis(state.lmChartInterval);
+ if(Number.isFinite(last)&&target>last)return rows.length-1+Math.max(0,Math.round((target-last)/step));
+ if(Number.isFinite(first)&&target<first)return Math.max(0,Math.round((target-first)/step));
  let best=0,distance=Infinity;
  rows.forEach((row,index)=>{
   const t=lmChartUtcMillis(row.time),delta=Math.abs(t-target);
@@ -2119,7 +2122,7 @@ function lmChartPlotPoint(event,svg){
  const rect=svg.getBoundingClientRect(),view=lmChartViewport();
  const px=lmChartClamp((event.clientX-rect.left)/Math.max(1,rect.width),0,.9999);
  const py=lmChartClamp((event.clientY-rect.top)/Math.max(1,rect.height),0,1);
- const index=lmChartClamp(view.first+Math.floor(px*(view.count+view.rightSpace)),0,Math.max(0,view.candles.length-1));
+ const index=Math.max(0,view.first+Math.floor(px*(view.count+view.rightSpace)));
  const candle=view.candles[index];
  const price=view.plotHigh-py*view.range;
  return {index,time:candle?String(candle.time):lmChartTimeAtIndex(index,view.candles),price:Number(price.toPrecision(12)),x:px,y:py};
