@@ -2098,7 +2098,7 @@ async function lmChartLoadSelectedQuote(){
  }catch(_){state.lmChartSelectedQuote=null}
  finally{
   state.lmChartQuoteBusy=false;
-  if(state.page==="CHART"&&!state.sub&&state.lmChartDestination==="CHART")render();
+  if(state.page==="CHART"&&!state.sub&&state.lmChartDestination==="CHART"){lmChartRefreshLiveChrome();}
  }
 }
 function lmChartSelectSymbol(symbol){
@@ -2164,6 +2164,27 @@ function lmChartRefreshAxisInPlace(){
   if(countdown&&!timer){timer=document.createElement("div");timer.className="lm-chart-countdown";timer.id="lm-chart-countdown";live.appendChild(timer)}
   if(timer){if(countdown){timer.textContent=countdown;timer.style.display="block"}else timer.style.display="none"}
  }
+}
+function lmChartRefreshLiveChrome(){
+ const selected=lmChartSelectedCandle(),ohlc=document.querySelector(".lm-chart-ohlc");
+ if(ohlc&&selected){
+  ohlc.innerHTML=[["O",selected.open],["H",selected.high],["L",selected.low],["C",selected.close]].map(x=>'<span>'+x[0]+' <b>'+safe(lmChartPriceFormat(x[1],lmChartSymbol()))+'</b></span>').join("");
+ }
+ const change=document.querySelector(".lm-chart-pair-change");
+ if(change){
+  const wrap=document.createElement("div");wrap.innerHTML=lmChartChangeMarkup();
+  const replacement=wrap.firstElementChild;if(replacement)change.replaceWith(replacement);
+ }
+ const badge=document.querySelector(".lm-chart-poll-badge");
+ if(badge){
+  const q=state.lmChartSelectedQuote;
+  const age=state.lmChartLastPollMs?Math.max(0,(Date.now()-state.lmChartLastPollMs)/1000):9999;
+  const label=!lmChartSymbol()?"CHOOSE PAIR":state.lmChartStale||q&&q.quote_state==="DELAYED"?"DELAYED / CACHED":state.lmChartCached?"CACHED · POLLED":age<90?"UPDATED · POLLED":"DELAYED";
+  badge.textContent=label;badge.classList.toggle("stale",label.includes("DELAYED"));
+ }
+ lmChartRefreshAxisInPlace();
+ const timer=document.getElementById("lm-chart-countdown"),value=lmChartCandleCountdown();
+ if(timer){timer.textContent=value||"";timer.style.display=value?"block":"none"}
 }
 function lmChartAttachGestures(){
  if(state.lmChartGesturesAttached)return;state.lmChartGesturesAttached=true;
@@ -2277,10 +2298,11 @@ async function loadLMChartCandles(force,history,endDate){
  const symbol=String(lmChartSymbol()||"").trim().toUpperCase();
  if(!symbol||state.lmChartBusy)return;
  const isHistory=!!history||!!endDate;
+ const preservePlot=state.page==="CHART"&&!state.sub&&state.lmChartDestination==="CHART"&&!isHistory&&state.lmChartCandles.length>0;
  if(!force&&!isHistory&&state.lmChartLoadingSymbol===symbol&&state.lmChartCandles.length>=20)return;
  const requestId=++state.lmChartRequestId,interval=state.lmChartInterval;
  state.lmChartBusy=true;state.lmChartError="";state.lmChartLoadingSymbol=symbol;
- if(state.page==="CHART"&&!state.sub)render();
+ if(!preservePlot&&state.page==="CHART"&&!state.sub)render();
  try{
   let url="/market_candles?symbol="+encodeURIComponent(symbol)+"&interval="+encodeURIComponent(interval);
   if(isHistory)url+="&history=1";
@@ -2329,7 +2351,8 @@ async function loadLMChartCandles(force,history,endDate){
  }finally{
   if(requestId===state.lmChartRequestId){
    state.lmChartBusy=false;
-   if(state.page==="CHART"&&!state.sub||state.sub==="ANALYZER")render();
+   if(preservePlot&&state.page==="CHART"&&!state.sub){lmChartRefreshPlotInPlace();lmChartRefreshLiveChrome()}
+   else if(state.page==="CHART"&&!state.sub||state.sub==="ANALYZER")render();
   }
  }
 }
