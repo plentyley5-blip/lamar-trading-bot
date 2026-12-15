@@ -1105,7 +1105,10 @@ def _withhold_pending_entry(
 
 
 def ensure_waiting_plan_complete(result, trade_focus=None):
-    """Final response guard: no directional WAITING result can have blank price fields."""
+    """Final response guard: no directional WAITING result can have blank price fields.
+
+    Called after both market validation and saved-plan reconciliation.
+    """
     if not isinstance(result, dict):
         return result
     side = str(result.get("signal") or "").upper()
