@@ -753,6 +753,104 @@ def trade_levels(rows,signal):
             "entry_reached":reached,"late_entry":late,"stop_breached":stop_breached,"current_price":fmt(price)}
 
 
+def _entry_clears_key_zones(rows, signal, entry, key_zones):
+    """Require a pending breakout/breakdown trigger to clear the nearest opposing zone."""
+    if not rows or not isinstance(key_zones, list) or not key_zones:
+        return True
+    try:
+        entry_price = float(entry)
+        current_price = float(rows[-1]["close"])
+        volatility = atr(rows)
+        if not all(math.isfinite(value) for value in (entry_price, current_price, volatility)):
+            return False
+        clearance = max(volatility * 0.05, 1e-8)
+    except (TypeError, ValueError, KeyError):
+        return False
+
+    direction = str(signal or "").upper()
+    barriers = []
+    for zone in key_zones:
+        if not isinstance(zone, dict):
+            continue
+        kind = str(zone.get("kind", "")).upper()
+        try:
+            lower = float(zone.get("lower"))
+            upper = float(zone.get("upper"))
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(lower) and math.isfinite(upper) and lower > 0 and upper > lower):
+            continue
+
+        if direction == "BUY" and kind in ("RESISTANCE", "SUPPLY") and upper > current_price:
+            barriers.append((lower, upper))
+        elif direction == "SELL" and kind in ("SUPPORT", "DEMAND") and lower < current_price:
+            barriers.append((lower, upper))
+
+    if not barriers:
+        return True
+
+    if direction == "BUY":
+        # Nearest overhead resistance must be fully cleared, not merely crossed
+        # at a trigger price inside/below the zone.
+        nearest = min(barriers, key=lambda item: item[0])
+        return entry_price > nearest[1] + clearance
+    if direction == "SELL":
+        # Nearest underlying support/demand must be fully broken.
+        nearest = max(barriers, key=lambda item: item[1])
+        return entry_price < nearest[0] - clearance
+    return False
+
+
+def reconcile_existing_news_lifecycle(user, event, symbol, rows, market_age, shared_geo=None):
+    """Update an existing setup's price lifecycle without opening a new AI trade."""
+    user_id = str(user.get("id", "")).strip() if isinstance(user, dict) else ""
+    if not user_id:
+        return None
+    event_dt = parse_event_dt(event)
+    existing = _load_setup(user_id, _event_key(event, event_dt), symbol)
+    if not isinstance(existing, dict):
+        return None
+    status = str(existing.get("setup_status", "")).upper()
+    direction = str(existing.get("signal", "WAIT")).upper()
+    if status not in ("STAGED", "CONFIRMED", "ENTRY_TRIGGERED", "DATA_UNAVAILABLE") or direction not in ("BUY", "SELL"):
+        return None
+
+    prior = _setup_payload_from_row(existing)
+    # A market-only reconciliation intentionally marks no new trade as qualified.
+    # _continuous_monitoring_result still checks every newer completed candle
+    # against the stored entry, stop and TP2, while preserving the original rationale.
+    assessment = {
+        "signal": direction,
+        "setup_qualified": False,
+        "confidence": existing.get("confidence", 0),
+        "trend_structure": prior.get("trend_structure", ""),
+        "event_bias": prior.get("event_bias", ""),
+        "reasons": prior.get("reasons", []),
+        "confirmed_factors": prior.get("confirmed_factors", []),
+        "conflicting_factors": prior.get("conflicting_factors", []),
+        "severe_conflict": prior.get("severe_conflict", False),
+        "severe_conflict_reason": prior.get("severe_conflict_reason", ""),
+        "invalidation": prior.get("invalidation", ""),
+        "key_zones": prior.get("key_zones", []),
+        "news_impact_explanation": prior.get("news_impact_explanation", ""),
+        "actual_forecast_analysis": prior.get("actual_forecast_analysis", ""),
+        "market_reaction": prior.get("market_reaction", ""),
+        "technical_analysis": prior.get("technical_analysis", ""),
+        "entry_reasoning": prior.get("entry_reasoning", ""),
+        "stop_reasoning": prior.get("stop_reasoning", ""),
+        "tp1_reasoning": prior.get("tp1_reasoning", ""),
+        "tp2_reasoning": prior.get("tp2_reasoning", ""),
+        "confidence_explanation": prior.get("confidence_explanation", ""),
+        "risk_warnings": prior.get("risk_warnings", []),
+        "geopolitical_intelligence": prior.get("geopolitical_intelligence", {}),
+        "_market_only_reconciliation": True,
+    }
+    return _continuous_monitoring_result(
+        user_id, event, symbol, rows, market_age, assessment,
+        shared_geo if isinstance(shared_geo, dict) else prior.get("geopolitical_intelligence", {}),
+    )
+
+
 SETUP_SELECT = (
     "id,user_id,event_key,instrument,event_currency,event_title,event_at,"
     "signal,confidence,setup_status,order_type,entry,stop_loss,take_profit_1,"
@@ -1295,6 +1393,13 @@ def _continuous_monitoring_result(user_id, event, symbol, rows, market_age, asse
     ai_direction = str((assessment or {}).get("signal", "WAIT")).upper()
     qualified = bool((assessment or {}).get("setup_qualified")) and ai_direction in ("BUY", "SELL")
     levels = trade_levels(rows, ai_direction) if qualified else None
+    zone_clearance_blocked = bool(
+        levels and not _entry_clears_key_zones(
+            rows, ai_direction, levels.get("entry"), (assessment or {}).get("key_zones")
+        )
+    )
+    if zone_clearance_blocked:
+        levels = None
     if levels and (levels.get("entry_reached") or levels.get("late_entry")):
         levels = None
     if levels:
@@ -1448,6 +1553,8 @@ def _continuous_monitoring_result(user_id, event, symbol, rows, market_age, asse
             warning = "The previous conditional setup's TP2 price area was touched. That setup is retired so this instrument can qualify for a new independent setup; this is a price touch only, not a verified broker fill or profit."
         elif old_price_state == "UNVERIFIABLE":
             warning = "The stored setup levels could not be verified against current candles. No trade is issued until a fresh assessment succeeds."
+        elif zone_clearance_blocked:
+            warning = "The proposed trigger did not clear the nearest opposing supply/resistance or demand/support zone with a volatility buffer. No pending trade is issued until price confirms a break beyond that zone."
         else:
             warning = "No current entry passed the confluence and price-risk checks. The continuous event-cycle assessment will run again as new completed candles arrive."
 
