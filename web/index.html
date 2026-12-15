@@ -1385,13 +1385,143 @@ function lmChartSvg(){
  const times=marks.map(i=>'<text x="'+(left+(i+.5)*step).toFixed(1)+'" y="318" fill="#91A8C2" font-size="10" text-anchor="middle">'+safe(String(rows[i].time||"").replace("T"," ").slice(5,16))+'</text>').join("");
  return '<svg class="lm-chart-svg" data-lmchart-plot="1" viewBox="0 0 900 340" preserveAspectRatio="none" role="img" aria-label="Live LM Chart candlestick chart"><defs><marker id="lm-chart-arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L7,3 z" fill="#F5C76A"/></marker></defs>'+grid+bars+lmChartAnnotationsSvg()+times+'</svg>';
 }
+
+function lmChartUserNamespace(){
+ const p=profile(),raw=String(p.id||p.user_id||p.email||"anonymous").trim().toLowerCase();
+ return raw.replace(/[^a-z0-9._-]/g,"_")||"anonymous";
+}
+function lmChartStorageKey(kind,symbol,interval){
+ return "lm_analyzer_"+kind+"_"+lmChartUserNamespace()+(symbol?"_"+String(symbol).toUpperCase():"")+(interval?"_"+String(interval):"");
+}
+function lmChartReadList(key,fallback){
+ try{const value=JSON.parse(localStorage.getItem(key)||"null");return Array.isArray(value)?value:fallback}catch(_){return fallback}
+}
+function lmChartWriteList(key,value){try{localStorage.setItem(key,JSON.stringify(value))}catch(_){}}
+function lmChartLoadUserPreferences(){
+ state.lmChartWatchlist=lmChartReadList(lmChartStorageKey("chart_watchlist"),[]);
+ state.lmChartFavouriteTools=lmChartReadList(lmChartStorageKey("chart_favourite_drawings"),["TRENDLINE","HORIZONTAL","RECTANGLE","FIBONACCI"]);
+ state.lmChartIndicators=lmChartReadList(lmChartStorageKey("chart_indicators"),[]);
+ const storedInterval=(()=>{try{return localStorage.getItem(lmChartStorageKey("chart_interval"))}catch(_){return null}})();
+ if(storedInterval&&["1min","5min","15min","30min","1h","4h","1day"].includes(storedInterval))state.lmChartInterval=storedInterval;
+ lmChartLoadDrawings();
+}
+function lmChartLoadDrawings(){
+ state.lmChartDrawings=lmChartReadList(lmChartStorageKey("chart_objects",state.selectedInstrument,state.lmChartInterval),[]);
+ state.lmChartUndoStack=[];state.lmChartRedoStack=[];state.lmChartDraft=null;
+}
+function lmChartSaveDrawings(){lmChartWriteList(lmChartStorageKey("chart_objects",state.selectedInstrument,state.lmChartInterval),state.lmChartDrawings||[])}
+function lmChartCommitDrawings(next){
+ const clean=Array.isArray(next)?next:[];
+ if(JSON.stringify(clean)===JSON.stringify(state.lmChartDrawings||[]))return;
+ state.lmChartUndoStack=(state.lmChartUndoStack||[]).concat([JSON.parse(JSON.stringify(state.lmChartDrawings||[]))]).slice(-40);
+ state.lmChartRedoStack=[];
+ state.lmChartDrawings=clean;
+ lmChartSaveDrawings();
+}
+function lmChartUndoDrawing(){
+ if(!state.lmChartUndoStack.length)return;
+ state.lmChartRedoStack=(state.lmChartRedoStack||[]).concat([JSON.parse(JSON.stringify(state.lmChartDrawings||[]))]).slice(-40);
+ state.lmChartDrawings=state.lmChartUndoStack.pop();lmChartSaveDrawings();render();
+}
+function lmChartRedoDrawing(){
+ if(!state.lmChartRedoStack.length)return;
+ state.lmChartUndoStack=(state.lmChartUndoStack||[]).concat([JSON.parse(JSON.stringify(state.lmChartDrawings||[]))]).slice(-40);
+ state.lmChartDrawings=state.lmChartRedoStack.pop();lmChartSaveDrawings();render();
+}
+function lmChartToggleWatchlist(symbol){
+ const value=String(symbol||"").trim().toUpperCase();if(!value)return;
+ const rows=Array.isArray(state.lmChartWatchlist)?state.lmChartWatchlist:[];
+ state.lmChartWatchlist=rows.includes(value)?rows.filter(x=>x!==value):rows.concat([value]);
+ lmChartWriteList(lmChartStorageKey("chart_watchlist"),state.lmChartWatchlist);
+ render();
+}
+function lmChartSelectSymbol(symbol){
+ const value=String(symbol||"").trim().toUpperCase();if(!value)return;
+ state.selectedInstrument=value;state.lmChartDestination="CHART";state.lmChartAnalysis=null;state.lmChartAnalysisError="";
+ state.lmChartCandles=[];state.lmChartUpdatedAt="";state.lmChartStale=false;state.lmChartError="";
+ lmChartLoadDrawings();render();loadLMChartCandles(true);
+}
+function lmChartToggleToolFavourite(tool){
+ const rows=Array.isArray(state.lmChartFavouriteTools)?state.lmChartFavouriteTools:[];
+ state.lmChartFavouriteTools=rows.includes(tool)?rows.filter(x=>x!==tool):rows.concat([tool]);
+ lmChartWriteList(lmChartStorageKey("chart_favourite_drawings"),state.lmChartFavouriteTools);render();
+}
+function lmChartToggleIndicator(indicator){
+ const rows=Array.isArray(state.lmChartIndicators)?state.lmChartIndicators:[];
+ state.lmChartIndicators=rows.includes(indicator)?rows.filter(x=>x!==indicator):rows.concat([indicator]);
+ lmChartWriteList(lmChartStorageKey("chart_indicators"),state.lmChartIndicators);render();
+}
+function lmChartPremiumDrawingAllowed(tool){
+ return ["TRENDLINE","HORIZONTAL"].includes(tool)||isOwner()||!!profile().premium_access||!!profile().subscription_active||!!profile().trial_active;
+}
+function lmChartSymbolGroup(symbol){
+ const group=(Array.isArray(GROUPS)?GROUPS:[]).find(x=>Array.isArray(x.items)&&x.items.includes(symbol));
+ return group?group.name:"Supported market";
+}
+function lmChartSymbolName(symbol){
+ const names={XAUUSD:"Gold",XAGUSD:"Silver",BTCUSD:"Bitcoin",ETHUSD:"Ethereum"};
+ if(names[symbol])return names[symbol];
+ const group=lmChartSymbolGroup(symbol);return group==="Supported market"?symbol:group;
+}
+function lmChartBottomNavigation(){
+ const items=[["WATCHLIST","Watchlist"],["CHART","Chart"],["EXPLORE","Explore"],["COMMUNITY","Community"],["MENU","Menu"]];
+ return '<div class="lm-chart-bottom-nav">'+items.map(x=>'<button type="button" class="'+(state.lmChartDestination===x[0]?"active":"")+'" data-lmchart-destination="'+x[0]+'">'+x[1]+'</button>').join("")+'</div>';
+}
+function lmChartWatchlistView(){
+ const rows=Array.isArray(state.lmChartWatchlist)?state.lmChartWatchlist:[];
+ const content=rows.length?rows.map(symbol=>'<article class="lm-chart-watch-row"><button type="button" class="lm-chart-watch-select" data-lmchart-select-symbol="'+safe(symbol)+'"><strong>'+safe(symbol)+'</strong><span>'+safe(lmChartSymbolName(symbol))+'</span></button><button type="button" class="lm-chart-watch-remove" data-lmchart-remove-watchlist="'+safe(symbol)+'" aria-label="Remove '+safe(symbol)+'">×</button></article>').join(""):'<div class="lm-chart-empty"><strong>Your watchlist is empty</strong><p>Add instruments from Explore. The list is saved on this device for your account.</p><button class="btn" type="button" data-lmchart-destination="EXPLORE">EXPLORE MARKETS</button></div>';
+ return '<section class="glass card lm-chart-shell"><div class="eyebrow">YOUR SELECTED MARKETS</div><h2 class="lm-chart-title">WATCHLIST</h2><p class="lm-chart-subtitle">Only symbols you add are listed here. Quotes are not fabricated; open a symbol to request its available candles.</p><div class="lm-chart-watch-list">'+content+'</div><button type="button" class="btn outline full" data-lmchart-destination="EXPLORE" style="margin-top:12px">＋ ADD SYMBOLS</button></section>'+lmChartBottomNavigation();
+}
+function lmChartExploreView(){
+ const query=String(state.lmChartExploreSearch||"").trim().toUpperCase();
+ const groups=Array.isArray(GROUPS)?GROUPS:[];
+ const sections=groups.map(group=>{
+  const items=(group.items||[]).filter(symbol=>!query||String(symbol).toUpperCase().includes(query)||String(group.name||"").toUpperCase().includes(query));
+  if(!items.length)return "";
+  return '<section class="lm-chart-explore-group"><h3>'+safe(group.name)+'</h3>'+items.map(symbol=>'<article class="lm-chart-explore-row"><button type="button" class="lm-chart-watch-select" data-lmchart-select-symbol="'+safe(symbol)+'"><strong>'+safe(symbol)+'</strong><span>'+safe(lmChartSymbolName(symbol))+'</span></button><button type="button" class="lm-chart-watch-add" data-lmchart-toggle-watchlist="'+safe(symbol)+'">'+(state.lmChartWatchlist.includes(symbol)?"★":"＋")+'</button></article>').join("")+'</section>';
+ }).join("");
+ return '<section class="glass card lm-chart-shell"><div class="eyebrow">MARKET CATALOG</div><h2 class="lm-chart-title">EXPLORE</h2><p class="lm-chart-subtitle">Search supported symbols and add the markets you want to your Watchlist.</p><input class="field" id="lm-chart-explore-search" value="'+safe(state.lmChartExploreSearch)+'" placeholder="Search symbol or market category" autocomplete="off">'+(sections||'<p class="muted small">No supported symbol matches that search.</p>')+'</section>'+lmChartBottomNavigation();
+}
+function lmChartIndicatorSvg(rows,left,right,top,bottom,high,range){
+ const active=state.lmChartIndicators||[];if(!active.length||!rows.length)return "";
+ const xStep=(right-left)/rows.length,y=v=>top+(high-Number(v))/range*(bottom-top);
+ const line=(values,color,width,dash)=>{
+  const points=values.map((value,i)=>value==null?"":((left+(i+.5)*xStep).toFixed(2)+","+y(value).toFixed(2))).filter(Boolean).join(" ");
+  return points?'<polyline points="'+points+'" fill="none" stroke="'+color+'" stroke-width="'+width+'" stroke-linecap="round" stroke-linejoin="round" '+(dash?'stroke-dasharray="'+dash+'"':"")+' opacity=".88"/>':"";
+ };
+ const closes=rows.map(x=>Number(x.close));
+ const sma=(period)=>closes.map((_,i)=>i<period-1?null:closes.slice(i-period+1,i+1).reduce((a,b)=>a+b,0)/period);
+ let out="";
+ if(active.includes("SMA20"))out+=line(sma(20),"#F5C76A",1.7,"");
+ if(active.includes("SMA50"))out+=line(sma(50),"#B88CFF",1.7,"");
+ if(active.includes("EMA20")){
+  const values=[];const k=2/21;closes.forEach((v,i)=>values.push(i===0?v:v*k+values[i-1]*(1-k)));
+  out+=line(values,"#42C8FF",1.7,"5 3");
+ }
+ if(active.includes("BBANDS")){
+  const mid=sma(20),upper=[],lower=[];
+  mid.forEach((m,i)=>{
+   if(m==null){upper.push(null);lower.push(null);return}
+   const slice=closes.slice(i-19,i+1),variance=slice.reduce((acc,v)=>acc+Math.pow(v-m,2),0)/20,sd=Math.sqrt(variance);
+   upper.push(m+2*sd);lower.push(m-2*sd);
+  });
+  out+=line(upper,"#7B9FFB",1.1,"4 3")+line(lower,"#7B9FFB",1.1,"4 3");
+ }
+ return out;
+}
 function lmChartWorkspaceView(){
+ if(state.lmChartDestination==="WATCHLIST")return lmChartWatchlistView();
+ if(state.lmChartDestination==="EXPLORE")return lmChartExploreView();
  const intervals=[["1min","1m"],["5min","5m"],["15min","15m"],["30min","30m"],["1h","1H"],["4h","4H"],["1day","1D"]];
- const tools=[["cursor","SELECT"],["horizontal_line","H-LINE"],["trendline","TREND"],["rectangle","ZONE"],["text","NOTE"],["arrow","ARROW"]];
+ const tools=[["TRENDLINE","TREND"],["HORIZONTAL","H-LINE"],["RAY","RAY"],["RECTANGLE","ZONE"],["FIBONACCI","FIB"],["LONG_POSITION","LONG"],["SHORT_POSITION","SHORT"],["CHANNEL","CHANNEL"],["BRUSH","BRUSH"],["TEXT","NOTE"],["MEASURE","MEASURE"]];
+ const premium=isOwner()||!!profile().premium_access||!!profile().subscription_active||!!profile().trial_active;
+ const visibleTools=tools.filter(x=>premium||["TRENDLINE","HORIZONTAL"].includes(x[0]));
  const analysis=state.lmChartAnalysis;
  const result=analysis?'<section class="lm-chart-result"><div class="row-between"><div><div class="eyebrow">LM AI CHART READOUT</div><strong style="font-size:17px">'+safe(analysis.signal||"WAIT")+' · '+safe(analysis.bias||"NEUTRAL")+'</strong></div><span class="pill '+(analysis.signal==="BUY"?"green":analysis.signal==="SELL"?"red":"gold")+'">'+safe(String(analysis.confidence||0))+'% CONFIDENCE</span></div><p style="font-size:12px;line-height:1.55;color:#D7E2EF">'+safe(analysis.summary||"No clear setup identified.")+'</p><div class="lm-chart-result-grid"><div class="lm-chart-result-cell"><span>ENTRY</span><strong>'+safe(lmChartPriceFormat(analysis.levels&&analysis.levels.entry))+'</strong></div><div class="lm-chart-result-cell"><span>STOP LOSS</span><strong>'+safe(lmChartPriceFormat(analysis.levels&&analysis.levels.stop_loss))+'</strong></div><div class="lm-chart-result-cell"><span>TARGET 1</span><strong>'+safe(lmChartPriceFormat(analysis.levels&&analysis.levels.targets&&analysis.levels.targets[0]))+'</strong></div><div class="lm-chart-result-cell"><span>TARGET 2</span><strong>'+safe(lmChartPriceFormat(analysis.levels&&analysis.levels.targets&&analysis.levels.targets[1]))+'</strong></div><div class="lm-chart-result-cell"><span>MARKET DATA</span><strong style="font-size:11px">Twelve Data</strong></div><div class="lm-chart-result-cell"><span>TIMEFRAME</span><strong>'+safe(state.lmChartInterval.toUpperCase())+'</strong></div></div>'+(analysis.reasoning&&analysis.reasoning.length?'<div class="lm-chart-section-label">REASONING</div><ol class="lm-chart-reasoning">'+analysis.reasoning.map(x=>'<li>'+safe(x)+'</li>').join("")+'</ol>':"")+'<div class="notice">'+safe(analysis.warning||"Scenario analysis only. This tool does not place trades.")+'</div><p class="caption">Model: '+safe(state.lmChartAnalysisModel||"LM AI")+' · Market data updated '+safe(formatDate(state.lmChartAnalysisUpdatedAt||state.lmChartUpdatedAt||""))+'</p></section>':"";
- const drawingList=(state.lmChartDrawings||[]).map((d,i)=>'<span class="lm-chart-drawing-chip">'+safe(d.label||d.type.replace("_"," "))+'<button type="button" data-lmchart-remove="'+i+'" aria-label="Remove drawing">×</button></span>').join("");
- return '<section class="glass card lm-chart-shell"><div class="lm-chart-head"><div><div class="eyebrow">LIVE MARKET INTELLIGENCE</div><h2 class="lm-chart-title">LM CHART</h2><div class="lm-chart-subtitle">Interactive candlesticks · manual drawing tools · LM AI analysis</div></div><div class="btn-row"><button type="button" class="btn outline" data-act="refresh-lm-chart" '+(state.lmChartBusy?'disabled':'')+'>↻ REFRESH</button><span class="pill blue">'+safe(state.selectedInstrument)+'</span></div></div><div class="lm-chart-intervals">'+intervals.map(x=>'<button type="button" class="'+(state.lmChartInterval===x[0]?"active":"")+'" data-lmchart-interval="'+x[0]+'">'+x[1]+'</button>').join("")+'</div>'+(state.lmChartBusy?'<div class="loading"><span class="spinner"></span>Loading live chart candles…</div>':"")+(state.lmChartError?'<div class="error">'+safe(state.lmChartError)+'</div>':"")+'<div class="lm-chart-frame">'+lmChartSvg()+'</div><div class="lm-chart-status"><span class="caption">Twelve Data · '+(state.lmChartCandles||[]).length+' candles'+(state.lmChartUpdatedAt?' · '+safe(formatDate(state.lmChartUpdatedAt)):"")+'</span><span class="pill '+(state.lmChartStale?"gold":"green")+'">'+(state.lmChartStale?"STALE CACHE":"MARKET DATA")+'</span></div><div class="lm-chart-section-label">DRAWING TOOLS · '+safe(state.lmChartTool.toUpperCase().replace("_"," "))+'</div><div class="lm-chart-tools">'+tools.map(x=>'<button type="button" class="'+(state.lmChartTool===x[0]?"active":"")+'" data-lmchart-tool="'+x[0]+'">'+x[1]+'</button>').join("")+'<button type="button" class="lm-chart-clear" data-act="clear-lm-chart-drawings">CLEAR DRAWINGS</button></div><p class="caption">Tap the chart to place a level or note. Trendlines, zones and arrows use two taps. Your drawings stay in this browser session and are sent to LM AI with your next analysis.</p>'+(drawingList?'<div class="lm-chart-drawing-list">'+drawingList+'</div>':"")+'<div class="field-wrap"><label class="field-label" for="lm-chart-question">Ask LM AI about this chart</label><textarea id="lm-chart-question" class="field lm-chart-question" maxlength="1200">'+safe(state.lmChartQuestion)+'</textarea></div><button type="button" class="btn full" data-act="analyse-lm-chart" '+(state.lmChartAnalysisBusy||state.lmChartBusy||!canAnalyze()||state.lmChartCandles.length<20?'disabled':'')+'>'+(state.lmChartAnalysisBusy?'<span class="spinner"></span> ANALYSING LIVE CHART…':'✦ ANALYSE WITH LM AI')+'</button>'+(state.lmChartAnalysisError?'<div class="error">'+safe(state.lmChartAnalysisError)+'</div>':"")+'<p class="caption">LM AI uses the server-side Twelve Data candle feed, not your screenshot. It does not send orders or connect to your broker.</p>'+result+'</section>';
+ const drawingList=(state.lmChartDrawings||[]).map((d,i)=>'<span class="lm-chart-drawing-chip">'+safe(d.label||d.type.replace(/_/g," "))+'<button type="button" data-lmchart-remove="'+i+'" aria-label="Remove drawing">×</button></span>').join("");
+ const indicatorOptions=[["SMA20","SMA 20"],["SMA50","SMA 50"],["EMA20","EMA 20"],["BBANDS","BOLLINGER"]];
+ const chartClass=state.lmChartFullscreen?"lm-chart-shell lm-chart-fullscreen":"lm-chart-shell";
+ return '<section class="glass card '+chartClass+'"><div class="lm-chart-head"><div><div class="eyebrow">LIVE MARKET INTELLIGENCE</div><h2 class="lm-chart-title">LM CHART</h2><div class="lm-chart-subtitle">Interactive candles · drawing library · technical indicators · LM AI</div></div><div class="btn-row"><button type="button" class="btn outline" data-lmchart-destination="EXPLORE">SYMBOLS</button><button type="button" class="btn outline" data-act="toggle-lm-chart-fullscreen">'+(state.lmChartFullscreen?"EXIT FULLSCREEN":"⤢ FULLSCREEN")+'</button></div></div><div class="lm-chart-symbol-row"><div><strong>'+safe(state.selectedInstrument)+'</strong><span>'+safe(lmChartSymbolName(state.selectedInstrument))+'</span></div><button type="button" class="btn subtle" data-act="toggle-lm-chart-watchlist">'+(state.lmChartWatchlist.includes(state.selectedInstrument)?"★ IN WATCHLIST":"＋ WATCHLIST")+'</button><button type="button" class="btn outline" data-act="refresh-lm-chart" '+(state.lmChartBusy?'disabled':'')+'>↻</button></div><div class="lm-chart-intervals">'+intervals.map(x=>'<button type="button" class="'+(state.lmChartInterval===x[0]?"active":"")+'" data-lmchart-interval="'+x[0]+'">'+x[1]+'</button>').join("")+'</div>'+(state.lmChartBusy?'<div class="loading"><span class="spinner"></span>Loading candle history…</div>':"")+(state.lmChartError?'<div class="error">'+safe(state.lmChartError)+'</div>':"")+'<div class="lm-chart-frame">'+lmChartSvg()+'</div><div class="lm-chart-status"><span class="caption">Twelve Data · '+(state.lmChartCandles||[]).length+' candles'+(state.lmChartUpdatedAt?' · '+safe(formatDate(state.lmChartUpdatedAt)):"")+'</span><span class="pill '+(state.lmChartStale?"gold":"green")+'">'+(state.lmChartStale?"STALE CACHE":"PROVIDER DATA")+'</span></div><p class="caption">Candles are provider OHLC data, not a tick-by-tick quote. The shared candle cache may delay updates.</p><div class="lm-chart-tools-header"><div class="lm-chart-section-label">DRAWING TOOLS</div><div class="btn-row"><button type="button" class="btn subtle" data-act="lm-chart-undo" '+(!state.lmChartUndoStack.length?"disabled":"")+'>UNDO</button><button type="button" class="btn subtle" data-act="lm-chart-redo" '+(!state.lmChartRedoStack.length?"disabled":"")+'>REDO</button><button type="button" class="btn subtle" data-act="clear-lm-chart-drawings" '+(!drawingList?"disabled":"")+'>CLEAR</button></div></div><div class="lm-chart-tools">'+visibleTools.map(x=>'<button type="button" class="'+(state.lmChartTool===x[0]?"active":"")+'" data-lmchart-tool="'+x[0]+'">'+x[1]+'</button><button type="button" class="lm-chart-fav '+(state.lmChartFavouriteTools.includes(x[0])?"selected":"")+'" data-lmchart-fav="'+x[0]+'" aria-label="Favourite '+x[1]+'">'+(state.lmChartFavouriteTools.includes(x[0])?"★":"☆")+'</button>').join("")+'</div>'+(!premium?'<p class="caption">Free access includes Trendline and Horizontal Line. Advanced drawing tools unlock with Premium.</p>':"")+(drawingList?'<div class="lm-chart-drawing-list">'+drawingList+'</div>':"")+'<div class="lm-chart-section-label">TECHNICAL INDICATORS</div><div class="lm-chart-indicators">'+indicatorOptions.map(x=>'<button type="button" class="'+(state.lmChartIndicators.includes(x[0])?"active":"")+'" data-lmchart-indicator="'+x[0]+'">'+x[1]+'</button>').join("")+'</div><div class="field-wrap"><label class="field-label" for="lm-chart-question">Ask LM AI about this chart</label><textarea id="lm-chart-question" class="field lm-chart-question" maxlength="1200">'+safe(state.lmChartQuestion)+'</textarea></div><button type="button" class="btn full" data-act="analyse-lm-chart" '+(state.lmChartAnalysisBusy||state.lmChartBusy||!canAnalyze()||state.lmChartCandles.length<20?'disabled':'')+'>'+(state.lmChartAnalysisBusy?'<span class="spinner"></span> ANALYSING LIVE CHART…':'✦ ANALYSE WITH LM AI')+'</button>'+(state.lmChartAnalysisError?'<div class="error">'+safe(state.lmChartAnalysisError)+'</div>':"")+'<p class="caption">LM AI uses the server-side candle feed and your drawing annotations. It does not submit orders or connect to your broker.</p>'+result+'</section>'+lmChartBottomNavigation();
 }
 async function loadLMChartCandles(force){
  const symbol=String(state.selectedInstrument||"").trim().toUpperCase();
