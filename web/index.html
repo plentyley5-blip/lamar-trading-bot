@@ -1755,7 +1755,9 @@ function lmChartReadList(key,fallback){
 function lmChartWriteList(key,value){try{localStorage.setItem(key,JSON.stringify(value))}catch(_){}}
 function lmChartLoadUserPreferences(){
  try{state.lmChartVerticalToolbar=localStorage.getItem(lmChartStorageKey("chart_toolbar_vertical"))==="true"}catch(_){}
- state.lmChartWatchlist=lmChartReadList(lmChartStorageKey("chart_watchlist"),[]);
+ const savedWatchlist=lmChartReadList(lmChartStorageKey("chart_watchlist"),[]);
+ state.lmChartWatchlist=savedWatchlist.filter(lmChartIsSupportedSymbol);
+ if(state.lmChartWatchlist.length!==savedWatchlist.length)lmChartWriteList(lmChartStorageKey("chart_watchlist"),state.lmChartWatchlist);
  state.lmChartFavouriteTools=lmChartReadList(lmChartStorageKey("chart_favourite_drawings"),["TRENDLINE","HORIZONTAL","RECTANGLE","FIBONACCI"]);
  state.lmChartIndicators=lmChartReadList(lmChartStorageKey("chart_indicators"),[]);
  const storedInterval=(()=>{try{return localStorage.getItem(lmChartStorageKey("chart_interval"))}catch(_){return null}})();
@@ -1789,7 +1791,7 @@ function lmChartRedoDrawing(){
  state.lmChartDrawings=state.lmChartRedoStack.pop();lmChartSaveDrawings();render();
 }
 function lmChartToggleWatchlist(symbol){
- const value=String(symbol||"").trim().toUpperCase();if(!value)return;
+ const value=String(symbol||"").trim().toUpperCase();if(!lmChartIsSupportedSymbol(value))return;
  const rows=Array.isArray(state.lmChartWatchlist)?state.lmChartWatchlist:[];
  const adding=!rows.includes(value);
  state.lmChartWatchlist=adding?rows.concat([value]):rows.filter(x=>x!==value);
@@ -1805,7 +1807,7 @@ function lmChartToggleWatchlist(symbol){
 }
 function lmChartSelectSymbol(symbol){
  const value=String(symbol||"").trim().toUpperCase();
- if(!value){state.lmChartPairPickerOpen=false;render();return}
+ if(!value||!lmChartIsSupportedSymbol(value)){state.lmChartPairPickerOpen=false;render();return}
  if(value===lmChartSymbol()){state.lmChartPairPickerOpen=false;render();return}
  state.lmChartSelectedSymbol=value;
  try{localStorage.setItem(lmChartStorageKey("chart_selected_symbol"),value)}catch(_){}
