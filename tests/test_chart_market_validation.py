@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
-from handlers.chart_market_validation import _load_live_quote, _quote_timestamp, _timeframe_context, build_chart_market_context, validate_chart_analysis
+from handlers.chart_market_validation import _load_live_quote, _quote_timestamp, _timeframe_context, build_chart_market_context, ensure_waiting_plan_complete, validate_chart_analysis
 
 
 def _buy_pullback_candles():
@@ -468,6 +468,44 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(result["market_validation_status"], "COUNTERTREND_RANGE_NOT_CONFIRMED")
 
     def test_exact_150_reward_to_risk_passes_despite_float_rounding(self):
+
+    def test_final_waiting_guard_fills_tp2_and_rejects_incomplete_plan(self):
+        valid = ensure_waiting_plan_complete({
+            "signal": "SELL",
+            "setup_status": "WAITING",
+            "order_type": "WAIT",
+            "trade_horizon": "SCALP",
+            "entry_price": 4320.0,
+            "stop_price": 4330.0,
+            "take_profit_1_price": 4305.0,
+            "take_profit_2_price": 0,
+            "warnings": [],
+        }, "SCALP")
+        self.assertEqual(valid["signal"], "SELL")
+        self.assertEqual(valid["order_type"], "WAIT")
+        self.assertEqual(valid["entry"], "4320")
+        self.assertEqual(valid["stop_loss"], "4330")
+        self.assertEqual(valid["take_profit_1"], "4305")
+        self.assertEqual(valid["take_profit_2"], "4300")
+        self.assertEqual(valid["risk_reward"], "1:1.5")
+
+        incomplete = ensure_waiting_plan_complete({
+            "signal": "SELL",
+            "setup_status": "WAITING",
+            "order_type": "WAIT",
+            "entry_price": 0,
+            "stop_price": 0,
+            "take_profit_1_price": 0,
+            "take_profit_2_price": 0,
+            "warnings": [],
+        }, "SCALP")
+        self.assertEqual(incomplete["signal"], "NO TRADE")
+        self.assertEqual(incomplete["setup_status"], "NO_SETUP")
+        self.assertEqual(incomplete["order_type"], "NONE")
+        self.assertEqual(incomplete["entry"], "")
+        self.assertTrue(any("WAITING_PLAN_INCOMPLETE" in x for x in incomplete["warnings"]))
+
+
         result = buy_result(
             entry_price=1.1000,
             stop_price=1.0990,
@@ -585,6 +623,13 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(checked["setup_status"], "WAITING")
         self.assertEqual(checked["order_type"], "WAIT")
         self.assertEqual(checked["market_validation_status"], "ENTRY_TOO_FAR")
+        self.assertAlmostEqual(checked["entry_price"], 1.0980)
+        self.assertAlmostEqual(checked["stop_price"], 1.0965)
+        self.assertAlmostEqual(checked["take_profit_1_price"], 1.1005)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.1020)
+        self.assertTrue(all(checked[key] for key in (
+            "entry", "stop_loss", "take_profit_1", "take_profit_2", "risk_reward"
+        )))
 
     def test_limit_is_withheld_when_price_has_not_started_pulling_back(self):
         data = market_context()
@@ -627,11 +672,57 @@ class ChartMarketValidationTests(unittest.TestCase):
         )
         checked = validate_chart_analysis(result, data, "SCALP")
         self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["setup_status"], "WAITING")
         self.assertEqual(checked["order_type"], "WAIT")
-        self.assertEqual(checked["entry_price"], 0.0)
+        self.assertEqual(checked["market_validation_status"], "ENTRY_TIMING_NOT_CONFIRMED")
+        self.assertAlmostEqual(checked["entry_price"], 1.0994)
+        self.assertAlmostEqual(checked["stop_price"], 1.0975)
+        self.assertAlmostEqual(checked["take_profit_1_price"], 1.1030)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.1032)
+        self.assertEqual(checked["entry"], "1.0994")
+        self.assertEqual(checked["stop_loss"], "1.0975")
+        self.assertEqual(checked["take_profit_1"], "1.103")
+        self.assertEqual(checked["take_profit_2"], "1.1032")
+        self.assertEqual(checked["risk_reward"], "1:1.89")
         self.assertTrue(any("swing anchor" in item for item in checked["warnings"]))
+        self.assertTrue(any("CONDITIONAL LEVELS PRESERVED" in item for item in checked["warnings"]))
 
     def test_nearby_unbroken_range_breakout_stop_is_allowed(self):
+
+    def test_sell_limit_waiting_keeps_validated_prices_when_entry_anchor_is_not_nearby(self):
+        data = market_context()
+        data["timeframes"]["4H"]["trend"] = "BEARISH"
+        data["timeframes"]["15M"]["trend"] = "BEARISH"
+        data["timeframes"]["15M"]["recent_swing_high"] = {"price": 1.1020}
+        result = buy_result(
+            signal="SELL",
+            setup_status="WAITING",
+            order_type="LIMIT",
+            observed_current_price=1.1000,
+            entry_price=1.1005,
+            stop_price=1.1032,
+            take_profit_1_price=1.0960,
+            take_profit_2_price=1.0940,
+        )
+
+        checked = validate_chart_analysis(result, data, "SCALP")
+
+        self.assertEqual(checked["signal"], "SELL")
+        self.assertEqual(checked["setup_status"], "WAITING")
+        self.assertEqual(checked["order_type"], "WAIT")
+        self.assertEqual(checked["market_validation_status"], "ENTRY_TIMING_NOT_CONFIRMED")
+        self.assertAlmostEqual(checked["entry_price"], 1.1005)
+        self.assertAlmostEqual(checked["stop_price"], 1.1032)
+        self.assertAlmostEqual(checked["take_profit_1_price"], 1.0960)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.0951)
+        self.assertEqual(checked["entry"], "1.1005")
+        self.assertEqual(checked["stop_loss"], "1.1032")
+        self.assertEqual(checked["take_profit_1"], "1.096")
+        self.assertEqual(checked["take_profit_2"], "1.0951")
+        self.assertEqual(checked["risk_reward"], "1:1.67")
+        self.assertTrue(any("CONDITIONAL LEVELS PRESERVED" in x for x in checked["warnings"]))
+
+
         data = market_context()
         bars = data["timeframes"]["15M"]["candles"]
         for bar in bars[-13:]:

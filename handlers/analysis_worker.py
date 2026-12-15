@@ -22,6 +22,7 @@ from api.user_security import (
 from handlers.chart_market_validation import (
     build_chart_market_context,
     validate_chart_analysis,
+    ensure_waiting_plan_complete,
 )
 from handlers.chart_trade_plan import (
     load_chart_plan_context,
@@ -594,6 +595,10 @@ class handler(BaseHTTPRequestHandler):
                 job_nonce=job_nonce,
                 job_created_at=job.get("created_at"),
             )
+            # Validate the post-reconciliation payload too: SQL may preserve an
+            # older pending plan. Never return BUY/SELL as WAITING with missing
+            # entry, SL, TP1, TP2 or reward-to-risk.
+            result = ensure_waiting_plan_complete(result, trade_focus)
 
             # -----------------------------------------
             # SAVE

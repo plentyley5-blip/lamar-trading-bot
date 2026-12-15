@@ -1030,37 +1030,67 @@ def _has_powerful_opposing_expansion(frame, signal, atr):
 
 def _withhold_pending_entry(
     result, reason, status="ENTRY_TIMING_NOT_CONFIRMED",
-    retain_reference_levels=False,
+    retain_reference_levels=True,
 ):
-    """Withhold an order; retain only already-validated conditional levels when requested."""
+    """Withhold execution but preserve a complete, already validated price plan."""
     result["setup_status"] = "WAITING"
     result["order_type"] = "WAIT"
-    if not retain_reference_levels:
-        _clear_levels(result)
     warnings = result.get("warnings")
     if not isinstance(warnings, list):
         warnings = []
-    if retain_reference_levels:
-        # Keep the human-readable prices aligned with the numeric values used by
-        # validation. The model may provide correct numeric fields while its
-        # display text is stale or says N/A.
-        for display_key, price_key in (
-            ("entry", "entry_price"),
-            ("stop_loss", "stop_price"),
-            ("take_profit_1", "take_profit_1_price"),
-            ("take_profit_2", "take_profit_2_price"),
-        ):
-            price = _price(result.get(price_key))
-            result[display_key] = format(price, ".10g") if price is not None else ""
 
-        conditional_note = (
-            "CONDITIONAL LEVELS ONLY — NOT AN ORDER: these validated prices are "
-            "planning references. Do not place or stage an order until the stated "
-            "entry confirmation occurs; recheck all levels against the live chart."
+    retained = False
+    if retain_reference_levels:
+        side = str(result.get("signal") or "").upper()
+        entry = _price(result.get("entry_price"))
+        stop = _price(result.get("stop_price"))
+        target = _price(result.get("take_profit_1_price"))
+        target2 = _price(result.get("take_profit_2_price"))
+        complete = None not in (entry, stop, target, target2)
+        geometry = bool(
+            complete and (
+                (side == "BUY" and stop < entry < target < target2)
+                or (side == "SELL" and target2 < target < entry < stop)
+            )
         )
-        if conditional_note not in warnings:
-            warnings.append(conditional_note)
-    warning = "ENTRY TIMING — NO PENDING ORDER ISSUED: " + reason
+        risk = abs(entry - stop) if complete else 0.0
+        reward = abs(target - entry) if complete else 0.0
+        ratio = reward / risk if risk > 0 else 0.0
+        retained = bool(
+            geometry and risk > 0
+            and ratio + _REWARD_RISK_EPSILON >= _MIN_REWARD_RISK
+        )
+        if retained:
+            for display_key, value in (
+                ("entry", entry),
+                ("stop_loss", stop),
+                ("take_profit_1", target),
+                ("take_profit_2", target2),
+            ):
+                result[display_key] = format(value, ".10g")
+            result["entry_price"] = entry
+            result["stop_price"] = stop
+            result["take_profit_1_price"] = target
+            result["take_profit_2_price"] = target2
+            result["risk_reward"] = "1:" + format(ratio, ".2f").rstrip("0").rstrip(".")
+            conditional_note = (
+                "CONDITIONAL LEVELS PRESERVED — NOT AN ORDER: entry, stop and targets "
+                "passed independent price geometry, structural-stop, volatility and "
+                "minimum reward-to-risk checks. Only entry timing remains unconfirmed. "
+                "Do not place an order until the stated confirmation occurs."
+            )
+            if conditional_note not in warnings:
+                warnings.append(conditional_note)
+        else:
+            _clear_levels(result)
+    else:
+        _clear_levels(result)
+
+    prefix = (
+        "ENTRY TIMING — ORDER WITHHELD, VALIDATED LEVELS RETAINED: "
+        if retained else "ENTRY TIMING — NO PENDING ORDER ISSUED: "
+    )
+    warning = prefix + reason
     if warning not in warnings:
         warnings.append(warning)
     result["warnings"] = warnings
@@ -1075,6 +1105,64 @@ def _withhold_pending_entry(
 
 
 def validate_chart_analysis(result, market_context, trade_focus):
+
+def ensure_waiting_plan_complete(result, trade_focus=None):
+    """Final response guard: no directional WAITING result can have blank price fields."""
+    if not isinstance(result, dict):
+        return result
+    side = str(result.get("signal") or "").upper()
+    setup = str(result.get("setup_status") or "").upper()
+    if side not in {"BUY", "SELL"} or setup != "WAITING":
+        return result
+
+    entry = _price(result.get("entry_price"))
+    stop = _price(result.get("stop_price"))
+    target = _price(result.get("take_profit_1_price"))
+    target2 = _price(result.get("take_profit_2_price"))
+
+    if None not in (entry, stop, target) and target2 is None:
+        risk = abs(entry - stop)
+        if risk > 0:
+            focus = str(trade_focus or result.get("trade_horizon") or "").upper()
+            target2_r = 2.0 if focus == "SCALP" else 2.5
+            target2 = entry + (target2_r * risk if side == "BUY" else -target2_r * risk)
+
+    complete = None not in (entry, stop, target, target2)
+    geometry = bool(
+        complete and (
+            (side == "BUY" and stop < entry < target < target2)
+            or (side == "SELL" and target2 < target < entry < stop)
+        )
+    )
+    risk = abs(entry - stop) if complete else 0.0
+    reward = abs(target - entry) if complete else 0.0
+    ratio = reward / risk if risk > 0 else 0.0
+
+    if (
+        not geometry or risk <= 0
+        or ratio + _REWARD_RISK_EPSILON < _MIN_REWARD_RISK
+    ):
+        return _reject(
+            result,
+            "A WAITING directional result was incomplete: exact entry, stop-loss, TP1, TP2 and minimum 1.50R TP1 could not all be verified. No incomplete BUY/SELL result is published as a waiting trade.",
+            "WAITING_PLAN_INCOMPLETE",
+        )
+
+    for display_key, value in (
+        ("entry", entry),
+        ("stop_loss", stop),
+        ("take_profit_1", target),
+        ("take_profit_2", target2),
+    ):
+        result[display_key] = format(value, ".10g")
+    result["entry_price"] = entry
+    result["stop_price"] = stop
+    result["take_profit_1_price"] = target
+    result["take_profit_2_price"] = target2
+    result["risk_reward"] = "1:" + format(ratio, ".2f").rstrip("0").rstrip(".")
+    return result
+
+
     """Hard-check trade geometry, recency, volatility and independently observed trend."""
     if not isinstance(result, dict):
         raise ValueError("A parsed chart analysis is required.")
@@ -1122,6 +1210,7 @@ def validate_chart_analysis(result, market_context, trade_focus):
                     result,
                     "A fresh live quote is unavailable and the uploaded chart price cannot be cross-checked against a valid completed 15M candle. Exact conditional levels are withheld.",
                     "CANDLE_ONLY_PRICE_UNVERIFIED",
+                    retain_reference_levels=False,
                 )
 
             price_tolerance = max(0.75 * atr_15m, candle_reference * 0.0008)
