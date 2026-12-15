@@ -776,7 +776,7 @@ button[data-act="refresh-news-signal"]{width:30px!important;height:30px!importan
 @media(min-width:800px){.autotrader-page.at-web-shell{width:min(100%,520px);left:auto;transform:none;margin:-24px auto 0;min-height:calc(100vh - 24px);border:1px solid #202020;border-bottom:0;border-radius:20px 20px 0 0}.at-web-shell .at-bottom-nav{bottom:0}}
 @media(max-width:370px){.at-web-shell .at-hero-image{width:112px;flex-basis:112px;height:148px}.at-web-shell .at-hero{gap:11px}.at-web-shell .at-hero-copy h1{font-size:17px}.at-web-shell .at-vps-line,.at-web-shell .at-mt5-line{font-size:9px}.at-web-shell .at-panel{padding:17px 13px}.at-web-shell .at-account-grid{gap:5px}.at-web-shell .at-account-tile{padding:10px 6px}}
 
-</style>
+.nav-icon svg,.at-web-shell .at-nav-icon svg,.lm-chart-bottom-nav .nav-ico svg{width:21px;height:21px;display:block}.nav-icon,.at-web-shell .at-nav-icon,.lm-chart-bottom-nav .nav-ico{display:flex;align-items:center;justify-content:center}.nav-label{display:block;font-size:9px;line-height:1.15}.nav-item{gap:5px;min-height:50px}.fx-pair-icon{display:inline-flex;align-items:center;justify-content:center;width:43px;height:25px;flex:0 0 43px}.fx-pair-icon img{width:25px;height:17px;object-fit:cover;border:1px solid rgba(255,255,255,.45);border-radius:3px;box-shadow:0 2px 5px #0008}.fx-pair-icon img+img{margin-left:-7px;position:relative;z-index:2}.fx-pair-icon.small{width:35px;height:21px;flex-basis:35px}.fx-pair-icon.small img{width:21px;height:14px}.instrument-leading-icon{display:flex;align-items:center;justify-content:center;width:43px;min-width:43px;height:30px;flex:0 0 43px}.instrument-leading-icon svg{width:22px;height:22px}.at-web-shell .at-nav-btn.settings .at-nav-icon{background:transparent;padding:0}</style>
 
 <style id="lm-trade-setup-layout-fix">
 /* Keep Trade Setup labels and values in stable, readable columns on narrow screens. */
@@ -1052,7 +1052,43 @@ function canAnalyze(){const p=profile();const trialAvailable=p.quota_type==="tri
 function canNews(){const p=profile();return isOwner()||(p.quota_type==="trial"&&p.trial_active===true&&p.premium_access===true)||(p.quota_type==="paid_daily"&&!!p.subscription_active)}
 function allowanceText(){const p=profile();if(isOwner())return "Owner · Unlimited";if(p.quota_type==="trial"&&p.trial_active)return "72-hour trial · "+trialCountdownText();if(p.quota_type==="free_lifetime")return Number(p.used||0)+" / "+Number(p.lifetime_limit||4)+" lifetime";if(p.quota_type==="paid_daily")return Number(p.used||0)+" / "+Number(p.daily_limit||0)+" today";return "Access paused"}
 function head(){const p=profile(),initial=(p.full_name||p.email||"L").trim().charAt(0).toUpperCase(),avatar=getLocalProfileAvatar()||(state.communityProfile||{}).avatar_url||"",avatarMarkup=avatar?'<img src="'+safe(avatar)+'" alt="Profile photo">':safe(initial);return '<header class="brandbar"><div class="brand-lockup"><div class="brand-mark">LM</div><div><div class="brand-name">LM ANALYZER</div><div class="brand-sub">4H + 15M CHART INTELLIGENCE</div></div></div><div class="user-chip"><div class="avatar">'+avatarMarkup+'</div><div><div class="user-name">'+safe(p.full_name||"Trader")+'</div><div class="user-state">'+safe(allowanceText())+'</div></div></div></header>'}
-function nav(){const items=["HOME","TRADE","CHART","MARKETS","TOOLS","PROFILE"];return '<nav class="bottom-nav">'+items.map(x=>'<button class="nav-item '+(state.page===x?"active":"")+'" data-page="'+x+'">'+x+'</button>').join("")+'</nav>'}
+
+const LM_CURRENCY_FLAGS={EUR:"eu",USD:"us",GBP:"gb",JPY:"jp",CHF:"ch",CAD:"ca",AUD:"au",NZD:"nz",SEK:"se",NOK:"no",DKK:"dk",PLN:"pl",CZK:"cz",HUF:"hu",TRY:"tr",MXN:"mx",ZAR:"za",SGD:"sg",HKD:"hk",CNH:"cn",CNY:"cn",THB:"th",INR:"in",KRW:"kr",TWD:"tw",ILS:"il",SAR:"sa"};
+function currencyFlagPairMarkup(symbol,small){
+ const s=String(symbol||"").toUpperCase();if(!/^[A-Z]{6}$/.test(s))return "";
+ const base=s.slice(0,3),quote=s.slice(3,6),a=LM_CURRENCY_FLAGS[base],b=LM_CURRENCY_FLAGS[quote];if(!a||!b)return "";
+ return '<span class="fx-pair-icon'+(small?' small':'')+'" title="'+safe(base+" / "+quote)+'"><img src="https://flagcdn.com/w40/'+a+'.png" alt="'+safe(base)+' flag" loading="lazy"><img src="https://flagcdn.com/w40/'+b+'.png" alt="'+safe(quote)+' flag" loading="lazy"></span>';
+}
+function lmNavIcon(key){
+ const paths={
+ home:'<path d="m3 10 9-7 9 7M5 9v12h14V9M9 21v-6h6"/>',
+ trade:'<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1m-7 8 2 2 5-5M8 17h8"/>',
+ chart:'<path d="M3 3v18h18M7 14V9h3v5zm6 0V5h3v9zm6 2v-4h2v4z"/>',
+ markets:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c4 4 4 14 0 18M12 3c-4 4-4 14 0 18"/>',
+ tools:'<path d="M14 6a5 5 0 0 0-6 6l-5 6 3 3 6-5a5 5 0 0 0 6-6l-3 3-4-4z"/>',
+ profile:'<circle cx="12" cy="8" r="3.5"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+ dashboard:'<path d="m3 10 9-7 9 7M5 9v12h14V9M9 21v-6h6"/>',
+ positions:'<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',
+ history:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2M3 5v4h4"/>',
+ settings:'<circle cx="12" cy="12" r="3"/><path d="M19 13.5 21 15l-2 4-2.5-.5-2 1.5-.5 2h-4l-.5-2-2-1.5L5 19l-2-4 2-1.5v-3L3 9l2-4 2.5.5 2-1.5.5-2h4l.5 2 2 1.5L19 5l2 4-2 1.5z"/>',
+ watchlist:'<rect x="4" y="4" width="16" height="17" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',
+ explore:'<circle cx="12" cy="12" r="9"/><path d="m16 8-3 6-5 2 2-5z"/>',
+ community:'<circle cx="9" cy="8" r="3"/><path d="M3 21v-2a6 6 0 0 1 12 0v2M17 11a3 3 0 1 0-1-6M19 16a4 4 0 0 1 3 4v1"/>',
+ menu:'<path d="M4 6h16M4 12h16M4 18h16"/>',
+ metal:'<path d="m4 8 8-5 8 5-8 5zM4 8v8l8 5 8-5V8"/>',
+ crypto:'<circle cx="12" cy="12" r="9"/><path d="M9 7h4a2.5 2.5 0 0 1 0 5H9zm0 5h4.5a2.5 2.5 0 0 1 0 5H9zM11 5v14"/>',
+ energy:'<path d="M13 2 4 13h6l-1 9 11-13h-7z"/>',
+ index:'<path d="M3 20h18"/><rect x="5" y="11" width="3" height="7"/><rect x="11" y="6" width="3" height="12"/><rect x="17" y="3" width="3" height="15"/>'
+ };
+ return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+(paths[key]||paths.chart)+'</svg>';
+}
+function instrumentIconMarkup(symbol,small){
+ const s=String(symbol||"").toUpperCase(),pair=currencyFlagPairMarkup(s,!!small);if(pair)return pair;
+ const kind=/^(XAU|XAG|XPT|XPD)/.test(s)?"metal":/^(BTC|ETH|LTC|XRP|BCH|ADA|SOL|DOGE|DOT|AVAX|LINK|BNB|TRX|XLM)/.test(s)?"crypto":/^(USOIL|UKOIL|XTI|XBR|NATGAS|NGAS|CORN|WHEAT|SOYBEAN|COFFEE|SUGAR|COCOA|COTTON)/.test(s)?"energy":/^(US30|US500|US100|USTEC|NAS|UK100|GER|DE40|FRA|EU50|ESP|AUS|JP|HK|CHINA|SG20|NED|SWI|VIX)/.test(s)?"index":"chart";
+ return lmNavIcon(kind);
+}
+
+function nav(){const items=[["HOME","Home","home"],["TRADE","History","trade"],["CHART","Chart","chart"],["MARKETS","Markets","markets"],["TOOLS","Tools","tools"],["PROFILE","Profile","profile"]];return '<nav class="bottom-nav" aria-label="Main navigation">'+items.map(x=>'<button class="nav-item '+(state.page===x[0]?"active":"")+'" data-page="'+x[0]+'" aria-label="'+x[1]+'"><span class="nav-icon">'+lmNavIcon(x[2])+'</span><span class="nav-label">'+x[1]+'</span></button>').join("")+'</nav>'}
 function pageHead(title,sub){return '<div class="page-head"><h1>'+safe(title)+'</h1><p>'+safe(sub)+'</p></div>'}
 function showMsg(message,type){state.message=message;state.msgType=type||"notice";render()}
 function msgBox(){return state.message?'<div class="'+(state.msgType==="error"?"error":state.msgType==="success"?"success":"notice")+'">'+safe(state.message)+'</div>':""}
