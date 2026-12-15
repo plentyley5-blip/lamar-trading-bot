@@ -194,7 +194,7 @@ class ManagedVps:
             os.environ.get("LM_MT5_VPS_ENCRYPTION_KEY", ""),
         )
         self.base_terminal = Path(os.environ.get("MT5_TERMINAL_PATH", ""))
-        if not self.base_terminal.exists():
+        if not self.base_terminal.is_file() or self.base_terminal.name.casefold() != "terminal64.exe":
             raise RuntimeError("MT5_TERMINAL_PATH must point to the installed terminal64.exe.")
         self.workers: dict[str, WorkerHandle] = {}
         self.records: dict[str, dict] = {}
@@ -261,6 +261,9 @@ class ManagedVps:
         user_id = _safe_user_id(user_id)
         worker = self.workers.get(user_id)
         if worker is None or not worker.process.is_alive():
+            if worker is not None:
+                worker.stop()
+                self.workers.pop(user_id, None)
             record = self.store.load(user_id)
             if not record:
                 raise RuntimeError("No MT5 account is connected to this LM Analyzer user.")
@@ -297,9 +300,18 @@ class ManagedVps:
         record = {"user_id": user_id, "account": account, "password": password, "risk_config": risk}
         # Start and verify the terminal before saving the encrypted password.
         with self.lock:
-            old = self.workers.pop(user_id, None)
-            if old:
+            old = self.workers.get(user_id)
+            if old and old.process.is_alive():
+                try:
+                    prior = old.request("dashboard")
+                    if prior.get("open_positions"):
+                        raise ValueError("Close the existing LM Gold positions before connecting a different MT5 account.")
+                except ValueError:
+                    raise
+                except Exception:
+                    pass
                 old.stop()
+                self.workers.pop(user_id, None)
             handle = self._start_worker(user_id, record)
             self.store.save(user_id, account, password, risk)
         dashboard = handle.request("dashboard", timeout=12)
@@ -329,6 +341,11 @@ class ManagedVps:
                     }
                 worker = self._worker(user_id)
             data = worker.request("dashboard")
+            if data.get("disconnect_pending") and not data.get("connected"):
+                worker.stop()
+                self.workers.pop(user_id, None)
+                self.records.pop(user_id, None)
+                self.store.delete(user_id)
             data["message"] = data.get("message") or "Managed MT5 terminal is online."
             return data
 
@@ -351,7 +368,8 @@ class ManagedVps:
                 self.store.save(user_id, record["account"], record["password"], data["risk_config"])
             return data
         if action == "session_start":
-            data = worker.request("start")
+            live_authorized = os.environ.get("LM_MT5_LIVE_TRADING_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+            data = worker.request("start", {"live_authorized": live_authorized})
             record = self.store.load(user_id)
             if record:
                 self.store.save(user_id, record["account"], record["password"], record["risk_config"])
