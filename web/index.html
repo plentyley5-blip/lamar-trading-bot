@@ -1166,6 +1166,33 @@ function communityView(){
  return '<div class="community-page">'+header+feed+official+composer+'</div>';
 }
 async function publishCommunity(){const body=($("community-body")?.value||state.communityDraft||"").trim();if(!body&&!state.communityImage)return showMsg("Write a community post or attach an image first.","error");if(!state.communityCanPost)return showMsg("Your account currently has view-only community access.","error");try{await api("/community",{method:"POST",body:{body,image_data_url:state.communityImage||undefined}});state.communityImage="";state.communityDraft="";try{sessionStorage.removeItem(lmCommunityDraftKey())}catch(_){}state.message="Post published.";state.msgType="success";await loadCommunity()}catch(e){showMsg(e.message,"error")}}
+function lmChartAddAiDrawings(){
+ const annotations=state.lmChartAnalysis&&Array.isArray(state.lmChartAnalysis.annotations)?state.lmChartAnalysis.annotations:[];
+ const fallbackTime=String(state.lmChartCandles[state.lmChartCandles.length-1]?.time||"");
+ const accepted=[];
+ annotations.forEach(item=>{
+  if(!item||typeof item!=="object")return;
+  const type=String(item.type||"").toLowerCase();
+  const label=String(item.label||"AI drawing").slice(0,80);
+  if(type==="horizontal_line"){
+   const price=Number(item.price);
+   if(Number.isFinite(price)&&price>0)accepted.push({type:"horizontal_line",price,label,colorHex:"#C38BFF"});
+   return;
+  }
+  const raw=Array.isArray(item.anchors)?item.anchors:[];
+  if(!raw.length)return;
+  const anchors=raw.slice(0,2).map(point=>({time:String(point&&point.time||fallbackTime),price:Number(point&&point.price)}));
+  if(!anchors.length||!anchors.every(point=>Number.isFinite(point.price)&&point.price>0&&point.time))return;
+  if(anchors.length===1)anchors.push({...anchors[0]});
+  const map={trendline:"trendline",rectangle:"rectangle",text:"text",arrow:"arrow"};
+  accepted.push({type:map[type]||"trendline",label,anchors,colorHex:"#C38BFF"});
+ });
+ if(!accepted.length){showMsg("The AI returned no valid drawings to add.","notice");return}
+ lmChartCommitDrawings((state.lmChartDrawings||[]).concat(accepted));
+ state.lmChartObjectManagerOpen=true;
+ showMsg(accepted.length+" AI drawing(s) added. You can edit or remove them in Chart Objects.","success");
+ render();
+}
 async function deleteCommunityPost(postId){
  if(!postId||!window.confirm("Delete this community post? This cannot be undone."))return;
  try{await api("/community?post_id="+encodeURIComponent(postId),{method:"DELETE"});state.message="Post deleted.";state.msgType="success";await loadCommunity()}
@@ -2766,6 +2793,7 @@ document.addEventListener("click",async e=>{
  if(a==="lm-chart-undo")lmChartUndoDrawing();
  if(a==="lm-chart-redo")lmChartRedoDrawing();
  if(a==="analyse-lm-chart")await analyseLMChart();
+ if(a==="add-ai-chart-drawings")lmChartAddAiDrawings();
  if(a==="clear-lm-chart-drawings"){lmChartCommitDrawings([]);state.lmChartDraft=null;state.lmChartAnalysis=null;render()}
  if(a==="refresh-chart-tracking")await loadChartSetup(state.selectedInstrument,true);
  if(a==="initialize-chart-tracking")await performChartSetupAction("INITIALIZE_CLEAN");
