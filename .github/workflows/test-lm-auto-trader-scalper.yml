@@ -1,0 +1,40 @@
+name: LM AUTO TRADER autonomous Gold scalper checks
+
+on:
+  push:
+    branches: [feature/lm-auto-trader-gold-scalper]
+  pull_request:
+    branches: [main]
+
+jobs:
+  mt5-scalper-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile MT5 API handler
+        run: python -m py_compile handlers/mt5_trader.py
+      - name: Run MT5 bridge and scalper runtime tests
+        run: python -m unittest discover -s tests -p "test_mt5*.py" -v
+      - name: Check autonomous EA strategy contract
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          source = Path("mt5/LM_AUTO_TRADER_GOLD_SCALPER.mq5").read_text(encoding="utf-8")
+          required = [
+              "void OnTick()", "void OnTimer()", "ManageOpenPositions",
+              "InpReentryCooldownSeconds", "InpMinProfitToClose",
+              "InpBasketTargetMoney", "InpEmergencyStopATR",
+              "PositionClose(ticket", "g_trade.Buy(volume, g_symbol, 0.0, sl, 0.0",
+              "g_trade.Sell(volume, g_symbol, 0.0, sl, 0.0",
+              "?action=runtime_state",
+          ]
+          missing = [item for item in required if item not in source]
+          if missing:
+              raise SystemExit("Missing scalper strategy elements: " + ", ".join(missing))
+          print("Autonomous Gold scalper strategy contract checks passed.")
+          PY
