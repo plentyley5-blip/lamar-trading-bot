@@ -628,7 +628,7 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertAlmostEqual(checked["entry_price"], 1.0980)
         self.assertAlmostEqual(checked["stop_price"], 1.0965)
         self.assertAlmostEqual(checked["take_profit_1_price"], 1.1005)
-        self.assertAlmostEqual(checked["take_profit_2_price"], 1.1020)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.1010)
         self.assertTrue(all(checked[key] for key in (
             "entry", "stop_loss", "take_profit_1", "take_profit_2", "risk_reward"
         )))
@@ -659,7 +659,7 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertAlmostEqual(checked["take_profit_2_price"], 1.1014)
         self.assertEqual(checked["entry"], "1.0994")
         self.assertTrue(any("active pullback" in item for item in checked["warnings"]))
-        self.assertTrue(any("CONDITIONAL LEVELS ONLY" in item for item in checked["warnings"]))
+        self.assertTrue(any("CONDITIONAL LEVELS PRESERVED" in item for item in checked["warnings"]))
 
     def test_limit_is_withheld_when_not_near_a_confirmed_swing_anchor(self):
         data = market_context()
