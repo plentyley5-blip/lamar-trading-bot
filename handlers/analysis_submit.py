@@ -111,6 +111,72 @@ def supabase_request(method, path, payload=None, timeout=30, extra_headers=None)
 KAMPALA = ZoneInfo("Africa/Kampala")
 
 
+ACTIVE_QUOTA_STATUSES = "in.%28queued%2Cprocessing%2Ccompleted%29"
+
+
+def _get_rows(path, timeout=15):
+    result = supabase_request("GET", path, timeout=timeout)
+    if not isinstance(result, list):
+        raise RuntimeError("Supabase returned an invalid quota response.")
+    return result
+
+
+def _get_quota(user_id):
+    """Compatibility/read-only quota preview; submission uses the atomic SQL RPC."""
+    from handlers.subscription_access import get_lm_analyzer_entitlement
+
+    entitlement = get_lm_analyzer_entitlement(user_id)
+    access_kind = str(entitlement.get("access_kind") or "blocked")
+    if access_kind == "trial" and entitlement.get("premium_access"):
+        return {
+            "allowed": True, "reason": "ok", "quota_type": "trial",
+            "limit": None, "used": 0, "remaining": None,
+            "trial_expires_at": entitlement.get("trial_expires_at"),
+        }
+    if access_kind != "subscription" or not entitlement.get("premium_access"):
+        reason = "trial_expired" if access_kind == "expired_trial" else "subscription_expired"
+        return {
+            "allowed": False, "reason": reason, "quota_type": "blocked",
+            "limit": 0, "used": 0, "remaining": 0,
+        }
+
+    sub = entitlement.get("subscription") if isinstance(entitlement.get("subscription"), dict) else {}
+    try:
+        months = int(sub.get("duration_months") or 0)
+        days = int(sub.get("duration_days") or 0)
+    except (TypeError, ValueError):
+        months, days = 0, 0
+    plan_name = str(sub.get("plan") or "").strip().lower()
+    limit = 5 if plan_name in {"weekly", "week"} and days == 7 and months == 0 else {1: 10, 3: 30, 6: 50}.get(months)
+    if not limit:
+        return {
+            "allowed": False, "reason": "unsupported_plan", "quota_type": "blocked",
+            "limit": 0, "used": 0, "remaining": 0,
+        }
+
+    uid = urllib.parse.quote(str(user_id), safe="")
+    now_local = datetime.now(timezone.utc).astimezone(KAMPALA)
+    day_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+    day_end = day_start + timedelta(days=1)
+    jobs = _get_rows(
+        "/rest/v1/analysis_jobs?user_id=eq." + uid
+        + "&status=" + ACTIVE_QUOTA_STATUSES
+        + "&created_at=gte." + urllib.parse.quote(day_start.astimezone(timezone.utc).isoformat(), safe="")
+        + "&created_at=lt." + urllib.parse.quote(day_end.astimezone(timezone.utc).isoformat(), safe="")
+        + "&select=id&limit=1000"
+    )
+    used = len(jobs)
+    return {
+        "allowed": used < limit,
+        "reason": "ok" if used < limit else "daily_limit",
+        "quota_type": "paid_daily",
+        "limit": limit,
+        "used": used,
+        "remaining": max(0, limit - used),
+        "plan": str(sub.get("plan") or ""),
+    }
+
+
 def _sync_legacy_profile_count(user_id, used):
     """Best-effort profile counter for existing clients; quota checks use history."""
     uid = urllib.parse.quote(str(user_id), safe="")
