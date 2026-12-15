@@ -148,6 +148,25 @@ string AccountModeText()
    return "demo";
 }
 
+double AccountMoneyMultiplier()
+{
+   string currency = AccountInfoString(ACCOUNT_CURRENCY);
+   StringToUpper(currency);
+   // Exness-style cent accounts quote USD cents as USC.
+   if(currency == "USC") return 100.0;
+   return 1.0;
+}
+
+double MoneyUnits(const double usd_value)
+{
+   return usd_value * AccountMoneyMultiplier();
+}
+
+double MinimumBalanceRequired()
+{
+   return MoneyUnits(InpMinimumBalance);
+}
+
 string MakeStateFileName()
 {
    string server = AccountInfoString(ACCOUNT_SERVER);
@@ -433,7 +452,7 @@ bool SpreadAllows(const MqlTick &tick)
 bool CalculateVolume(const bool is_buy, const double entry, const double emergency_sl, double &volume)
 {
    double equity = AccountInfoDouble(ACCOUNT_EQUITY);
-   if(equity < InpMinimumBalance) return false;
+   if(equity < MinimumBalanceRequired()) return false;
    double risk_cash = equity * InpRiskPercent / 100.0 * LM_RISK_BUFFER;
    ENUM_ORDER_TYPE order_type = is_buy ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
    double one_lot_loss = 0.0;
@@ -578,11 +597,11 @@ void ManageOpenPositions(const int buy_score, const int sell_score)
 
       int peak_index = FindPeak(ticket);
       if(net_profit > g_peak_profits[peak_index]) g_peak_profits[peak_index] = net_profit;
-      bool trail_exit = (g_peak_profits[peak_index] >= InpTrailArmProfit &&
-                         net_profit > InpMinProfitToClose &&
+      bool trail_exit = (g_peak_profits[peak_index] >= MoneyUnits(InpTrailArmProfit) &&
+                         net_profit > MoneyUnits(InpMinProfitToClose) &&
                          net_profit <= g_peak_profits[peak_index] * (1.0 - InpTrailGivebackPercent / 100.0));
 
-      if(should_reverse && net_profit >= InpMinProfitToClose)
+      if(should_reverse && net_profit >= MoneyUnits(InpMinProfitToClose))
          CloseTicket(ticket, "early reversal detected; securing available net profit");
       else if(trail_exit)
          CloseTicket(ticket, "profit-lock trail protected a favourable move");
@@ -688,7 +707,7 @@ bool OpenPosition(const bool is_buy, const double atr)
 void CheckSessionTargets()
 {
    double session_net = ManagedNetSince(g_session_start);
-   if(!g_session_target_hit && session_net >= InpBasketTargetMoney)
+   if(!g_session_target_hit && session_net >= MoneyUnits(InpBasketTargetMoney))
    {
       g_session_target_hit = true;
       Print("LM AUTO TRADER: Session profit target reached (", DoubleToString(session_net, 2),
@@ -700,8 +719,23 @@ void CheckSessionTargets()
    if(g_daily_loss_hit) CloseAllManaged("daily loss protection");
 }
 
+void RefreshDayBoundary()
+{
+   MqlDateTime parts;
+   TimeToStruct(TimeCurrent(), parts);
+   parts.hour = 0; parts.min = 0; parts.sec = 0;
+   datetime today = StructToTime(parts);
+   if(today != g_day_start)
+   {
+      g_day_start = today;
+      g_daily_loss_hit = false;
+      Print("LM AUTO TRADER: New broker-server day. Daily risk guard reset.");
+   }
+}
+
 void EvaluateMarket()
 {
+   RefreshDayBoundary();
    uint now_ms = GetTickCount();
    if((uint)(now_ms - g_last_decision_ms) < (uint)InpDecisionIntervalMs) return;
    g_last_decision_ms = now_ms;
