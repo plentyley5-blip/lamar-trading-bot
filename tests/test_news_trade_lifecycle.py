@@ -177,7 +177,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         def save(_method, _path, payload=None, **_kwargs):
             return [dict(original, **payload)]
 
-        candles = [dict(row) for row in candles]
+        candles = [dict(row) for row in self.candles]
         candles[-1].update({"high": 1.1005, "low": 1.0995})
         with (
             patch.object(news, "_now", return_value=self.event_at + timedelta(minutes=10)),
@@ -228,7 +228,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         def save(_method, _path, payload=None, **_kwargs):
             return [dict(original, **payload)]
 
-        candles = [dict(row) for row in candles]
+        candles = [dict(row) for row in self.candles]
         candles[-1].update({"high": 1.1005, "low": 1.0985})
         with (
             patch.object(news, "_now", return_value=self.event_at + timedelta(minutes=10)),
@@ -267,7 +267,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
             "event_bias": "Waiting for confirmation", "reasons": [],
             "key_zones": [], "geopolitical_intelligence": {},
         }
-        candles = [dict(row) for row in candles]
+        candles = [dict(row) for row in self.candles]
         candles[-1].update({"high": 1.1005, "low": 1.0995})
 
         def save(_method, _path, payload=None, **_kwargs):
@@ -307,7 +307,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
             "event_bias": "Waiting for confirmation", "reasons": [],
             "key_zones": [], "geopolitical_intelligence": {},
         }
-        candles = [dict(row) for row in candles]
+        candles = [dict(row) for row in self.candles]
         candles[-1].update({"high": 1.1015, "low": 1.0995})
 
         def save(_method, _path, payload=None, **_kwargs):
@@ -502,8 +502,8 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         self.assertEqual(result["setup_status"], "STAGED")
         self.assertEqual(result["signal"], "SELL")
         self.assertEqual(result["notification_type"], "NEW_SIGNAL")
-        self.assertEqual(result["entry"], "1.105")
-        self.assertEqual(result["stop_loss"], "1.108")
+        self.assertEqual(result["entry"], "1.1050")
+        self.assertEqual(result["stop_loss"], "1.1080")
         self.assertEqual(result["last_lifecycle_event"], "TARGET_2_TOUCHED")
 
 
