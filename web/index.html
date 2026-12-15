@@ -2131,8 +2131,11 @@ function lmChartPairInfo(symbol){
 }
 function lmChartFlagsMarkup(symbol,small){
  if(!symbol)return '<span class="lm-chart-flag-pair '+(small?"small":"")+'"><span class="lm-chart-flag">＋</span></span>';
+ const pair=currencyFlagPairMarkup(symbol,!!small);
+ if(pair)return '<span class="lm-chart-flag-pair">'+pair+'</span>';
+ const kind=/^XAU|^XAG/.test(symbol)?"metal":/^BTC|^ETH/.test(symbol)?"crypto":"index";
  const info=lmChartPairInfo(symbol);
- return '<span class="lm-chart-flag-pair '+(small?"small":"")+'"><span class="lm-chart-flag">'+info.base+'</span>'+(info.quote?'<span class="lm-chart-flag">'+info.quote+'</span>':"")+'</span>';
+ return '<span class="lm-chart-flag-pair"><span class="lm-chart-flag">'+lmNavIcon(kind)+'</span>'+(info.quote?'<span class="lm-chart-flag">🇺🇸</span>':"")+'</span>';
 }
 function lmChartSelectedCandle(){
  const rows=state.lmChartCandles||[];
