@@ -386,7 +386,7 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None,higher_timeframe
     )
     if stage != "ZONE_ONLY" and pre_release:
       prompt += (
-        "\\n\\nMANDATORY PRE-RELEASE OPPORTUNITY RULE: The scheduled event is still in the future. This is NOT a wait-only phase. "
+        "\n\nMANDATORY PRE-RELEASE OPPORTUNITY RULE: The scheduled event is still in the future. This is NOT a wait-only phase. "
         "Do not wait for actual figures, a countdown threshold, or an event reaction before evaluating a trade. "
         "Analyse the current completed candles as a standalone live technical opportunity. Missing actual data and an unobservable event reaction are NEUTRAL, not negative evidence, not conflicting factors, and must not by themselves force WAIT or artificially cap confidence. "
         "If a clear PRICE_STRUCTURE or MOMENTUM anchor and at least one genuinely independent confirming factor support the same direction, select BUY or SELL and explain the conditional entry; the server will independently validate the entry, protective stop, target geometry and risk/reward. "
