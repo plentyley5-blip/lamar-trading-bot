@@ -1523,13 +1523,12 @@ function lmChartIndicatorSvg(rows,left,right,top,bottom,high,range){
  const closes=rows.map(x=>Number(x.close));
  const sma=(period)=>closes.map((_,i)=>i<period-1?null:closes.slice(i-period+1,i+1).reduce((a,b)=>a+b,0)/period);
  let out="";
- if(active.includes("SMA20"))out+=line(sma(20),"#F5C76A",1.7,"");
  if(active.includes("SMA50"))out+=line(sma(50),"#B88CFF",1.7,"");
  if(active.includes("EMA20")){
   const values=[];const k=2/21;closes.forEach((v,i)=>values.push(i===0?v:v*k+values[i-1]*(1-k)));
   out+=line(values,"#42C8FF",1.7,"5 3");
  }
- if(active.includes("BBANDS")){
+ if(active.includes("BB20")){
   const mid=sma(20),upper=[],lower=[];
   mid.forEach((m,i)=>{
    if(m==null){upper.push(null);lower.push(null);return}
@@ -1550,7 +1549,7 @@ function lmChartWorkspaceView(){
  const analysis=state.lmChartAnalysis;
  const result=analysis?'<section class="lm-chart-result"><div class="row-between"><div><div class="eyebrow">LM AI CHART READOUT</div><strong style="font-size:17px">'+safe(analysis.signal||"WAIT")+' · '+safe(analysis.bias||"NEUTRAL")+'</strong></div><span class="pill '+(analysis.signal==="BUY"?"green":analysis.signal==="SELL"?"red":"gold")+'">'+safe(String(analysis.confidence||0))+'% CONFIDENCE</span></div><p style="font-size:12px;line-height:1.55;color:#D7E2EF">'+safe(analysis.summary||"No clear setup identified.")+'</p><div class="lm-chart-result-grid"><div class="lm-chart-result-cell"><span>ENTRY</span><strong>'+safe(lmChartPriceFormat(analysis.levels&&analysis.levels.entry))+'</strong></div><div class="lm-chart-result-cell"><span>STOP LOSS</span><strong>'+safe(lmChartPriceFormat(analysis.levels&&analysis.levels.stop_loss))+'</strong></div><div class="lm-chart-result-cell"><span>TARGET 1</span><strong>'+safe(lmChartPriceFormat(analysis.levels&&analysis.levels.targets&&analysis.levels.targets[0]))+'</strong></div><div class="lm-chart-result-cell"><span>TARGET 2</span><strong>'+safe(lmChartPriceFormat(analysis.levels&&analysis.levels.targets&&analysis.levels.targets[1]))+'</strong></div><div class="lm-chart-result-cell"><span>MARKET DATA</span><strong style="font-size:11px">Twelve Data</strong></div><div class="lm-chart-result-cell"><span>TIMEFRAME</span><strong>'+safe(state.lmChartInterval.toUpperCase())+'</strong></div></div>'+(analysis.reasoning&&analysis.reasoning.length?'<div class="lm-chart-section-label">REASONING</div><ol class="lm-chart-reasoning">'+analysis.reasoning.map(x=>'<li>'+safe(x)+'</li>').join("")+'</ol>':"")+'<div class="notice">'+safe(analysis.warning||"Scenario analysis only. This tool does not place trades.")+'</div><p class="caption">Model: '+safe(state.lmChartAnalysisModel||"LM AI")+' · Market data updated '+safe(formatDate(state.lmChartAnalysisUpdatedAt||state.lmChartUpdatedAt||""))+'</p></section>':"";
  const drawingList=(state.lmChartDrawings||[]).map((d,i)=>'<span class="lm-chart-drawing-chip">'+safe(d.label||d.type.replace(/_/g," "))+'<button type="button" data-lmchart-remove="'+i+'" aria-label="Remove drawing">×</button></span>').join("");
- const indicatorOptions=[["SMA20","SMA 20"],["SMA50","SMA 50"],["EMA20","EMA 20"],["BBANDS","BOLLINGER"]];
+ const indicatorOptions=[["BB20","BOLLINGER BANDS"],["EMA20","EMA 20"],["SMA50","SMA 50"]];
  const chartClass=state.lmChartFullscreen?"lm-chart-shell lm-chart-fullscreen":"lm-chart-shell";
  return '<section class="glass card '+chartClass+'"><div class="lm-chart-head"><div><div class="eyebrow">LIVE MARKET INTELLIGENCE</div><h2 class="lm-chart-title">LM CHART</h2><div class="lm-chart-subtitle">Interactive candles · drawing library · technical indicators · LM AI</div></div><div class="btn-row"><button type="button" class="btn outline" data-lmchart-destination="EXPLORE">SYMBOLS</button><button type="button" class="btn outline" data-act="toggle-lm-chart-fullscreen">'+(state.lmChartFullscreen?"EXIT FULLSCREEN":"⤢ FULLSCREEN")+'</button></div></div><div class="lm-chart-symbol-row"><div><strong>'+safe(state.selectedInstrument)+'</strong><span>'+safe(lmChartSymbolName(state.selectedInstrument))+'</span></div><button type="button" class="btn subtle" data-act="toggle-lm-chart-watchlist">'+(state.lmChartWatchlist.includes(state.selectedInstrument)?"★ IN WATCHLIST":"＋ WATCHLIST")+'</button><button type="button" class="btn outline" data-act="refresh-lm-chart" '+(state.lmChartBusy?'disabled':'')+'>↻</button></div><div class="lm-chart-intervals">'+intervals.map(x=>'<button type="button" class="'+(state.lmChartInterval===x[0]?"active":"")+'" data-lmchart-interval="'+x[0]+'">'+x[1]+'</button>').join("")+'</div>'+(state.lmChartBusy?'<div class="loading"><span class="spinner"></span>Loading candle history…</div>':"")+(state.lmChartError?'<div class="error">'+safe(state.lmChartError)+'</div>':"")+'<div class="lm-chart-frame">'+lmChartSvg()+'</div><div class="lm-chart-status"><span class="caption">Twelve Data · '+(state.lmChartCandles||[]).length+' candles'+(state.lmChartUpdatedAt?' · '+safe(formatDate(state.lmChartUpdatedAt)):"")+'</span><span class="pill '+(state.lmChartStale?"gold":"green")+'">'+(state.lmChartStale?"STALE CACHE":"PROVIDER DATA")+'</span></div><p class="caption">Candles are provider OHLC data, not a tick-by-tick quote. The shared candle cache may delay updates.</p><div class="lm-chart-tools-header"><div class="lm-chart-section-label">DRAWING TOOLS</div><div class="btn-row"><button type="button" class="btn subtle" data-act="lm-chart-undo" '+(!state.lmChartUndoStack.length?"disabled":"")+'>UNDO</button><button type="button" class="btn subtle" data-act="lm-chart-redo" '+(!state.lmChartRedoStack.length?"disabled":"")+'>REDO</button><button type="button" class="btn subtle" data-act="clear-lm-chart-drawings" '+(!drawingList?"disabled":"")+'>CLEAR</button></div></div><div class="lm-chart-tools">'+visibleTools.map(x=>'<button type="button" class="'+(state.lmChartTool===x[0]?"active":"")+'" data-lmchart-tool="'+x[0]+'">'+x[1]+'</button><button type="button" class="lm-chart-fav '+(state.lmChartFavouriteTools.includes(x[0])?"selected":"")+'" data-lmchart-fav="'+x[0]+'" aria-label="Favourite '+x[1]+'">'+(state.lmChartFavouriteTools.includes(x[0])?"★":"☆")+'</button>').join("")+'</div>'+(!premium?'<p class="caption">Free access includes Trendline and Horizontal Line. Advanced drawing tools unlock with Premium.</p>':"")+(drawingList?'<div class="lm-chart-drawing-list">'+drawingList+'</div>':"")+'<div class="lm-chart-section-label">TECHNICAL INDICATORS</div><div class="lm-chart-indicators">'+indicatorOptions.map(x=>'<button type="button" class="'+(state.lmChartIndicators.includes(x[0])?"active":"")+'" data-lmchart-indicator="'+x[0]+'">'+x[1]+'</button>').join("")+'</div><div class="field-wrap"><label class="field-label" for="lm-chart-question">Ask LM AI about this chart</label><textarea id="lm-chart-question" class="field lm-chart-question" maxlength="1200">'+safe(state.lmChartQuestion)+'</textarea></div><button type="button" class="btn full" data-act="analyse-lm-chart" '+(state.lmChartAnalysisBusy||state.lmChartBusy||!canAnalyze()||state.lmChartCandles.length<20?'disabled':'')+'>'+(state.lmChartAnalysisBusy?'<span class="spinner"></span> ANALYSING LIVE CHART…':'✦ ANALYSE WITH LM AI')+'</button>'+(state.lmChartAnalysisError?'<div class="error">'+safe(state.lmChartAnalysisError)+'</div>':"")+'<p class="caption">LM AI uses the server-side candle feed and your drawing annotations. It does not submit orders or connect to your broker.</p>'+result+'</section>'+lmChartBottomNavigation();
 }
@@ -2511,7 +2510,45 @@ document.addEventListener("change",e=>{
  }
 });
 document.addEventListener("click",async e=>{
- const lmPlot=e.target.closest("[data-lmchart-plot]");if(lmPlot){handleLMChartPlotClick(e,lmPlot);return}const lmInterval=e.target.closest("[data-lmchart-interval]");if(lmInterval){state.lmChartInterval=lmInterval.dataset.lmchartInterval;state.lmChartCandles=[];state.lmChartUpdatedAt="";state.lmChartError="";state.lmChartAnalysis=null;state.lmChartDraft=null;loadLMChartCandles(true);return}const lmTool=e.target.closest("[data-lmchart-tool]");if(lmTool){state.lmChartTool=lmTool.dataset.lmchartTool;state.lmChartDraft=null;render();return}const lmRemove=e.target.closest("[data-lmchart-remove]");if(lmRemove){state.lmChartDrawings.splice(Number(lmRemove.dataset.lmchartRemove),1);render();return}const riskOverlay=e.target.closest(".analysis-risk-overlay");if(riskOverlay&&e.target===riskOverlay){state.analysisRiskOpen=false;state.analysisRiskError="";render();return}
+ const chartDestination=e.target.closest("[data-lmchart-destination]");
+ if(chartDestination){
+  const destination=chartDestination.dataset.lmchartDestination;
+  if(destination==="COMMUNITY"){go("COMMUNITY");return}
+  if(destination==="MENU"){go("TOOLS");return}
+  state.lmChartDestination=destination;state.lmChartDraft=null;
+  render();
+  if(destination==="CHART"&&(!state.lmChartCandles.length||state.lmChartLoadingSymbol!==state.selectedInstrument))loadLMChartCandles(true);
+  return;
+ }
+ const chartSelectSymbol=e.target.closest("[data-lmchart-select-symbol]");
+ if(chartSelectSymbol){lmChartSelectSymbol(chartSelectSymbol.dataset.lmchartSelectSymbol);return}
+ const chartToggleWatch=e.target.closest("[data-lmchart-toggle-watchlist]");
+ if(chartToggleWatch){lmChartToggleWatchlist(chartToggleWatch.dataset.lmchartToggleWatchlist);return}
+ const chartRemoveWatch=e.target.closest("[data-lmchart-remove-watchlist]");
+ if(chartRemoveWatch){lmChartToggleWatchlist(chartRemoveWatch.dataset.lmchartRemoveWatchlist);return}
+ const chartFavourite=e.target.closest("[data-lmchart-fav]");
+ if(chartFavourite){lmChartToggleToolFavourite(chartFavourite.dataset.lmchartFav);return}
+ const chartIndicator=e.target.closest("[data-lmchart-indicator]");
+ if(chartIndicator){lmChartToggleIndicator(chartIndicator.dataset.lmchartIndicator);return}
+ const lmPlot=e.target.closest("[data-lmchart-plot]");
+ if(lmPlot){handleLMChartPlotClick(e,lmPlot);return}
+ const lmInterval=e.target.closest("[data-lmchart-interval]");
+ if(lmInterval){
+  lmChartSaveDrawings();
+  state.lmChartInterval=lmInterval.dataset.lmchartInterval;
+  try{localStorage.setItem(lmChartStorageKey("chart_interval"),state.lmChartInterval)}catch(_){}
+  state.lmChartCandles=[];state.lmChartUpdatedAt="";state.lmChartError="";state.lmChartAnalysis=null;
+  lmChartLoadDrawings();loadLMChartCandles(true);return;
+ }
+ const lmTool=e.target.closest("[data-lmchart-tool]");
+ if(lmTool){
+  const selectedTool=lmTool.dataset.lmchartTool;
+  if(!lmChartPremiumDrawingAllowed(selectedTool)){state.sub="PLANS";state.message="Advanced drawing tools require Premium access. Upgrade to unlock this tool.";state.msgType="notice";render();return}
+  state.lmChartTool=selectedTool;state.lmChartDraft=null;render();return;
+ }
+ const lmRemove=e.target.closest("[data-lmchart-remove]");
+ if(lmRemove){lmChartCommitDrawings((state.lmChartDrawings||[]).filter((_,index)=>index!==Number(lmRemove.dataset.lmchartRemove)));render();return}
+ const riskOverlay=e.target.closest(".analysis-risk-overlay");if(riskOverlay&&e.target===riskOverlay){state.analysisRiskOpen=false;state.analysisRiskError="";render();return}
  const choiceOverlay=e.target.closest(".lm-choice-overlay");if(choiceOverlay&&e.target===choiceOverlay){state.focusPickerOpen=false;state.timeframeSelectorOpen=false;render();return}
  const accordionToggle=e.target.closest("[data-analysis-toggle]");if(accordionToggle){const key=accordionToggle.dataset.analysisToggle,section=accordionToggle.closest(".analysis-accordion"),body=section&&section.querySelector(".analysis-accordion-body"),expanded=!!(section&&section.classList.contains("expanded"));if(section&&body){section.classList.toggle("expanded",!expanded);body.style.display=expanded?"none":"block";accordionToggle.setAttribute("aria-expanded",expanded?"false":"true");const mark=accordionToggle.querySelector(".analysis-accordion-toggle");if(mark)mark.textContent=expanded?"+":"−";state.analysisExpandedSections=state.analysisExpandedSections||{};state.analysisExpandedSections[key]=!expanded}return}
  const copyTrade=e.target.closest("[data-copy-trade]");if(copyTrade){const value=copyTrade.dataset.copyTrade||"";try{await navigator.clipboard.writeText(value);copyTrade.textContent="✓"}catch(_){showMsg(value,"notice")}return}
@@ -2539,8 +2576,12 @@ document.addEventListener("click",async e=>{
  if(a==="close-focus-selector"){state.focusPickerOpen=false;render()}
  if(a==="open-timeframe-selector"){state.timeframeSelectorOpen=true;render()}
  if(a==="refresh-lm-chart")await loadLMChartCandles(true);
+ if(a==="toggle-lm-chart-watchlist")lmChartToggleWatchlist(state.selectedInstrument);
+ if(a==="toggle-lm-chart-fullscreen"){state.lmChartFullscreen=!state.lmChartFullscreen;render()}
+ if(a==="lm-chart-undo")lmChartUndoDrawing();
+ if(a==="lm-chart-redo")lmChartRedoDrawing();
  if(a==="analyse-lm-chart")await analyseLMChart();
- if(a==="clear-lm-chart-drawings"){state.lmChartDrawings=[];state.lmChartDraft=null;state.lmChartAnalysis=null;render()}
+ if(a==="clear-lm-chart-drawings"){lmChartCommitDrawings([]);state.lmChartDraft=null;state.lmChartAnalysis=null;render()}
  if(a==="refresh-chart-tracking")await loadChartSetup(state.selectedInstrument,true);
  if(a==="initialize-chart-tracking")await performChartSetupAction("INITIALIZE_CLEAN");
  if(a==="confirm-chart-setup-taken")await performChartSetupAction("CONFIRM_TAKEN");
@@ -2602,7 +2643,7 @@ document.addEventListener("click",async e=>{
  const deletePost=e.target.closest("[data-delete-post]");if(deletePost){await deleteCommunityPost(deletePost.dataset.deletePost);return}const like=e.target.closest("[data-like-post]");if(like){togglePostLike(like.dataset.likePost);return}const comments=e.target.closest("[data-comments]");if(comments){loadPostComments(comments.dataset.comments);return}const sendComment=e.target.closest("[data-send-comment]");if(sendComment){sendPostComment(sendComment.dataset.sendComment);return}const lesson=e.target.closest("[data-lesson]");if(lesson){state.selectedLessonId=lesson.dataset.lesson;state.selectedQuizOption=null;state.quizFeedback="";render();return}const answer=e.target.closest("[data-quiz-answer]");if(answer){state.selectedQuizOption=Number(answer.dataset.quizAnswer);state.quizFeedback="";render();return}const historyItem=e.target.closest("[data-history-id]");if(historyItem){state.selectedHistoryId=historyItem.dataset.historyId;state.analysisExpandedSections={"TRADE SETUP":true};state.analysisRiskOpen=false;state.analysisRiskOutput=null;state.analysisRiskError="";render();return}const filter=e.target.closest("[data-filter]");if(filter){state.historyFilter=filter.dataset.filter;render();return}
  const cat=e.target.closest("[data-category]");if(cat){state.marketCategory=cat.dataset.category;loadMarkets();return}const md=e.target.closest("[data-market-detail]");if(md){state.marketSelectedSymbol=md.dataset.marketDetail;state.marketInterval="15min";state.marketCandles=[];render();loadMarketCandles();return}const interval=e.target.closest("[data-interval]");if(interval){state.marketInterval=interval.dataset.interval;loadMarketCandles();return}const alertAnalysis=e.target.closest("[data-alert-analysis]");if(alertAnalysis){state.selectedInstrument=alertAnalysis.dataset.alertAnalysis;openSub("ANALYZER");return}
  const plan=e.target.closest("[data-plan]");if(plan){state.selectedPlan=plan.dataset.plan;render();return}
- const instr=e.target.closest("[data-instrument]");if(instr){state.selectedInstrument=instr.dataset.instrument;state.instrumentPickerOpen=false;state.instrumentSearch="";if(state.sub==="ANALYZER"){loadChartSetup(state.selectedInstrument,true);state.lmChartCandles=[];state.lmChartUpdatedAt="";loadLMChartCandles(true)}if(state.page==="CHART"&&!state.sub){state.lmChartCandles=[];state.lmChartUpdatedAt="";lmChartLoadDrawings();loadLMChartCandles(true)}state.lmChartAnalysis=null;state.lmChartDrawings=[];state.lmChartDraft=null;render();return}
+ const instr=e.target.closest("[data-instrument]");if(instr){state.selectedInstrument=instr.dataset.instrument;state.instrumentPickerOpen=false;state.instrumentSearch="";if(state.sub==="ANALYZER"){loadChartSetup(state.selectedInstrument,true);state.lmChartCandles=[];state.lmChartUpdatedAt="";loadLMChartCandles(true)}if(state.page==="CHART"&&!state.sub){state.lmChartCandles=[];state.lmChartUpdatedAt="";lmChartLoadDrawings();loadLMChartCandles(true)}state.lmChartAnalysis=null;state.lmChartDraft=null;render();return}
  const foc=e.target.closest("[data-focus-selection]");if(foc){state.focus=foc.dataset.focusSelection;state.focusPickerOpen=false;render();return}
  const timeframe=e.target.closest("[data-timeframe-selection]");if(timeframe){const key=timeframe.dataset.timeframeSelection,previous=state.optionalTimeframes[0];if(previous===key){state.optionalTimeframes=[];state.images[key]="";}else{if(previous)state.images[previous]="";state.optionalTimeframes=[key];state.images[key]="";}state.timeframeSelectorOpen=false;render();return}
  const homeNews=e.target.closest("[data-home-news]");if(homeNews){if(!canNews())return openSub("PLANS");state.selectedEvent=state.news[Number(homeNews.dataset.homeNews)];state.sub="NEWS_INSTRUMENTS";render();return}const ev=e.target.closest("[data-event]");if(ev){state.selectedEvent=state.news[Number(ev.dataset.event)];state.sub="NEWS_INSTRUMENTS";render();return}
@@ -2649,6 +2690,7 @@ document.addEventListener("keydown",e=>{
  if(e.target.id==="agent-chat-draft"&&e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendSupportAgentReplyWeb()}
 });
 startup();
+setInterval(()=>{if(state.token&&state.page==="CHART"&&!state.sub&&!state.lmChartBusy&&!state.lmChartAnalysisBusy&&state.lmChartCandles.length>=20)loadLMChartCandles(true)},15000);
 setInterval(()=>{if(state.token&&state.profile&&state.page==="HOME"&&!state.sub){state.toolIndex=(state.toolIndex+1)%3;render()}},10000);
 setInterval(()=>{if(state.token)loadProfile().then(()=>{if(state.authOffline){state.authOffline=false;render()}}).catch(e=>{if(e.networkError||e.status>=500){state.authOffline=true;render()}})},60000);
 setInterval(()=>{if(state.token)loadDashboardStats()},60000);
