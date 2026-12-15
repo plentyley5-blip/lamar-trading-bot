@@ -1426,7 +1426,7 @@ function lmChartAnnotationsSvg(){
  (Array.isArray(levels.targets)?levels.targets:[]).slice(0,3).forEach((v,i)=>{if(Number(v)>0)annotations.push({type:"horizontal_line",price:Number(v),label:"AI TP"+(i+1),_source:"LEVEL"})});
  let out="";
  annotations.forEach(d=>{
-  const src=d._source||"AI",colour=src==="USER"?"#F5C76A":src==="LEVEL"?"#2F8CFF":"#C38BFF";
+  const src=d._source||"AI",colour=src==="USER"?(d.colorHex||"#F5C76A"):src==="LEVEL"?"#2F8CFF":"#C38BFF";
   const label=safe(String(d.label||src).slice(0,80));
   if(d.type==="horizontal_line"&&Number(d.price)>0){
    const yy=y(d.price);if(yy<top-4||yy>bottom+4)return;
@@ -1443,8 +1443,8 @@ function lmChartAnnotationsSvg(){
   if(d.type==="rectangle"){
    out+='<rect x="'+Math.min(x1,x2).toFixed(2)+'" y="'+Math.min(y1,y2).toFixed(2)+'" width="'+Math.max(2,Math.abs(x2-x1)).toFixed(2)+'" height="'+Math.max(2,Math.abs(y2-y1)).toFixed(2)+'" fill="'+colour+'" fill-opacity=".07" stroke="'+colour+'" stroke-width="1.5" stroke-dasharray="5 3"/>';
   }else if(d.type==="long_position"||d.type==="short_position"){
-   const entry=y1,stop=y2,target=d.type==="long_position"?entry-Math.abs(y2-y1):entry+Math.abs(y2-y1);
-   const upper=Math.min(entry,stop),lower=Math.max(entry,stop),targetY=d.type==="long_position"?Math.max(top,entry-(entry-stop)*2):Math.min(bottom,entry+(stop-entry)*2);
+   const entry=y1,stop=y2,entryPrice=Number(p1.price),stopPrice=Number(p2.price),rr=Number(d.riskReward||2),targetPrice=Number(d.targetPrice)>0?Number(d.targetPrice):(d.type==="long_position"?entryPrice+Math.abs(entryPrice-stopPrice)*rr:entryPrice-Math.abs(entryPrice-stopPrice)*rr);
+   const upper=Math.min(entry,stop),lower=Math.max(entry,stop),targetY=Math.max(top,Math.min(bottom,y(targetPrice)));
    out+='<rect x="'+Math.min(x1,x2).toFixed(2)+'" y="'+Math.min(entry,targetY).toFixed(2)+'" width="'+Math.max(3,Math.abs(x2-x1)).toFixed(2)+'" height="'+Math.max(2,Math.abs(targetY-entry)).toFixed(2)+'" fill="#36D399" fill-opacity=".09" stroke="#36D399" stroke-width="1"/>';
    out+='<rect x="'+Math.min(x1,x2).toFixed(2)+'" y="'+upper.toFixed(2)+'" width="'+Math.max(3,Math.abs(x2-x1)).toFixed(2)+'" height="'+Math.max(2,lower-upper).toFixed(2)+'" fill="#FF6378" fill-opacity=".12" stroke="#FF6378" stroke-width="1"/>';
    out+='<text x="'+Math.max(x1,x2).toFixed(2)+'" y="'+(targetY-4).toFixed(2)+'" fill="'+colour+'" font-size="10" font-weight="800">'+(d.type==="long_position"?"LONG":"SHORT")+'</text>';
