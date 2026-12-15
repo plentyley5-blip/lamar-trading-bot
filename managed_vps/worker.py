@@ -12,7 +12,7 @@ from typing import Any
 
 import MetaTrader5 as mt5
 
-from strategy import direction_from_scores, market_scores, reversal_from_scores
+from .strategy import direction_from_scores, market_scores, reversal_from_scores
 
 MAGIC = 26112701
 DECISION_INTERVAL = 0.50
@@ -248,7 +248,9 @@ class GoldScalperWorker:
     def _session_pnl(self) -> float:
         if self.session_started is None:
             return sum(self._position_net(item) for item in self._managed_positions())
-        deals = mt5.history_deals_get(self.session_started, datetime.now(timezone.utc)) or []
+        # The MetaTrader5 Python bridge expects local naive datetimes.
+        from_local = datetime.fromtimestamp(self.session_started.timestamp())
+        deals = mt5.history_deals_get(from_local, datetime.now()) or []
         closed = sum(
             float(item.profit) + float(item.commission) + float(item.swap)
             for item in deals if int(item.magic) == MAGIC and str(item.symbol) == self.symbol
