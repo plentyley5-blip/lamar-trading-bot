@@ -1964,6 +1964,7 @@ function lmChartCurrencyMeta(code){
 }
 function lmChartPairInfo(symbol){
  const s=String(symbol||"").toUpperCase();
+ if(!s)return {name:"Select market",base:"＋",quote:"",description:"Choose a market to load live candles"};
  if(/^XAU/.test(s))return {name:"Gold",base:"🥇",quote:"🇺🇸",description:"Gold"};
  if(/^XAG/.test(s))return {name:"Silver",base:"🥈",quote:"🇺🇸",description:"Silver"};
  if(/^BTC/.test(s))return {name:"Bitcoin",base:"₿",quote:"🇺🇸",description:"Bitcoin"};
@@ -1973,6 +1974,7 @@ function lmChartPairInfo(symbol){
  const item=special[s]||[s,"🌐"];return {name:item[0],base:item[1],quote:"",description:item[0]};
 }
 function lmChartFlagsMarkup(symbol,small){
+ if(!symbol)return '<span class="lm-chart-flag-pair '+(small?"small":"")+'"><span class="lm-chart-flag">＋</span></span>';
  const info=lmChartPairInfo(symbol);
  return '<span class="lm-chart-flag-pair '+(small?"small":"")+'"><span class="lm-chart-flag">'+info.base+'</span>'+(info.quote?'<span class="lm-chart-flag">'+info.quote+'</span>':"")+'</span>';
 }
