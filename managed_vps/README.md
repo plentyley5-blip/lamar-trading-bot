@@ -85,8 +85,8 @@ Caddy automatically provisions and renews the HTTPS certificate. Do not expose p
 6. Run the connector in the same Windows user session that owns the MT5 terminals:
 
 ```powershell
-cd C:\LM_AUTO_TRADER\managed_vps
-C:\LM_AUTO_TRADER\venv\Scripts\python.exe server.py
+cd C:\LM_AUTO_TRADER
+C:\LM_AUTO_TRADER\venv\Scripts\python.exe -m managed_vps.server
 ```
 
 Use Task Scheduler or a Windows service wrapper configured to run as that dedicated user. The MT5 terminal must remain connected. Do not run the worker as LocalSystem in Session 0 unless the MT5 terminal is confirmed to operate correctly in that session.
