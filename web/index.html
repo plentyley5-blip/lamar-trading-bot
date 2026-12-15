@@ -3188,7 +3188,7 @@ function render(force=false){
   requestAnimationFrame(()=>{
    const field=$(preservedField.id);
    if(!field)return;
-   if((preservedField.id==="community-body"||preservedField.id==="community-comment")&&state.page!=="COMMUNITY")return;
+   if((preservedField.id==="community-body"||preservedField.id==="community-comment")&&!(state.page==="COMMUNITY"||(state.page==="CHART"&&state.lmChartDestination==="COMMUNITY")))return;
    if((preservedField.id==="lm-chart-question"||preservedField.id==="lm-chart-explore-search"||preservedField.id==="lm-chart-pair-search")&&state.page!=="CHART")return;
    field.value=preservedField.value;
    try{field.focus({preventScroll:true});if(typeof field.setSelectionRange==="function"&&preservedField.start!==null)field.setSelectionRange(preservedField.start,preservedField.end,preservedField.direction||"none")}catch(_){field.focus()}
