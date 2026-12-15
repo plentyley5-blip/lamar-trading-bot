@@ -1550,7 +1550,8 @@ function lmChartViewport(){
  const rightSpace=Math.min(18,Math.max(2,Math.floor(count/4)));
  const maxFirst=Math.max(0,candles.length-count+rightSpace);
  const defaultFirst=Math.max(0,candles.length-count+rightSpace);
- const first=lmChartClamp(Math.round(Number(state.lmChartFirstVisible)||defaultFirst),0,maxFirst);
+ const storedFirst=Number(state.lmChartFirstVisible);
+ const first=lmChartClamp(Math.round(Number.isFinite(storedFirst)?storedFirst:defaultFirst),0,maxFirst);
  const end=Math.min(candles.length,first+count);
  const visible=candles.slice(first,end);
  let high=visible.length?Math.max(...visible.map(c=>Number(c.high)||0)):1;
@@ -1672,6 +1673,15 @@ function lmChartAnnotationsSvg(view){
    out+='<circle cx="'+x1.toFixed(2)+'" cy="'+y1.toFixed(2)+'" r="5.5" fill="#168BFF" stroke="#FFF" stroke-width="1.5"/><circle cx="'+x2.toFixed(2)+'" cy="'+y2.toFixed(2)+'" r="5.5" fill="#168BFF" stroke="#FFF" stroke-width="1.5"/>';
   }
  });
+ if(state.lmChartDraft&&Array.isArray(state.lmChartDraft.anchors)&&state.lmChartDraft.anchors.length){
+  const a=state.lmChartDraft.anchors[0],b=state.lmChartDraft.anchors[1]||a;
+  const x1=xForTime(a.time),y1=yForPrice(a.price),x2=xForTime(b.time),y2=yForPrice(b.price);
+  const tool=String(state.lmChartDraft.type||"").toUpperCase();
+  const colour="#F1C35E";
+  if(tool==="HORIZONTAL")out+='<line x1="0" y1="'+y1.toFixed(2)+'" x2="800" y2="'+y1.toFixed(2)+'" stroke="'+colour+'" stroke-width="1.5" stroke-dasharray="5 4"/>';
+  else if(tool==="RECTANGLE")out+='<rect x="'+Math.min(x1,x2).toFixed(2)+'" y="'+Math.min(y1,y2).toFixed(2)+'" width="'+Math.max(2,Math.abs(x2-x1)).toFixed(2)+'" height="'+Math.max(2,Math.abs(y2-y1)).toFixed(2)+'" fill="'+colour+'" fill-opacity=".08" stroke="'+colour+'" stroke-dasharray="4 3"/>';
+  else out+='<line x1="'+x1.toFixed(2)+'" y1="'+y1.toFixed(2)+'" x2="'+x2.toFixed(2)+'" y2="'+y2.toFixed(2)+'" stroke="'+colour+'" stroke-width="2" stroke-dasharray="5 4"/>';
+ }
  return out;
 }
 function lmChartSvg(view=lmChartViewport()){
@@ -2116,7 +2126,7 @@ function lmChartPlotPoint(event,svg){
 function lmChartFinishDrawing(gesture,endPoint){
  const tool=String(gesture.tool||"").toUpperCase(),start=gesture.startPoint;
  if(!start||!endPoint)return;
- if(Math.abs(start.x-endPoint.x)<.004&&Math.abs(start.y-endPoint.y)<.004&&tool!=="HORIZONTAL")return;
+ if(Math.abs(start.x-endPoint.x)<.004&&Math.abs(start.y-endPoint.y)<.004&&tool!=="HORIZONTAL"&&tool!=="TEXT")return;
  if(tool==="HORIZONTAL"){
   lmChartCommitDrawings((state.lmChartDrawings||[]).concat([{type:"horizontal_line",label:"Manual level",price:start.price,colorHex:"#D4AF37"}]));
  }else if(tool==="TEXT"){
