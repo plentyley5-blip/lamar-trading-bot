@@ -174,7 +174,7 @@ string MakeStateFileName()
    StringReplace(server, "/", "_");
    StringReplace(server, "\\", "_");
    StringReplace(server, ":", "_");
-   return StringFormat("LM_AUTO_TRADER_SCALPER_%I64d_%s.dat",
+   return StringFormat("LM_AUTO_TRADER_%I64d_%s.dat",
                        AccountInfoInteger(ACCOUNT_LOGIN), server);
 }
 
@@ -656,7 +656,7 @@ int CountTradesToday()
 bool OpenPosition(const bool is_buy, const double atr)
 {
    if(!TradingPermissions() || !DailyRiskAllows()) return false;
-   if(AccountInfoDouble(ACCOUNT_EQUITY) < InpMinimumBalance) return false;
+   if(AccountInfoDouble(ACCOUNT_EQUITY) < MinimumBalanceRequired()) return false;
    if(CountManagedPositions() >= InpMaxOpenPositions) return false;
    if(CountTradesToday() >= InpMaxTradesPerDay) return false;
    if((uint)(GetTickCount() - g_last_entry_ms) < 2000) return false;
