@@ -823,7 +823,6 @@ def _entry_clears_key_zones(rows, signal, entry, key_zones, current_price=None):
     return False
 
 
-def reconcile_existing_news_lifecycle
 def _target_clears_key_zones(rows, signal, entry, tp1, tp2, key_zones):
     """Keep both targets in front of the nearest opposing supply/demand area."""
     if not rows or not isinstance(key_zones, list) or not key_zones:
