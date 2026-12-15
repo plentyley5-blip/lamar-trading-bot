@@ -1529,8 +1529,11 @@ function plansView(){
  paymentBlock+
  '<div class="notice" style="margin-top:13px">Do not close the payment page until you have checked the result. LM Analyzer only activates a website subscription after the Relworx transaction is verified by the backend. A pending or cancelled prompt never unlocks paid access.</div></section>';
 }
-function instrumentPickerResults(query,selected){const q=String(query||"").trim().toUpperCase();const groups=GROUPS.map(g=>({...g,items:g.items.filter(x=>x.toUpperCase().includes(q))})).filter(g=>g.items.length);return groups.length?groups.map(g=>'<div class="eyebrow" style="color:var(--bright);padding:10px 4px 6px">'+safe(g.name)+'</div>'+g.items.map(x=>'<button data-instrument="'+safe(x)+'" style="width:100%;display:flex;align-items:center;gap:12px;padding:14px 13px;margin-bottom:7px;text-align:left;border:1px solid '+(selected===x?'var(--bright)':'var(--border)')+';border-radius:13px;background:'+(selected===x?'rgba(40,130,255,.16)':'rgba(255,255,255,.035)')+';color:var(--white);font:inherit"><span style="color:var(--bright)">◆</span><strong style="flex:1">'+safe(x)+'</strong>'+(selected===x?'<span style="color:#35d18a;font-size:18px">✓</span>':'')+'</button>').join("")).join(""):'<div class="muted small" style="text-align:center;padding:28px 10px">No instrument found. Try another symbol.</div>'}
-
+function instrumentPickerResults(query,selected){
+ const q=String(query||"").trim().toUpperCase();
+ const groups=GROUPS.map(g=>({...g,items:g.items.filter(x=>x.toUpperCase().includes(q))})).filter(g=>g.items.length);
+ return groups.length?groups.map(g=>'<div class="eyebrow" style="color:var(--bright);padding:10px 4px 6px">'+safe(g.name)+'</div>'+g.items.map(x=>'<button data-instrument="'+safe(x)+'" style="width:100%;display:flex;align-items:center;gap:12px;padding:14px 13px;margin-bottom:7px;text-align:left;border:1px solid '+(selected===x?'var(--bright)':'var(--border)')+';border-radius:13px;background:'+(selected===x?'rgba(40,130,255,.16)':'rgba(255,255,255,.035)')+';color:var(--white);font:inherit"><span class="instrument-leading-icon">'+instrumentIconMarkup(x,false)+'</span><strong style="flex:1">'+safe(x)+'</strong>'+(selected===x?'<span style="color:#35d18a;font-size:18px">✓</span>':'')+'</button>').join("")).join(""):'<div class="muted small" style="text-align:center;padding:28px 10px">No instrument found. Try another symbol.</div>';
+}
 function chartSetupCanAnalyze(){
  const symbol=String(state.selectedInstrument||"").toUpperCase();
  if(!symbol||state.chartSetupLoadedFor!==symbol||state.chartSetupBusy||state.chartSetupError||!state.chartSetup)return false;
