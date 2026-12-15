@@ -1,0 +1,432 @@
+"""Authenticated Windows managed-VPS connector for LM AUTO TRADER.
+
+Run behind an HTTPS reverse proxy (Caddy recommended). Only Vercel's
+authenticated backend should know LM_MT5_VPS_SECRET. The connector stores
+broker passwords encrypted with LM_MT5_VPS_ENCRYPTION_KEY.
+"""
+from __future__ import annotations
+
+import hmac
+import json
+import multiprocessing as mp
+import os
+import re
+import shutil
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+from cryptography.fernet import Fernet, InvalidToken
+
+from managed_vps.worker import account_worker
+
+
+MAX_BODY_BYTES = 64 * 1024
+RISK_DEFAULTS = {
+    "risk_per_trade": 0.25,
+    "max_daily_loss_percent": 2.0,
+    "max_open_positions": 7,
+    "max_trades_per_day": 20,
+    "max_lot": 0.20,
+    "profit_target_usd": 50.0,
+}
+
+
+def validate_risk_settings(value: dict) -> dict:
+    if not isinstance(value, dict):
+        raise ValueError("Risk settings must be an object.")
+    merged = {**RISK_DEFAULTS, **value}
+    limits = {
+        "risk_per_trade": (0.1, 1.0, float),
+        "max_daily_loss_percent": (0.5, 5.0, float),
+        "max_open_positions": (1, 10, int),
+        "max_trades_per_day": (1, 50, int),
+        "max_lot": (0.01, 0.50, float),
+        "profit_target_usd": (5.0, 100.0, float),
+    }
+    result = {}
+    for key, (minimum, maximum, converter) in limits.items():
+        raw = merged[key]
+        if isinstance(raw, bool):
+            raise ValueError("Invalid risk setting: " + key)
+        try:
+            converted = converter(raw)
+            as_float = float(converted)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Invalid risk setting: " + key) from exc
+        if as_float != as_float or as_float in (float("inf"), float("-inf")):
+            raise ValueError("Invalid risk setting: " + key)
+        if as_float < minimum or as_float > maximum:
+            raise ValueError("{} must be between {} and {}.".format(key, minimum, maximum))
+        if converter is int and float(raw) != converted:
+            raise ValueError("{} must be a whole number.".format(key))
+        result[key] = converted
+    return result
+
+
+def _safe_user_id(value: Any) -> str:
+    text = str(value or "").strip()
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", text):
+        raise ValueError("Authenticated user identifier is invalid.")
+    return text.lower()
+
+
+def _json_response(handler, status: int, payload: dict):
+    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    handler.send_response(status)
+    handler.send_header("Content-Type", "application/json; charset=utf-8")
+    handler.send_header("Cache-Control", "no-store")
+    handler.send_header("X-Content-Type-Options", "nosniff")
+    handler.send_header("Content-Length", str(len(body)))
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
+class AccountStore:
+    def __init__(self, root: Path, key: str):
+        if not key:
+            raise RuntimeError("LM_MT5_VPS_ENCRYPTION_KEY must be set.")
+        self.root = root
+        self.root.mkdir(parents=True, exist_ok=True)
+        try:
+            self.fernet = Fernet(key.encode("ascii"))
+        except Exception as exc:
+            raise RuntimeError("LM_MT5_VPS_ENCRYPTION_KEY must be a valid Fernet key.") from exc
+        self.lock = threading.RLock()
+
+    def _path(self, user_id: str) -> Path:
+        return self.root / (user_id + ".json")
+
+    def save(self, user_id: str, account: dict, password: str, risk: dict):
+        user_id = _safe_user_id(user_id)
+        encrypted_password = self.fernet.encrypt(password.encode("utf-8")).decode("ascii")
+        record = {
+            "user_id": user_id,
+            "account": {key: value for key, value in account.items() if key != "password"},
+            "encrypted_password": encrypted_password,
+            "risk_config": validate_risk_settings(risk),
+            "updated_at": int(time.time()),
+        }
+        path = self._path(user_id)
+        temp = path.with_suffix(".tmp")
+        with self.lock:
+            temp.write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
+            os.replace(temp, path)
+
+    def load(self, user_id: str) -> dict | None:
+        user_id = _safe_user_id(user_id)
+        path = self._path(user_id)
+        if not path.exists():
+            return None
+        with self.lock:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            password = self.fernet.decrypt(record["encrypted_password"].encode("ascii")).decode("utf-8")
+        except (InvalidToken, KeyError, UnicodeDecodeError) as exc:
+            raise RuntimeError("Stored MT5 credentials cannot be decrypted. Reconnect the account.") from exc
+        record["password"] = password
+        return record
+
+    def list_user_ids(self):
+        with self.lock:
+            return [path.stem for path in self.root.glob("*.json") if re.fullmatch(r"[0-9a-f-]{36}", path.stem)]
+
+    def delete(self, user_id: str):
+        path = self._path(_safe_user_id(user_id))
+        with self.lock:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+
+
+class WorkerHandle:
+    def __init__(self, process, connection):
+        self.process = process
+        self.connection = connection
+        self.lock = threading.RLock()
+
+    def request(self, action: str, payload: dict | None = None, timeout: float = 12.0) -> dict:
+        request_id = uuid.uuid4().hex
+        with self.lock:
+            if not self.process.is_alive():
+                raise RuntimeError("The managed MT5 worker is not running. Reconnect the account.")
+            self.connection.send({"id": request_id, "action": action, "payload": payload or {}})
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                if self.connection.poll(0.25):
+                    try:
+                        result = self.connection.recv()
+                    except EOFError as exc:
+                        raise RuntimeError("The managed MT5 worker disconnected unexpectedly.") from exc
+                    if result.get("id") != request_id:
+                        continue
+                    if not result.get("ok"):
+                        raise RuntimeError(str(result.get("error") or "Managed MT5 command failed."))
+                    return result.get("data") or {}
+            raise TimeoutError("The managed MT5 worker did not respond in time.")
+
+    def stop(self):
+        with self.lock:
+            try:
+                if self.process.is_alive():
+                    self.process.terminate()
+                    self.process.join(timeout=5)
+            finally:
+                try:
+                    self.connection.close()
+                except Exception:
+                    pass
+
+
+class ManagedVps:
+    def __init__(self):
+        self.secret = os.environ.get("LM_MT5_VPS_SECRET", "")
+        if len(self.secret) < 32:
+            raise RuntimeError("LM_MT5_VPS_SECRET must contain at least 32 characters.")
+        self.live_authorized = os.environ.get("LM_MT5_LIVE_TRADING_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+        self.root = Path(os.environ.get("LM_MT5_VPS_DATA_DIR", r"C:\LM_AUTO_TRADER"))
+        self.store = AccountStore(
+            self.root / "accounts",
+            os.environ.get("LM_MT5_VPS_ENCRYPTION_KEY", ""),
+        )
+        self.base_terminal = Path(os.environ.get("MT5_TERMINAL_PATH", ""))
+        if not self.base_terminal.exists():
+            raise RuntimeError("MT5_TERMINAL_PATH must point to the installed terminal64.exe.")
+        self.workers: dict[str, WorkerHandle] = {}
+        self.records: dict[str, dict] = {}
+        self.lock = threading.RLock()
+        self.context = mp.get_context("spawn")
+        self._restore_accounts()
+
+    def _prepare_terminal(self, user_id: str) -> Path:
+        destination = self.root / "terminals" / user_id
+        executable_name = self.base_terminal.name
+        target_exe = destination / executable_name
+        if target_exe.exists():
+            return target_exe
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(self.base_terminal.parent, destination, dirs_exist_ok=True)
+        if not target_exe.exists():
+            raise RuntimeError("The isolated MT5 terminal copy could not be prepared.")
+        return target_exe
+
+    def _start_worker(self, user_id: str, record: dict) -> WorkerHandle:
+        terminal_path = self._prepare_terminal(user_id)
+        parent, child = self.context.Pipe(duplex=True)
+        account = dict(record["account"])
+        password = record["password"]
+        risk = validate_risk_settings(record.get("risk_config") or {})
+        process = self.context.Process(
+            target=account_worker,
+            args=(child, account, password, str(terminal_path), self.live_authorized, risk),
+            name="LM-MT5-" + user_id[:8],
+            daemon=False,
+        )
+        process.start()
+        child.close()
+        if not parent.poll(75):
+            process.terminate()
+            process.join(timeout=5)
+            parent.close()
+            raise TimeoutError("The broker terminal did not finish initializing within 75 seconds.")
+        try:
+            ready = parent.recv()
+        except EOFError as exc:
+            process.join(timeout=2)
+            parent.close()
+            raise RuntimeError("The MT5 worker exited during account initialization.") from exc
+        if ready.get("kind") != "ready" or not ready.get("ok"):
+            process.join(timeout=2)
+            parent.close()
+            raise RuntimeError(str(ready.get("error") or "The broker account could not be initialized."))
+        handle = WorkerHandle(process, parent)
+        self.workers[user_id] = handle
+        self.records[user_id] = record
+        return handle
+
+    def _restore_accounts(self):
+        for user_id in self.store.list_user_ids():
+            try:
+                record = self.store.load(user_id)
+                if record:
+                    self._start_worker(user_id, record)
+            except Exception as exc:
+                print("LM VPS restore failed for {}: {}".format(user_id[:8], str(exc)[:220]), flush=True)
+
+    def _worker(self, user_id: str) -> WorkerHandle:
+        user_id = _safe_user_id(user_id)
+        worker = self.workers.get(user_id)
+        if worker is None or not worker.process.is_alive():
+            record = self.store.load(user_id)
+            if not record:
+                raise RuntimeError("No MT5 account is connected to this LM Analyzer user.")
+            worker = self._start_worker(user_id, record)
+        return worker
+
+    def _connect(self, user_id: str, payload: dict) -> dict:
+        broker = str(payload.get("broker_name", "")).strip()[:100]
+        server = str(payload.get("broker_server", "")).strip()[:160]
+        password = payload.get("password")
+        mode = str(payload.get("account_mode", "real")).strip().lower()
+        try:
+            login_float = float(payload.get("account_login"))
+            if not login_float.is_integer():
+                raise ValueError
+            login = int(login_float)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("Enter a valid MT5 account login number.")
+        if not broker or not server or login <= 0:
+            raise ValueError("Broker, exact MT5 server and account login are required.")
+        if not isinstance(password, str) or not password or len(password) > 256:
+            raise ValueError("Enter a valid MT5 trading password.")
+        if mode not in ("demo", "real"):
+            raise ValueError("Account mode must be Real or Demo.")
+        if mode == "real" and payload.get("confirm_real_account") is not True:
+            raise ValueError("Confirm that this is your own real MT5 account before connecting.")
+        account = {
+            "broker_name": broker,
+            "broker_server": server,
+            "account_login": login,
+            "account_mode": mode,
+        }
+        risk = self.records.get(user_id, {}).get("risk_config") or dict(RISK_DEFAULTS)
+        record = {"user_id": user_id, "account": account, "password": password, "risk_config": risk}
+        # Start and verify the terminal before saving the encrypted password.
+        with self.lock:
+            old = self.workers.pop(user_id, None)
+            if old:
+                old.stop()
+            handle = self._start_worker(user_id, record)
+            self.store.save(user_id, account, password, risk)
+        dashboard = handle.request("dashboard", timeout=12)
+        return {
+            "connected": True,
+            "configured": True,
+            "account_mode": mode,
+            "account": dashboard.get("account"),
+            "device": dashboard.get("device"),
+            "message": "MT5 real account connected to the isolated managed VPS terminal." if mode == "real"
+                       else "MT5 demo account connected to the isolated managed VPS terminal.",
+        }
+
+    def action(self, user_id: str, action: str, payload: dict) -> dict:
+        user_id = _safe_user_id(user_id)
+        if action == "dashboard":
+            worker = self.workers.get(user_id)
+            if worker is None or not worker.process.is_alive():
+                record = self.store.load(user_id)
+                if not record:
+                    return {
+                        "configured": True, "vps_configured": True, "vps_online": True,
+                        "connected": False, "vps_status": "ONLINE",
+                        "session": {"status": "stopped"}, "account": None,
+                        "risk_config": None,
+                        "message": "Managed VPS connector is online. Connect your MT5 broker account.",
+                    }
+                worker = self._worker(user_id)
+            data = worker.request("dashboard")
+            data["message"] = data.get("message") or "Managed MT5 terminal is online."
+            return data
+
+        if action == "broker_servers":
+            broker = str(payload.get("broker_name", "")).strip()[:100]
+            if not broker:
+                raise ValueError("Choose a broker first.")
+            return {"broker_name": broker, "servers": [],
+                    "message": "Use the exact MT5 server displayed in your broker account portal or MT5 login screen."}
+
+        if action == "connect":
+            return self._connect(user_id, payload)
+
+        worker = self._worker(user_id)
+        if action == "configure":
+            risk = validate_risk_settings(payload)
+            data = worker.request("configure", risk)
+            record = self.store.load(user_id)
+            if record:
+                self.store.save(user_id, record["account"], record["password"], data["risk_config"])
+            return data
+        if action == "session_start":
+            data = worker.request("start")
+            record = self.store.load(user_id)
+            if record:
+                self.store.save(user_id, record["account"], record["password"], record["risk_config"])
+            return data
+        if action == "session_stop":
+            return worker.request("stop")
+        if action == "disconnect":
+            data = worker.request("disconnect")
+            if data.get("disconnect_pending"):
+                return data
+            worker.stop()
+            self.workers.pop(user_id, None)
+            self.records.pop(user_id, None)
+            self.store.delete(user_id)
+            return data
+        raise ValueError("Unsupported managed VPS action: " + action)
+
+
+class ConnectorHandler(BaseHTTPRequestHandler):
+    server_version = "LMManagedVPS/1.0"
+
+    def do_POST(self):
+        if self.path.rstrip("/") != "/api/lm-mt5":
+            _json_response(self, 404, {"error": "Not found."})
+            return
+        expected = self.server.vps.secret
+        supplied = self.headers.get("X-LM-VPS-Secret", "")
+        if not supplied or not hmac.compare_digest(supplied, expected):
+            _json_response(self, 401, {"error": "Connector authentication failed."})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except (TypeError, ValueError):
+            _json_response(self, 400, {"error": "Invalid request length."})
+            return
+        if length <= 0 or length > MAX_BODY_BYTES:
+            _json_response(self, 413, {"error": "Request body is empty or too large."})
+            return
+        try:
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            if not isinstance(body, dict):
+                raise ValueError("Request body must be a JSON object.")
+            user_id = _safe_user_id(body.get("user_id"))
+            action = str(body.get("action", "")).strip().lower()
+            payload = body.get("payload") if isinstance(body.get("payload"), dict) else {}
+            result = self.server.vps.action(user_id, action, payload)
+            _json_response(self, 200, result)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            _json_response(self, 400, {"error": "Request body must be valid JSON."})
+        except (ValueError, RuntimeError, TimeoutError) as exc:
+            _json_response(self, 400, {"error": str(exc)[:500]})
+        except Exception as exc:
+            print("LM VPS request failed: " + str(exc)[:300], flush=True)
+            _json_response(self, 500, {"error": "Managed MT5 service could not complete the request."})
+
+    def do_GET(self):
+        if self.path.rstrip("/") == "/health":
+            _json_response(self, 200, {"ok": True, "service": "LM Managed MT5 VPS"})
+        else:
+            _json_response(self, 405, {"error": "Use POST."})
+
+    def log_message(self, *_args):
+        return
+
+
+def main():
+    mp.freeze_support()
+    vps = ManagedVps()
+    host = os.environ.get("LM_MT5_VPS_BIND", "127.0.0.1")
+    port = int(os.environ.get("LM_MT5_VPS_PORT", "8765"))
+    httpd = ThreadingHTTPServer((host, port), ConnectorHandler)
+    httpd.vps = vps
+    print("LM managed MT5 VPS connector listening on {}:{}".format(host, port), flush=True)
+    httpd.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
