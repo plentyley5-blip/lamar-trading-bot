@@ -18,7 +18,7 @@ from handlers.news import fetch as fetch_calendar
 from handlers.news_signal import (
     RELATED, TZ, NEWS_MONITOR_BEFORE_HOURS, NEWS_MONITOR_AFTER_HOURS,
     parse_event_dt, verify_event, validate_candles,
-    ai_assess, assess_news_lifecycle, get_news_candles,
+    ai_assess, assess_news_lifecycle, get_news_candles, get_news_live_quote,
     reconcile_existing_news_lifecycle,
     _event_key as setup_event_key
 )
@@ -27,7 +27,7 @@ from handlers.geopolitical_context import get_geopolitical_context
 LOCAL = ZoneInfo("Africa/Kampala")
 MONITOR_BEFORE_HOURS = NEWS_MONITOR_BEFORE_HOURS
 MONITOR_AFTER_HOURS = NEWS_MONITOR_AFTER_HOURS
-RESCAN_SECONDS = 20 * 60
+RESCAN_SECONDS = 5 * 60
 # New structural evidence is based on completed 15-minute candles. Rechecking
 # every 90 seconds only repeats the same M15 bar and wastes provider quota.
 # The cron remains frequent so queued instruments are drained promptly.
@@ -455,24 +455,42 @@ def _assess(job):
         }
 
     api_key = os.environ.get("TWELVE_DATA_API_KEY", "").strip()
-    intervals = ("15min", "1h", "4h")
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    required_intervals = ("15min", "1h", "4h")
+    with ThreadPoolExecutor(max_workers=4) as pool:
         futures = {
             interval: pool.submit(get_news_candles, symbol, interval, api_key)
-            for interval in intervals
+            for interval in required_intervals + ("5min",)
         }
-        raw_bundle = {interval: futures[interval].result() for interval in intervals}
-    bundle = {}
-    age = None
-    for interval in intervals:
+        raw_bundle = {}
+        for interval in required_intervals + ("5min",):
+            try:
+                raw_bundle[interval] = futures[interval].result()
+            except Exception as exc:
+                if interval in required_intervals:
+                    raise
+                print("News fast execution candles unavailable:", str(exc)[:160])
+    bundle, age = {}, None
+    for interval in required_intervals:
         bundle[interval], interval_age = validate_candles(
-            raw_bundle[interval].get("candles"),
-            raw_bundle[interval].get("updated_at"),
-            False,
-            interval,
+            raw_bundle[interval].get("candles"), raw_bundle[interval].get("updated_at"),
+            False, interval,
         )
         if interval == "15min":
             age = interval_age
+    execution_rows = None
+    if isinstance(raw_bundle.get("5min"), dict):
+        try:
+            execution_rows, _ = validate_candles(
+                raw_bundle["5min"].get("candles"), raw_bundle["5min"].get("updated_at"),
+                False, "5min",
+            )
+        except Exception as exc:
+            print("News fast execution candles failed freshness validation:", str(exc)[:160])
+    try:
+        live_quote = get_news_live_quote(symbol, api_key)
+    except Exception as exc:
+        live_quote = None
+        print("News live quote unavailable; new entries will be blocked:", str(exc)[:160])
     rows = bundle["15min"]
 
     geo = get_geopolitical_context(event.get("currency"))
@@ -481,7 +499,7 @@ def _assess(job):
     try:
         assessment = ai_assess(
             event, symbol, "CONTINUOUS", rows, geo,
-            {"1h": bundle["1h"], "4h": bundle["4h"]},
+            {"5min": execution_rows or [], "1h": bundle["1h"], "4h": bundle["4h"], "live_quote": live_quote},
         )
     except Exception as exc:
         # Do not let an AI quota/outage prevent deterministic lifecycle checks.
@@ -499,6 +517,7 @@ def _assess(job):
             if assessment is None:
                 result = reconcile_existing_news_lifecycle(
                     {"id": user_id}, event, symbol, rows, age, shared_geo=geo,
+                    execution_rows=execution_rows, live_quote=live_quote,
                 )
                 if isinstance(result, dict):
                     results.append({"user_id": user_id, "result": result})
@@ -512,7 +531,10 @@ def _assess(job):
                     {"id": user_id}, event, symbol, rows, age,
                     precomputed_assessment=assessment,
                     shared_geo=geo,
-                    higher_timeframes={"1h": bundle["1h"], "4h": bundle["4h"]},
+                    higher_timeframes={
+                        "5min": execution_rows or [], "1h": bundle["1h"],
+                        "4h": bundle["4h"], "live_quote": live_quote,
+                    },
                 )
                 results.append({"user_id": user_id, "result": result})
         except Exception as exc:

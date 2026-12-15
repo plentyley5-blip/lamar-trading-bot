@@ -521,10 +521,12 @@ class NewsTradeLifecycleTests(unittest.TestCase):
             patch.object(news, "_age_seconds", return_value=0),
             patch.object(news, "_load_setup", return_value=original),
             patch.object(news, "trade_levels", return_value=new_levels),
+            patch.object(news, "_news_execution_guard", return_value={"passed": True, "reason": "test"}),
             patch.object(news, "_db_request", side_effect=save),
         ):
             result = news._continuous_monitoring_result(
                 self.user["id"], self.event, "EURUSD", candles, 1, assessment, {},
+                execution_rows=[], live_quote={"price": "1.1065", "age_seconds": 1},
             )
         self.assertEqual(result["setup_status"], "STAGED")
         self.assertEqual(result["signal"], "SELL")
@@ -642,3 +644,87 @@ class NewsZoneClearanceAndOfflineLifecycleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NewsExecutionGuardTests(unittest.TestCase):
+    def setUp(self):
+        self.event_at = datetime(2026, 12, 1, 12, 0, tzinfo=news.TZ)
+        self.event = {
+            "currency": "USD", "title": "Consumer Price Index m/m",
+            "date": "Tue 01 Dec 2026", "time": "12:00",
+            "actual": "0.4%", "forecast": "0.3%", "previous": "0.2%",
+            "impact": "High",
+        }
+
+    def _m5_rows(self, latest_open):
+        start = latest_open - timedelta(minutes=145)
+        rows = []
+        for index in range(30):
+            base = 1.1000 + index * 0.00001
+            rows.append({
+                "time": start + timedelta(minutes=5*index),
+                "open": base, "high": base+0.00020,
+                "low": base-0.00020, "close": base+0.00005,
+            })
+        rows[-3] = {**rows[-3], "open": 1.1000, "high": 1.1002, "low": 1.0999, "close": 1.10015}
+        rows[-2] = {**rows[-2], "open": 1.10015, "high": 1.1004, "low": 1.1001, "close": 1.10035}
+        rows[-1] = {**rows[-1], "open": 1.10035, "high": 1.1009, "low": 1.1003, "close": 1.10085}
+        return rows
+
+    def test_qualification_requires_both_technical_anchors_and_a_third_confirmer(self):
+        base = {"signal": "BUY", "confidence": 75, "severe_conflict": False}
+        two = news.qualify_signal({**base, "confirmed_factors": ["PRICE_STRUCTURE", "MOMENTUM"]})
+        three = news.qualify_signal({**base, "confirmed_factors": ["PRICE_STRUCTURE", "MOMENTUM", "TREND_ALIGNMENT"]})
+        missing_anchor = news.qualify_signal({**base, "confirmed_factors": ["PRICE_STRUCTURE", "EVENT_REACTION", "TREND_ALIGNMENT"]})
+        self.assertFalse(two["setup_qualified"])
+        self.assertTrue(three["setup_qualified"])
+        self.assertFalse(missing_anchor["setup_qualified"])
+
+    def test_execution_guard_accepts_fresh_confirmed_buy_breakout(self):
+        now = self.event_at + timedelta(hours=3)
+        rows = self._m5_rows(now-timedelta(minutes=5))
+        with patch.object(news, "_now", return_value=now):
+            result = news._news_execution_guard(rows, {"price": "1.10086", "age_seconds": 10}, "BUY", self.event)
+        self.assertTrue(result["passed"])
+
+    def test_execution_guard_rejects_stale_quote(self):
+        now = self.event_at + timedelta(hours=3)
+        rows = self._m5_rows(now-timedelta(minutes=5))
+        with patch.object(news, "_now", return_value=now):
+            result = news._news_execution_guard(rows, {"price": "1.10086", "age_seconds": 180}, "BUY", self.event)
+        self.assertFalse(result["passed"])
+        self.assertIn("older than 120", result["reason"])
+
+    def test_execution_guard_rejects_unconfirmed_micro_breakout(self):
+        now = self.event_at + timedelta(hours=3)
+        rows = self._m5_rows(now-timedelta(minutes=5))
+        rows[-1]["close"] = rows[-2]["high"]-0.00001
+        with patch.object(news, "_now", return_value=now):
+            result = news._news_execution_guard(rows, {"price": "1.10030", "age_seconds": 10}, "BUY", self.event)
+        self.assertFalse(result["passed"])
+        self.assertIn("has not broken", result["reason"])
+
+    def test_execution_guard_pauses_before_release_and_waits_for_two_post_release_bars(self):
+        before_now = self.event_at-timedelta(minutes=5)
+        before_rows = self._m5_rows(self.event_at-timedelta(minutes=10))
+        with patch.object(news, "_now", return_value=before_now):
+            before = news._news_execution_guard(before_rows, {"price": "1.10086", "age_seconds": 10}, "BUY", self.event)
+        self.assertFalse(before["passed"])
+        self.assertIn("final 10 minutes", before["reason"])
+
+        after_now = self.event_at+timedelta(minutes=7)
+        one_post_bar = self._m5_rows(self.event_at)
+        with patch.object(news, "_now", return_value=after_now):
+            after = news._news_execution_guard(one_post_bar, {"price": "1.10086", "age_seconds": 10}, "BUY", self.event)
+        self.assertFalse(after["passed"])
+        self.assertIn("two completed 5-minute candles", after["reason"])
+
+    def test_target_path_rejects_targets_that_run_into_nearest_supply_zone(self):
+        rows = [
+            {"time": self.event_at+timedelta(minutes=index),
+             "open":100.0,"high":100.5,"low":99.5,"close":100.0}
+            for index in range(30)
+        ]
+        zones = [{"kind":"RESISTANCE","lower":105.0,"upper":106.0}]
+        self.assertFalse(news._target_clears_key_zones(rows,"BUY",101.0,104.0,105.5,zones))
+        self.assertTrue(news._target_clears_key_zones(rows,"BUY",101.0,102.0,103.0,zones))
