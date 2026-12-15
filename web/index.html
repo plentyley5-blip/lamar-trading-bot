@@ -765,7 +765,7 @@ const state={
  history:[],historyFilter:"ALL",selectedHistoryId:"",analysisExpandedSections:{"TRADE SETUP":true},analysisRiskOpen:false,analysisRiskForm:null,analysisRiskError:"",analysisRiskOutput:null,focusPickerOpen:false,timeframeSelectorOpen:false,quotes:[],marketCategory:"Forex",marketBusy:false,marketError:"",
  news:[],newsBusy:false,newsError:"",selectedEvent:null,selectedNewsInstrument:"",
  newsSignal:null,newsSignalBusy:false,newsSignalError:"",
- selectedInstrument:"EURUSD",instrumentPickerOpen:false,instrumentSearch:"",focus:"DAY TRADE",focusPickerOpen:false,timeframeSelectorOpen:false,optionalTimeframes:[],images:{H4:"",M15:"","1D":"","1H":"","5M":"","1M":""},imageNames:{},imageUploadBusy:{},imageErrors:{},analysisBusy:false,analysisError:"",analysisResult:null,chartSetup:null,chartSetupLoadedFor:"",chartSetupBusy:false,chartSetupError:"",chartSetupMessage:"",chartSetupActionBusy:"",chartSetupRequestId:0,lmChartInterval:"15min",lmChartCandles:[],lmChartBusy:false,lmChartError:"",lmChartUpdatedAt:"",lmChartStale:false,lmChartLoadingSymbol:"",lmChartRequestId:0,lmChartTool:"SELECT",lmChartDrawings:[],lmChartDraft:null,lmChartQuestion:"Analyse the current market structure, key levels and the most likely next scenarios.",lmChartAnalysis:null,lmChartAnalysisModel:"",lmChartAnalysisUpdatedAt:"",lmChartAnalysisBusy:false,lmChartAnalysisError:"",lmChartDestination:"CHART",lmChartWatchlist:[],lmChartExploreSearch:"",lmChartFavouriteTools:["TRENDLINE","HORIZONTAL","RECTANGLE","FIBONACCI"],lmChartIndicators:[],lmChartUndoStack:[],lmChartRedoStack:[],lmChartFullscreen:false,lmChartShowIndicatorMenu:false,
+ selectedInstrument:"EURUSD",instrumentPickerOpen:false,instrumentSearch:"",focus:"DAY TRADE",focusPickerOpen:false,timeframeSelectorOpen:false,optionalTimeframes:[],images:{H4:"",M15:"","1D":"","1H":"","5M":"","1M":""},imageNames:{},imageUploadBusy:{},imageErrors:{},analysisBusy:false,analysisError:"",analysisResult:null,chartSetup:null,chartSetupLoadedFor:"",chartSetupBusy:false,chartSetupError:"",chartSetupMessage:"",chartSetupActionBusy:"",chartSetupRequestId:0,lmChartInterval:"15min",lmChartCandles:[],lmChartBusy:false,lmChartError:"",lmChartUpdatedAt:"",lmChartStale:false,lmChartLoadingSymbol:"",lmChartRequestId:0,lmChartTool:"SELECT",lmChartDrawings:[],lmChartDraft:null,lmChartQuestion:"Analyse the current market structure, key levels and the most likely next scenarios.",lmChartAnalysis:null,lmChartAnalysisModel:"",lmChartAnalysisUpdatedAt:"",lmChartAnalysisBusy:false,lmChartAnalysisError:"",lmChartDestination:"CHART",lmChartWatchlist:[],lmChartWatchQuotes:{},lmChartWatchQuotesBusy:false,lmChartWatchQuotesError:"",lmChartVerticalToolbar:false,lmChartObjectManagerOpen:false,lmChartObjectEditDraft:null,lmChartExploreSearch:"",lmChartFavouriteTools:["TRENDLINE","HORIZONTAL","RECTANGLE","FIBONACCI"],lmChartIndicators:[],lmChartUndoStack:[],lmChartRedoStack:[],lmChartFullscreen:false,lmChartShowIndicatorMenu:false,
  communityPosts:[],communityBusy:false,communityError:"",communityCanPost:false,communityImage:"",communityMeta:null,communityProfile:null,communityProfileError:"",communityCommentDraft:"",communityMembers:[],communityMembersLoading:false,communityMemberDirection:"followers",communityMembersError:"",communityFollowBusyId:"",profileAvatarBusy:false,activeCommentsPostId:"",communityComments:[],
  toolsTab:"TOOLS",selectedPlan:"monthly",relworxBusy:false,relworxChecking:false,relworxPhone:"",relworxMessage:"",relworxPayment:(()=>{try{const ref=sessionStorage.getItem("lm_relworx_pending_ref");return ref?{customer_reference:ref,plan:""}:null}catch(_){return null}})(),lessons:[],lessonProgress:[],selectedLessonId:"",selectedQuizOption:null,quizFeedback:"",journal:[],toolError:"",toolNotice:"",
  autoTrader:null,autoTraderError:"",autoTraderBusy:false,autoTraderVps:null,autoTraderBrokerServers:[],autoTraderBrokerName:"",autoTraderBrokerServer:"",autoTraderAccountLogin:"",autoTraderAccountMode:"demo",marketSelectedSymbol:"",marketInterval:"15min",marketCandles:[],marketChartBusy:false,marketChartError:"",marketChartUpdatedAt:"",marketAlerts:[],marketAlertsError:"",chatMessages:[],chatConversationId:"",chatBusy:false,chatTyping:false,chatError:"",chatLoading:false,chatSupportStatus:"bot",chatAssignedAgent:"",chatConversations:[],chatAgentIsAgent:false,chatAgentDisplayName:"",chatAgentScreen:"customer",chatAgentConversationId:"",chatAgentQueue:[],chatAgentQueueLoading:false,chatAgentQueueError:"",chatAgentActiveCount:0,chatAgentMaxActiveChats:1,chatAgentBusyId:"",chatAgentMessages:[],chatAgentLoading:false,chatAgentReplyDraft:"",chatAgentReplyBusy:false,chatAgentResolved:false,chatBotAvatarDataUrl:"",chatBotIsOwner:false,adminMonitor:null,adminMonitorBusy:false,adminMonitorError:"",adminMonitorConversationId:"",adminMonitorScrollTop:0,googleNonce:"",googleScriptLoading:false,
@@ -1463,6 +1463,7 @@ function lmChartLoadUserPreferences(){
  state.lmChartIndicators=lmChartReadList(lmChartStorageKey("chart_indicators"),[]);
  const storedInterval=(()=>{try{return localStorage.getItem(lmChartStorageKey("chart_interval"))}catch(_){return null}})();
  if(storedInterval&&["1min","5min","15min","30min","1h","4h","1day"].includes(storedInterval))state.lmChartInterval=storedInterval;
+ try{state.lmChartVerticalToolbar=localStorage.getItem(lmChartStorageKey("chart_toolbar_vertical"))==="true"}catch(_){}
  lmChartLoadDrawings();
 }
 function lmChartLoadDrawings(){
@@ -1493,6 +1494,7 @@ function lmChartToggleWatchlist(symbol){
  const rows=Array.isArray(state.lmChartWatchlist)?state.lmChartWatchlist:[];
  state.lmChartWatchlist=rows.includes(value)?rows.filter(x=>x!==value):rows.concat([value]);
  lmChartWriteList(lmChartStorageKey("chart_watchlist"),state.lmChartWatchlist);
+ if(state.page==="CHART"&&state.lmChartDestination==="WATCHLIST")lmChartLoadWatchlistQuotes();
  render();
 }
 function lmChartSelectSymbol(symbol){
@@ -1527,10 +1529,51 @@ function lmChartBottomNavigation(){
  const items=[["WATCHLIST","Watchlist"],["CHART","Chart"],["EXPLORE","Explore"],["COMMUNITY","Community"],["MENU","Menu"]];
  return '<div class="lm-chart-bottom-nav">'+items.map(x=>'<button type="button" class="'+(state.lmChartDestination===x[0]?"active":"")+'" data-lmchart-destination="'+x[0]+'">'+x[1]+'</button>').join("")+'</div>';
 }
+function lmChartQuoteCategory(symbol){
+ const group=(Array.isArray(GROUPS)?GROUPS:[]).find(x=>Array.isArray(x.items)&&x.items.includes(symbol));
+ const name=String(group&&group.name||"");
+ if(["Major Forex","Forex Crosses","Forex Exotics"].includes(name))return "Forex";
+ if(name==="Metals")return "Metals";
+ if(name==="Stock Indices")return "Indices";
+ if(name==="Energy & Commodities")return "Energy";
+ if(name==="Crypto")return "Crypto";
+ if(name==="Stocks")return "Stocks";
+ return null;
+}
+async function lmChartLoadWatchlistQuotes(){
+ const symbols=Array.isArray(state.lmChartWatchlist)?state.lmChartWatchlist:[];
+ if(!state.token||!symbols.length){state.lmChartWatchQuotes={};state.lmChartWatchQuotesError="";return}
+ const categories=[...new Set(symbols.map(lmChartQuoteCategory).filter(Boolean))];
+ if(!categories.length){state.lmChartWatchQuotes={};state.lmChartWatchQuotesError="Live quotes are not configured for these instruments.";render();return}
+ state.lmChartWatchQuotesBusy=true;state.lmChartWatchQuotesError="";
+ try{
+  const responses=await Promise.all(categories.map(async category=>{
+   const response=await api("/market_quotes?category="+encodeURIComponent(category));
+   return Array.isArray(response.markets)?response.markets:[];
+  }));
+  const quotes={};
+  responses.flat().forEach(row=>{if(row&&row.symbol)quotes[row.symbol]=row});
+  state.lmChartWatchQuotes=quotes;
+  const unsupported=symbols.filter(symbol=>!lmChartQuoteCategory(symbol));
+  state.lmChartWatchQuotesError=unsupported.length?"Some selected markets do not have a quote feed configured; no sample prices are shown.":"";
+ }catch(error){
+  state.lmChartWatchQuotesError=error.message||"Live watchlist quotes are unavailable.";
+ }finally{
+  state.lmChartWatchQuotesBusy=false;
+  if(state.page==="CHART"&&state.lmChartDestination==="WATCHLIST"&&!state.sub)render();
+ }
+}
+function lmChartQuoteView(symbol){
+ const q=state.lmChartWatchQuotes&&state.lmChartWatchQuotes[symbol];
+ if(!q)return '<span class="lm-chart-quote-muted">'+(lmChartQuoteCategory(symbol)?"Quote unavailable":"Quote not supported")+'</span>';
+ if(!q.available||!q.price)return '<span class="lm-chart-quote-muted">'+safe(q.quote_state||"UNAVAILABLE")+'</span>';
+ const change=Number.isFinite(Number(q.change_percent))?Number(q.change_percent):null;
+ return '<span class="lm-chart-quote-price">'+safe(q.price)+'</span><span class="lm-chart-quote-change '+(change===null?"":change>=0?"positive":"negative")+'">'+(change===null?"":(change>=0?"+":"")+change.toFixed(2)+"%")+'</span><span class="lm-chart-quote-state">'+safe(q.quote_state||"DELAYED")+'</span>';
+}
 function lmChartWatchlistView(){
  const rows=Array.isArray(state.lmChartWatchlist)?state.lmChartWatchlist:[];
- const content=rows.length?rows.map(symbol=>'<article class="lm-chart-watch-row"><button type="button" class="lm-chart-watch-select" data-lmchart-select-symbol="'+safe(symbol)+'"><strong>'+safe(symbol)+'</strong><span>'+safe(lmChartSymbolName(symbol))+'</span></button><button type="button" class="lm-chart-watch-remove" data-lmchart-remove-watchlist="'+safe(symbol)+'" aria-label="Remove '+safe(symbol)+'">×</button></article>').join(""):'<div class="lm-chart-empty"><strong>Your watchlist is empty</strong><p>Add instruments from Explore. The list is saved on this device for your account.</p><button class="btn" type="button" data-lmchart-destination="EXPLORE">EXPLORE MARKETS</button></div>';
- return '<section class="glass card lm-chart-shell"><div class="eyebrow">YOUR SELECTED MARKETS</div><h2 class="lm-chart-title">WATCHLIST</h2><p class="lm-chart-subtitle">Only symbols you add are listed here. Quotes are not fabricated; open a symbol to request its available candles.</p><div class="lm-chart-watch-list">'+content+'</div><button type="button" class="btn outline full" data-lmchart-destination="EXPLORE" style="margin-top:12px">＋ ADD SYMBOLS</button></section>'+lmChartBottomNavigation();
+ const content=rows.length?rows.map(symbol=>'<article class="lm-chart-watch-row"><button type="button" class="lm-chart-watch-select" data-lmchart-select-symbol="'+safe(symbol)+'"><span class="lm-chart-watch-symbol"><strong>'+safe(symbol)+'</strong><small>'+safe(lmChartSymbolName(symbol))+'</small></span><span class="lm-chart-watch-quote">'+lmChartQuoteView(symbol)+'</span></button><button type="button" class="lm-chart-watch-remove" data-lmchart-remove-watchlist="'+safe(symbol)+'" aria-label="Remove '+safe(symbol)+'">×</button></article>').join(""):'<div class="lm-chart-empty"><strong>Your watchlist is empty</strong><p>Add instruments from Explore. The list is saved on this device for your account.</p><button class="btn" type="button" data-lmchart-destination="EXPLORE">EXPLORE MARKETS</button></div>';
+ return '<section class="glass card lm-chart-shell"><div class="row-between"><div><div class="eyebrow">YOUR SELECTED MARKETS</div><h2 class="lm-chart-title">WATCHLIST</h2></div><button type="button" class="btn outline" data-act="refresh-lm-chart-watchlist" '+(state.lmChartWatchQuotesBusy?'disabled':'')+'>'+(state.lmChartWatchQuotesBusy?"REFRESHING…":"↻ REFRESH")+'</button></div><p class="lm-chart-subtitle">Live provider prices where available. Unavailable or unsupported prices are never replaced with estimates.</p>'+(state.lmChartWatchQuotesError?'<div class="notice">'+safe(state.lmChartWatchQuotesError)+'</div>':"")+'<div class="lm-chart-watch-list">'+content+'</div><button type="button" class="btn outline full" data-lmchart-destination="EXPLORE" style="margin-top:12px">＋ ADD SYMBOLS</button></section>'+lmChartBottomNavigation();
 }
 function lmChartExploreView(){
  const query=String(state.lmChartExploreSearch||"").trim().toUpperCase();
@@ -2487,7 +2530,7 @@ function render(force=false){
   });
  }
 }
-function go(page){state.sub="";state.page=page;state.message="";if(page==="TRADE")loadHistory().then(render);if(page==="PROFILE"){loadCommunityProfileWeb();loadHistory().then(render)}if(page==="COMMUNITY")loadCommunity();if(page==="MARKETS")loadMarkets();if(page==="CHART"){state.lmChartDestination="CHART";lmChartLoadUserPreferences();render();loadLMChartCandles(true);return}render()}
+function go(page){state.sub="";state.page=page;state.message="";if(page==="TRADE")loadHistory().then(render);if(page==="PROFILE"){loadCommunityProfileWeb();loadHistory().then(render)}if(page==="COMMUNITY")loadCommunity();if(page==="MARKETS")loadMarkets();if(page==="CHART"){state.lmChartDestination="CHART";lmChartLoadUserPreferences();render();loadLMChartCandles(true);if(state.lmChartWatchlist.length)lmChartLoadWatchlistQuotes();return}render()}
 function openSub(s){if(s==="ANALYZER"&&!canAnalyze()){state.sub="PLANS";state.message=quotaType()==="free_lifetime"?"You have used all 4 free analyses. View plans to continue.":"Your analysis access is unavailable. View plans to continue.";state.msgType="notice";render();return}state.sub=s;state.message="";if(s==="ANALYZER"){loadChartSetup(state.selectedInstrument,true);loadLMChartCandles(true)}if(s==="HIGH_IMPACT_NEWS"){if(!canNews()){state.sub="PLANS"}else loadNews()}if(s==="LIVE_CHAT")loadSupportChat();if(s==="ADMIN_MONITORING")loadAdminMonitorWeb();if(s==="FOLLOWERS"||s==="FOLLOWING"){state.communityMemberDirection=s.toLowerCase();loadCommunityMembersWeb()}if(s==="LEARNING")loadLessons();if(s==="JOURNAL")loadJournal();if(s==="MT5_AUTO_TRADER")loadAutoTrader();render()}
 function back(){if(state.sub==="NEWS_SIGNAL"){state.sub="NEWS_INSTRUMENTS"}else if(state.sub==="NEWS_INSTRUMENTS"){state.sub="HIGH_IMPACT_NEWS"}else{state.sub=""}render()}
 async function startup(){
@@ -2547,6 +2590,7 @@ document.addEventListener("click",async e=>{
   state.lmChartDestination=destination;state.lmChartDraft=null;
   render();
   if(destination==="CHART"&&(!state.lmChartCandles.length||state.lmChartLoadingSymbol!==state.selectedInstrument))loadLMChartCandles(true);
+  if(destination==="WATCHLIST")lmChartLoadWatchlistQuotes();
   return;
  }
  const chartSelectSymbol=e.target.closest("[data-lmchart-select-symbol]");
@@ -2606,6 +2650,7 @@ document.addEventListener("click",async e=>{
  if(a==="open-timeframe-selector"){state.timeframeSelectorOpen=true;render()}
  if(a==="refresh-lm-chart")await loadLMChartCandles(true);
  if(a==="toggle-lm-chart-watchlist")lmChartToggleWatchlist(state.selectedInstrument);
+ if(a==="refresh-lm-chart-watchlist")await lmChartLoadWatchlistQuotes();
  if(a==="toggle-lm-chart-fullscreen"){state.lmChartFullscreen=!state.lmChartFullscreen;render()}
  if(a==="lm-chart-undo")lmChartUndoDrawing();
  if(a==="lm-chart-redo")lmChartRedoDrawing();
