@@ -700,7 +700,7 @@ button[data-act="refresh-news-signal"]{width:30px!important;height:30px!importan
 <script>
 (function(){
 "use strict";
-const API="https://lamar-trading-bot.vercel.app/api";
+const API="/api";
 const PLANS=[
  {key:"weekly",title:"Weekly",price:"USD 9.23",localPrice:"UGX 39,900",description:"7 days · 5 analyses per day"},
  {key:"monthly",title:"Monthly",price:"USD 25.21",localPrice:"UGX 108,800",description:"1 month · 10 analyses per day"},
@@ -732,7 +732,7 @@ const RELATED={
 const MARKET_CATEGORIES=["Forex","Metals","Indices","Energy","Crypto","Stocks"];
 const state={
  token:localStorage.getItem("lm_access_token")||"",refresh:localStorage.getItem("lm_refresh_token")||"",
- profile:null,page:"HOME",toolIndex:0,sub:"",authMode:"login",authEmail:"",authPassword:"",authFullName:"",authConfirm:"",busy:false,message:"",error:"",
+ profile:(()=>{try{const cached=JSON.parse(localStorage.getItem("lm_profile_cache")||"null");return cached&&typeof cached==="object"?cached:null}catch(_){return null}})(),page:"HOME",toolIndex:0,sub:"",authMode:"login",authEmail:"",authPassword:"",authFullName:"",authConfirm:"",busy:false,message:"",error:"",authOffline:false,authRetrying:false,
  history:[],historyFilter:"ALL",selectedHistoryId:"",analysisExpandedSections:{"TRADE SETUP":true},analysisRiskOpen:false,analysisRiskForm:null,analysisRiskError:"",analysisRiskOutput:null,focusPickerOpen:false,timeframeSelectorOpen:false,quotes:[],marketCategory:"Forex",marketBusy:false,marketError:"",
  news:[],newsBusy:false,newsError:"",selectedEvent:null,selectedNewsInstrument:"",
  newsSignal:null,newsSignalBusy:false,newsSignalError:"",
@@ -755,13 +755,59 @@ function applyAppearance(){
 const safe=v=>String(v===undefined||v===null?"":v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const esc=safe;
 function errText(raw,fallback){try{const o=JSON.parse(raw);return o.error||o.message||fallback}catch(_){return raw||fallback}}
+function networkFailureMessage(action){
+ if(action==="signup")return "Connection to account creation was interrupted. Your account may already have been created. Switch to Login and try the same email before registering again.";
+ if(action==="login")return "Connection to the login service was interrupted. Check your internet connection and retry. Your account has not been deleted.";
+ return "LM Analyzer could not reach the server. Check your internet connection and retry.";
+}
+function requestError(message,status,extra){
+ const error=new Error(message||"The request could not be completed.");
+ if(Number.isFinite(status))error.status=status;
+ if(extra&&typeof extra==="object")Object.assign(error,extra);
+ return error;
+}
 async function api(path,options){
- options=options||{};const method=options.method||"GET",body=options.body===undefined?null:options.body,auth=options.auth!==false;
- const headers={"Accept":"application/json"};if(body!==null)headers["Content-Type"]="application/json";if(auth&&state.token)headers.Authorization="Bearer "+state.token;
- let response=await fetch(API+path,{method,headers,body:body===null?undefined:JSON.stringify(body),cache:"no-store"});
- if(response.status===401&&auth&&state.refresh&&!options.noRefresh){await refreshSession();headers.Authorization="Bearer "+state.token;response=await fetch(API+path,{method,headers,body:body===null?undefined:JSON.stringify(body),cache:"no-store"})}
- const raw=await response.text();if(!response.ok)throw new Error(errText(raw,"Request failed ("+response.status+")."));
- try{return raw?JSON.parse(raw):{}}catch(_){return {message:raw}}
+ options=options||{};
+ const method=String(options.method||"GET").toUpperCase();
+ const body=options.body===undefined?null:options.body;
+ const auth=options.auth!==false;
+ const action=body&&typeof body==="object"?String(body.action||""):"";
+ const timeout=Math.min(60000,Math.max(5000,Number(options.timeout)||30000));
+ const send=async()=>{
+  const headers={"Accept":"application/json"};
+  if(body!==null)headers["Content-Type"]="application/json";
+  if(auth&&state.token)headers.Authorization="Bearer "+state.token;
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);
+  try{
+   return await fetch(API+path,{method,headers,body:body===null?undefined:JSON.stringify(body),cache:"no-store",signal:controller.signal});
+  }catch(error){
+   if(error&&error.name==="AbortError")throw requestError("The request timed out. Check your connection and retry.",408,{networkError:true,authAction:action});
+   if(error instanceof TypeError||String(error&&error.message||"").toLowerCase().includes("failed to fetch"))throw requestError(networkFailureMessage(action),0,{networkError:true,authAction:action});
+   throw error;
+  }finally{clearTimeout(timer)}
+ };
+ try{
+  let response=await send();
+  if(method==="GET"&&(response.status===502||response.status===503||response.status===504)){
+   await new Promise(resolve=>setTimeout(resolve,450));
+   response=await send();
+  }
+  if(response.status===401&&auth&&state.refresh&&!options.noRefresh){
+   await refreshSession();
+   response=await send();
+  }
+  const raw=await response.text();
+  if(!response.ok){
+   const message=errText(raw,"Request failed ("+response.status+").");
+   const proxied=response.headers.get("X-LM-API-Proxy")==="cloudflare-pages"&&response.status>=502;
+   if(proxied)throw requestError(networkFailureMessage(action),response.status,{networkError:true,authAction:action});
+   throw requestError(message,response.status,{authAction:action});
+  }
+  try{return raw?JSON.parse(raw):{}}catch(_){return {message:raw}}
+ }catch(error){
+  if(error&&error.authAction===undefined)error.authAction=action;
+  throw error;
+ }
 }
 function profile(){return state.profile||{}}
 function isOwner(){return !!profile().is_owner}
@@ -803,21 +849,29 @@ async function submitAuth(){
  }
  state.busy=true;state.message="";render();
  try{
-  const r=await api("/auth",{method:"POST",body:payload,auth:false});
+  const r=await api("/auth",{method:"POST",body:payload,auth:false,timeout:25000});
   if(!r.access_token){
-   state.message="Account created. Check your email if confirmation is required, then sign in.";
+   state.message=r.message||"Account created. Check your email if confirmation is required, then sign in.";
    state.msgType="success";state.authMode="login";state.authConfirm="";
   }else{
+   state.profile=null;localStorage.removeItem("lm_profile_cache");
    state.token=r.access_token;state.refresh=r.refresh_token||"";
    localStorage.setItem("lm_access_token",state.token);localStorage.setItem("lm_refresh_token",state.refresh);
-   state.authPassword="";state.authConfirm="";await loadProfile();state.page="HOME";state.sub="";state.message="";
+   state.authPassword="";state.authConfirm="";
+   try{
+    await loadProfile();state.page="HOME";state.sub="";state.message="";state.authOffline=false;
+   }catch(profileError){
+    state.authOffline=true;
+    state.message="You are signed in, but LM Analyzer could not load your account details yet. Your login has been saved. Tap Retry connection; do not create another account.";
+    state.msgType="error";
+    if(!(profileError.networkError||profileError.status>=500))throw profileError;
+   }
   }
- }catch(e){state.message=e.message;state.msgType="error"}
- finally{state.busy=false;render()}
+ }catch(e){
+  state.message=e&&e.networkError?networkFailureMessage(payload.action):e.message||"Authentication failed.";
+  state.msgType="error";
+ }finally{state.busy=false;render()}
 }
-async function loadProfile(){const r=await api("/auth",{method:"POST",body:{action:"profile"}});state.profile={...(r.profile||{}),...(r.user||{}),is_owner:!!r.is_owner,quota_type:r.quota_type||"blocked",used:Number(r.used||r.daily_analysis_count||0),daily_limit:r.daily_limit==null?null:Number(r.daily_limit),lifetime_limit:r.lifetime_limit==null?null:Number(r.lifetime_limit),remaining:r.remaining==null?null:Number(r.remaining),analysis_allowed:!!r.analysis_allowed,subscription_active:!!r.subscription_active,subscription_plan:r.subscription_plan||"",subscription_expires_at:r.subscription_expires_at||"",premium_access:!!r.premium_access,trial_active:!!r.trial_active,trial_starts_at:r.trial_starts_at||"",trial_expires_at:r.trial_expires_at||"",access_kind:r.access_kind||""};}
-async function refreshSession(){if(!state.refresh)throw new Error("Your session has expired. Please sign in again.");const r=await api("/auth",{method:"POST",body:{action:"refresh",refresh_token:state.refresh},auth:false});state.token=r.access_token;state.refresh=r.refresh_token||state.refresh;localStorage.setItem("lm_access_token",state.token);localStorage.setItem("lm_refresh_token",state.refresh)}
-async function logout(){state.token="";state.refresh="";state.profile=null;state.communityDraft="";state.communityImage="";state.communityPosts=[];state.autoTrader=null;localStorage.removeItem("lm_access_token");localStorage.removeItem("lm_refresh_token");state.sub="";state.page="HOME";render()}
 function statCard(label,value,sub){return '<div class="stat"><div class="stat-label">'+safe(label)+'</div><div class="stat-value">'+safe(value)+'</div><div class="stat-sub">'+safe(sub)+'</div></div>'}
 async function loadDashboardStats(){try{state.traderStats=await api("/trader_stats")}catch(e){state.traderStats=null}if(state.page==="HOME"&&!state.sub)render()}
 function tradersRightNow(){
@@ -2108,7 +2162,7 @@ function render(force=false){
  if(oldRelworxPhoneField&&!state.relworxBusy)state.relworxPhone=oldRelworxPhoneField.value;
  applyAppearance();
  const root=$("app");
- if(!state.token||!state.profile){
+ if(!state.token){
   root.innerHTML=authView();
   $("auth-form")?.addEventListener("submit",e=>{e.preventDefault();captureAuthDraft();submitAuth()});
   $("auth-submit")?.addEventListener("click",e=>{e.preventDefault();if(state.busy)return;captureAuthDraft();submitAuth()});
@@ -2132,8 +2186,14 @@ function render(force=false){
   if(oldAuthField)requestAnimationFrame(()=>{const field=$(oldAuthField.id);if(!field)return;try{field.focus({preventScroll:true});if(typeof field.setSelectionRange==="function"&&oldAuthField.start!==null)field.setSelectionRange(oldAuthField.start,oldAuthField.end)}catch(_){field.focus()}});
   return;
  }
+ if(!state.profile){
+  root.innerHTML=sessionRecoveryView();
+  $("session-retry")?.addEventListener("click",()=>startup());
+  $("session-signout")?.addEventListener("click",()=>logout());
+  return;
+ }
  let body=state.sub?subView():({HOME:homeView,TRADE:tradeView,COMMUNITY:communityView,MARKETS:marketsView,TOOLS:toolsView,PROFILE:profileView}[state.page]||homeView)();
- root.innerHTML=state.sub==="LIVE_CHAT"?'<div class="chat-app-shell"><main class="chat-app-content">'+body+'</main></div>':'<div class="shell"><main class="content">'+body+'</main></div>'+(!state.sub?nav():"");
+ root.innerHTML=state.sub==="LIVE_CHAT"?'<div class="chat-app-shell"><main class="chat-app-content">'+body+'</main></div>':'<div class="shell">'+(state.authOffline?sessionStatusBanner():"")+'<main class="content">'+body+'</main></div>'+(!state.sub?nav():"");
  bindChartFileInputs();
  bindCommunityFollowButtons();
  if(relworxPhoneHadFocus){
@@ -2165,7 +2225,39 @@ function render(force=false){
 function go(page){state.sub="";state.page=page;state.message="";if(page==="TRADE")loadHistory().then(render);if(page==="PROFILE"){loadCommunityProfileWeb();loadHistory().then(render)}if(page==="COMMUNITY")loadCommunity();if(page==="MARKETS")loadMarkets();render()}
 function openSub(s){if(s==="ANALYZER"&&!canAnalyze()){state.sub="PLANS";state.message=quotaType()==="free_lifetime"?"You have used all 4 free analyses. View plans to continue.":"Your analysis access is unavailable. View plans to continue.";state.msgType="notice";render();return}state.sub=s;state.message="";if(s==="ANALYZER"){loadChartSetup(state.selectedInstrument,true);loadLMChartCandles(true)}if(s==="HIGH_IMPACT_NEWS"){if(!canNews()){state.sub="PLANS"}else loadNews()}if(s==="LIVE_CHAT")loadSupportChat();if(s==="ADMIN_MONITORING")loadAdminMonitorWeb();if(s==="FOLLOWERS"||s==="FOLLOWING"){state.communityMemberDirection=s.toLowerCase();loadCommunityMembersWeb()}if(s==="LEARNING")loadLessons();if(s==="JOURNAL")loadJournal();if(s==="MT5_AUTO_TRADER")loadAutoTrader();render()}
 function back(){if(state.sub==="NEWS_SIGNAL"){state.sub="NEWS_INSTRUMENTS"}else if(state.sub==="NEWS_INSTRUMENTS"){state.sub="HIGH_IMPACT_NEWS"}else{state.sub=""}render()}
-async function startup(){await restoreSupabaseBrowserSession();if(!state.token){render();return}try{await loadProfile();render();loadDashboardStats();if(canNews())loadNews();}catch(e){if(state.refresh){try{await refreshSession();await loadProfile();render();loadDashboardStats();return}catch(_){}}await logout();state.message=e.message;state.msgType="error";render()}}
+async function startup(){
+ if(state.authRetrying)return;
+ state.authRetrying=true;
+ await restoreSupabaseBrowserSession();
+ if(!state.token){state.authRetrying=false;render();return}
+ try{
+  await loadProfile();
+  state.authOffline=false;state.authRetrying=false;render();
+  loadDashboardStats();if(canNews())loadNews();
+ }catch(e){
+  if(e.authRefresh&&(e.status===400||e.status===401)){
+   await logout();
+   state.message="Your saved login session has expired. Please sign in again.";
+   state.msgType="error";
+  }else if(e.status===401&&!state.refresh){
+   await logout();
+   state.message="Your saved login session has expired. Please sign in again.";
+   state.msgType="error";
+  }else{
+   state.authOffline=true;
+   state.message="We could not reach the account service. Your saved login has been kept. Retry the connection instead of creating another account.";
+   state.msgType="error";
+  }
+  state.authRetrying=false;render();
+ }
+}
+function sessionRecoveryView(){
+ const retry=state.authRetrying?"RETRYING…":"RETRY CONNECTION";
+ return '<main class="auth-screen"><header class="auth-brand-native"><h1>LM Analyzer</h1><p>4H + 15M chart intelligence</p></header><section class="auth-card-native"><div class="eyebrow">ACCOUNT CONNECTION</div><h2>Restore your session</h2><p class="auth-subtitle">Your saved login is still on this device. A temporary connection problem must not force you to register another account.</p>'+msgBox()+'<button type="button" class="auth-submit-native" id="session-retry" '+(state.authRetrying?"disabled":"")+'>'+retry+'</button><button type="button" class="auth-toggle-native" id="session-signout">Use another account</button></section></main>';
+}
+function sessionStatusBanner(){
+ return '<div class="error" role="status" style="margin:0 0 14px"><strong>Connection interrupted.</strong> Your saved login is being kept. Some live data may pause until the service reconnects. <button type="button" class="btn outline" data-act="retry-session" style="margin:8px 0 0">RETRY CONNECTION</button></div>';
+}
 document.addEventListener("focusin",e=>{if(e.target?.closest?.(".auto-broker-form"))autoTraderBrokerFocusLock=true});
 document.addEventListener("pointerdown",e=>{if(!e.target?.closest?.(".auto-broker-form"))autoTraderBrokerFocusLock=false});
 document.addEventListener("focusout",e=>{if(!e.target?.closest?.(".auto-broker-form"))return;Promise.resolve().then(()=>{const form=document.querySelector(".auto-broker-form");if(!form||!form.contains(document.activeElement))autoTraderBrokerFocusLock=false})});
@@ -2192,7 +2284,7 @@ document.addEventListener("click",async e=>{
  const removeCommunityImage=e.target.closest("[data-act=\"remove-community-image\"]");if(removeCommunityImage){state.communityImage="";render();return}
  const page=e.target.closest("[data-page]");if(page)return go(page.dataset.page);
  const sub=e.target.closest("[data-sub]");if(sub){const s=sub.dataset.sub;if(s==="LOGOUT")return logout();if(s==="SHARE"){try{await navigator.clipboard.writeText(location.href);showMsg("Website link copied.","success")}catch(_){showMsg(location.href)}return}return openSub(s)}
- const act=e.target.closest("[data-act]");if(act){const a=act.dataset.act;try{
+ const act=e.target.closest("[data-act]");if(act){const a=act.dataset.act;try{if(a==="retry-session"){await startup();return}
  if(a==="open-instrument-picker"){state.instrumentSearch="";state.instrumentPickerOpen=true;render();const search=$("instrument-search");if(search){search.readOnly=false;search.disabled=false;search.focus({preventScroll:true})}}
  if(a==="close-instrument-picker"){state.instrumentPickerOpen=false;render()}
  if(a==="choose-profile-avatar"){$("profile-avatar")?.click()}
@@ -2320,7 +2412,7 @@ document.addEventListener("keydown",e=>{
 });
 startup();
 setInterval(()=>{if(state.token&&state.profile&&state.page==="HOME"&&!state.sub){state.toolIndex=(state.toolIndex+1)%3;render()}},10000);
-setInterval(()=>{if(state.token)loadProfile().then(()=>render()).catch(()=>{})},60000);
+setInterval(()=>{if(state.token)loadProfile().then(()=>{if(state.authOffline){state.authOffline=false;render()}}).catch(e=>{if(e.networkError||e.status>=500){state.authOffline=true;render()}})},60000);
 setInterval(()=>{if(state.token)loadDashboardStats()},60000);
 setInterval(()=>{if(state.token&&canNews())loadNews()},600000);
 setInterval(()=>{if(state.token&&state.page==="MARKETS"&&!state.sub){if(state.marketSelectedSymbol)loadMarketCandles();else loadMarkets()}},60000);
