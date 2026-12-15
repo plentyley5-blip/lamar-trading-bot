@@ -481,8 +481,15 @@ class GoldScalperWorker:
         if day_start_balance > 0 and daily_net <= -max_loss:
             self.daily_loss_hit = True
             self.session_active = False
+        if self.daily_loss_hit:
+            # Retry failed broker closes on subsequent ticks; do not leave a
+            # position unmanaged merely because one close request was rejected.
             self._close_all("maximum daily loss protection")
-        if self.session_active and self.session_started is not None:
+
+        if self.session_target_hit:
+            self.session_active = False
+            self._close_all("session profit target reached")
+        elif self.session_active and self.session_started is not None:
             session_net = self._session_pnl()
             target = self._usd_to_account(float(self.risk["profit_target_usd"]))
             if target is None:
@@ -548,6 +555,7 @@ class GoldScalperWorker:
                 "session": {"status": "stopped"},
                 "risk_config": dict(self.risk),
                 "open_positions": [], "recent_deals": [],
+                "disconnect_pending": True,
                 "message": "MT5 account has been disconnected.",
             }
         account = mt5.account_info()
