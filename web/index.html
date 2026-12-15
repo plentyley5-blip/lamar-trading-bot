@@ -1718,6 +1718,26 @@ function lmChartSvg(view=lmChartViewport()){
  }
  return '<svg class="lm-chart-svg" data-lmchart-plot="1" viewBox="0 0 800 350" preserveAspectRatio="none" role="img" aria-label="Interactive LM Analyzer candlestick chart"><defs><marker id="lm-chart-arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L7,3 z" fill="#F5C76A"/></marker></defs>'+grid+bars+lmChartIndicatorSvg(view)+currentLine+lmChartAnnotationsSvg(view)+crosshair+times+'</svg>';
 }
+const LM_CHART_CATALOG_GROUPS=[
+ {name:"Forex",items:["EURUSD","GBPUSD","USDJPY","USDCHF","USDCAD","AUDUSD","NZDUSD","EURGBP","EURJPY","GBPJPY","AUDJPY","EURCHF"]},
+ {name:"Metals",items:["XAUUSD","XAGUSD","XPTUSD"]},
+ {name:"Indices",items:["US500","NAS100","US30","GER40","UK100"]},
+ {name:"Energy",items:["WTI","BRENT","COPPER"]},
+ {name:"Crypto",items:["BTCUSD","ETHUSD","SOLUSD","XRPUSD","LTCUSD","ADAUSD"]},
+ {name:"Stocks",items:["AAPL","MSFT","NVDA","TSLA","AMZN","GOOGL","META"]}
+];
+const LM_CHART_MARKET_NAMES={
+ EURUSD:"Euro / US Dollar",GBPUSD:"British Pound / US Dollar",USDJPY:"US Dollar / Japanese Yen",USDCHF:"US Dollar / Swiss Franc",USDCAD:"US Dollar / Canadian Dollar",AUDUSD:"Australian Dollar / US Dollar",NZDUSD:"New Zealand Dollar / US Dollar",EURGBP:"Euro / British Pound",EURJPY:"Euro / Japanese Yen",GBPJPY:"British Pound / Japanese Yen",AUDJPY:"Australian Dollar / Japanese Yen",EURCHF:"Euro / Swiss Franc",
+ XAUUSD:"Gold / US Dollar",XAGUSD:"Silver / US Dollar",XPTUSD:"Platinum / US Dollar",
+ US500:"S&P 500 Index",NAS100:"Nasdaq 100 Index",US30:"Dow Jones Index",GER40:"Germany 40 Index",UK100:"UK 100 Index",
+ WTI:"WTI Crude Oil",BRENT:"Brent Crude Oil",COPPER:"Copper",
+ BTCUSD:"Bitcoin / US Dollar",ETHUSD:"Ethereum / US Dollar",SOLUSD:"Solana / US Dollar",XRPUSD:"XRP / US Dollar",LTCUSD:"Litecoin / US Dollar",ADAUSD:"Cardano / US Dollar",
+ AAPL:"Apple Inc.",MSFT:"Microsoft Corporation",NVDA:"NVIDIA Corporation",TSLA:"Tesla Inc.",AMZN:"Amazon.com Inc.",GOOGL:"Alphabet Inc.",META:"Meta Platforms Inc."
+};
+function lmChartIsSupportedSymbol(symbol){
+ const value=String(symbol||"").trim().toUpperCase();
+ return LM_CHART_CATALOG_GROUPS.some(group=>group.items.includes(value));
+}
 function lmChartUserNamespace(){
  const p=profile(),raw=String(p.id||p.user_id||p.email||"anonymous").trim().toLowerCase();
  return raw.replace(/[^a-z0-9._-]/g,"_")||"anonymous";
@@ -1737,7 +1757,7 @@ function lmChartLoadUserPreferences(){
  const storedInterval=(()=>{try{return localStorage.getItem(lmChartStorageKey("chart_interval"))}catch(_){return null}})();
  if(storedInterval&&["1min","5min","15min","30min","1h","4h","1day"].includes(storedInterval))state.lmChartInterval=storedInterval;
  const storedSymbol=(()=>{try{return localStorage.getItem(lmChartStorageKey("chart_selected_symbol"))}catch(_){return null}})();
- const valid=value=>Array.isArray(GROUPS)&&GROUPS.some(group=>(group.items||[]).includes(value));
+ const valid=value=>lmChartIsSupportedSymbol(value);
  state.lmChartSelectedSymbol=storedSymbol&&valid(storedSymbol)?storedSymbol:(state.lmChartWatchlist.find(valid)||"");
  lmChartLoadDrawings();
 }
@@ -1806,27 +1826,26 @@ function lmChartPremiumDrawingAllowed(tool){
  return ["TRENDLINE","HORIZONTAL"].includes(tool)||isOwner()||!!profile().premium_access||!!profile().subscription_active||!!profile().trial_active;
 }
 function lmChartSymbolGroup(symbol){
- const group=(Array.isArray(GROUPS)?GROUPS:[]).find(x=>Array.isArray(x.items)&&x.items.includes(symbol));
+ const group=LM_CHART_CATALOG_GROUPS.find(x=>x.items.includes(String(symbol||"").toUpperCase()));
  return group?group.name:"Supported market";
 }
 function lmChartSymbolName(symbol){
- const names={XAUUSD:"Gold",XAGUSD:"Silver",BTCUSD:"Bitcoin",ETHUSD:"Ethereum"};
- if(names[symbol])return names[symbol];
- const group=lmChartSymbolGroup(symbol);return group==="Supported market"?symbol:group;
+ const value=String(symbol||"").toUpperCase();
+ return LM_CHART_MARKET_NAMES[value]||value;
 }
 function lmChartBottomNavigation(){
  const items=[["WATCHLIST","▤","Watchlist"],["CHART","⌁","Chart"],["EXPLORE","◉","Explore"],["COMMUNITY","♧","Community"],["MENU","☰","Menu"]];
  return '<div class="lm-chart-bottom-nav">'+items.map(x=>'<button type="button" class="'+(state.lmChartDestination===x[0]?"active":"")+'" data-lmchart-destination="'+x[0]+'"><span class="nav-ico">'+x[1]+'</span><span>'+x[2]+'</span></button>').join("")+'</div>';
 }
 function lmChartQuoteCategory(symbol){
- const group=(Array.isArray(GROUPS)?GROUPS:[]).find(x=>Array.isArray(x.items)&&x.items.includes(symbol));
- const name=String(group&&group.name||"");
- if(["Major Forex","Forex Crosses","Forex Exotics"].includes(name))return "Forex";
- if(name==="Metals")return "Metals";
- if(name==="Stock Indices")return "Indices";
- if(name==="Energy & Commodities")return "Energy";
- if(name==="Crypto")return "Crypto";
- if(name==="Stocks")return "Stocks";
+ const group=LM_CHART_CATALOG_GROUPS.find(x=>x.items.includes(String(symbol||"").toUpperCase()));
+ if(!group)return null;
+ if(group.name==="Forex")return "Forex";
+ if(group.name==="Metals")return "Metals";
+ if(group.name==="Indices")return "Indices";
+ if(group.name==="Energy")return "Energy";
+ if(group.name==="Crypto")return "Crypto";
+ if(group.name==="Stocks")return "Stocks";
  return null;
 }
 async function lmChartLoadWatchlistQuotes(){
@@ -1866,7 +1885,7 @@ function lmChartWatchlistView(){
 }
 function lmChartExploreView(){
  const query=String(state.lmChartExploreSearch||"").trim().toUpperCase();
- const groups=Array.isArray(GROUPS)?GROUPS:[];
+ const groups=LM_CHART_CATALOG_GROUPS;
  const sections=groups.map(group=>{
   const items=(group.items||[]).filter(symbol=>!query||String(symbol).toUpperCase().includes(query)||String(group.name||"").toUpperCase().includes(query));
   if(!items.length)return "";
@@ -2042,7 +2061,7 @@ function lmChartOverlaySheets(){
  }
  if(state.lmChartPairPickerOpen){
   const query=String(state.lmChartPairSearch||"").trim().toUpperCase();
-  const groups=Array.isArray(GROUPS)?GROUPS:[];
+  const groups=LM_CHART_CATALOG_GROUPS;
   const content=groups.map(group=>{
    const found=(group.items||[]).filter(symbol=>!query||symbol.includes(query)||String(group.name).toUpperCase().includes(query));
    if(!found.length)return "";
