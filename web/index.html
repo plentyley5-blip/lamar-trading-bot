@@ -645,6 +645,35 @@ button[data-act="refresh-news-signal"]{width:30px!important;height:30px!importan
 .lm-chart-section-label{font-size:10px;letter-spacing:.8px;font-weight:950;color:var(--bright);margin:14px 0 7px}
 @media(max-width:520px){.lm-chart-result-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.lm-chart-shell{padding:14px}.lm-chart-frame{padding:3px}.lm-chart-intervals button{padding:8px 9px}}
 
+
+/* Android-style LM Chart Watchlist / Explore / Community navigation */
+.lm-chart-bottom-nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;margin-top:15px;padding:7px;border:1px solid rgba(112,159,213,.18);border-radius:14px;background:rgba(4,15,29,.88)}
+.lm-chart-bottom-nav button{min-width:0;padding:10px 3px;border:1px solid transparent;border-radius:10px;background:transparent;color:var(--muted);font-size:10px;font-weight:900}
+.lm-chart-bottom-nav button.active{border-color:rgba(47,140,255,.32);background:rgba(47,140,255,.17);color:#fff}
+.lm-chart-symbol-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0 7px;padding:10px 12px;border:1px solid rgba(112,159,213,.18);border-radius:12px;background:rgba(4,15,29,.65)}
+.lm-chart-symbol-row>div{display:grid;gap:3px;flex:1;min-width:90px}
+.lm-chart-symbol-row>div strong{font-size:15px;font-weight:950;color:#fff}
+.lm-chart-symbol-row>div span{font-size:10px;color:var(--muted)}
+.lm-chart-tools-header{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:15px}
+.lm-chart-tools .lm-chart-fav{min-width:32px;padding:7px 8px;margin-left:-5px;color:#8496aa;border-color:rgba(112,159,213,.12)}
+.lm-chart-tools .lm-chart-fav.selected{color:#F5C76A;border-color:rgba(245,199,106,.32);background:rgba(245,199,106,.08)}
+.lm-chart-indicators{display:flex;gap:7px;flex-wrap:wrap;margin:8px 0 13px}
+.lm-chart-indicators button{border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);color:var(--muted);font-size:10px;font-weight:900;padding:9px 10px}
+.lm-chart-indicators button.active{color:#fff;border-color:var(--bright);background:rgba(47,140,255,.2)}
+.lm-chart-watch-list{display:grid;gap:7px;margin-top:14px}
+.lm-chart-watch-row,.lm-chart-explore-row{display:flex;align-items:center;gap:7px;padding:10px 12px;border:1px solid rgba(112,159,213,.17);border-radius:12px;background:rgba(4,15,29,.58)}
+.lm-chart-watch-select{display:flex;align-items:center;justify-content:space-between;gap:10px;flex:1;min-width:0;padding:4px;border:0;background:transparent;color:#fff;text-align:left}
+.lm-chart-watch-select strong{font-size:12px;font-weight:950}
+.lm-chart-watch-select span{font-size:10px;color:var(--muted);text-align:right}
+.lm-chart-watch-remove,.lm-chart-watch-add{width:34px;height:32px;flex:0 0 34px;border:1px solid rgba(112,159,213,.2);border-radius:9px;background:rgba(255,255,255,.04);color:var(--gold);font-size:18px;font-weight:900}
+.lm-chart-explore-group{margin-top:14px}
+.lm-chart-explore-group h3{margin:0 0 8px;color:#dce9f8;font-size:12px;font-weight:950}
+.lm-chart-explore-group .lm-chart-explore-row+.lm-chart-explore-row{margin-top:6px}
+.lm-chart-empty{padding:25px 14px;text-align:center;border:1px dashed rgba(112,159,213,.28);border-radius:14px;background:rgba(4,15,29,.48)}
+.lm-chart-empty p{margin:8px 0 13px;color:var(--muted);font-size:11px;line-height:1.5}
+.lm-chart-fullscreen{position:fixed!important;inset:0!important;z-index:10000!important;overflow-y:auto!important;margin:0!important;border-radius:0!important;padding:16px 12px calc(28px + env(safe-area-inset-bottom))!important;background:#061326!important}
+.lm-chart-fullscreen .lm-chart-frame{min-height:35vh}
+@media(max-width:520px){.lm-chart-bottom-nav button{font-size:9px;padding:10px 1px}.lm-chart-symbol-row{gap:5px;padding:8px}.lm-chart-indicators button{flex:1 1 28%}.lm-chart-tools .lm-chart-fav{min-width:29px;padding:7px 6px}.lm-chart-fullscreen .lm-chart-frame{min-height:45vh}}
 </style>
 
 <style id="lm-trade-setup-layout-fix">
