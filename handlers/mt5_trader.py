@@ -604,25 +604,31 @@ def _record_deal(device, body):
     symbol = str(body.get("symbol", "")).strip()[:32]
     if not symbol:
         raise RequestError("MT5 deal symbol is missing.")
-    # A client-supplied magic number alone is not proof; require a recorded
-    # executed signal position on this linked device before storing any deal.
-    execution_rows = _db_request(
-        "GET",
-        _query(
-            "lm_mt5_execution_records",
-            select="id,signal_id,symbol,status",
-            device_id="eq." + str(device["id"]),
-            position_id="eq." + str(position_id),
-            status="eq.executed",
-            limit="1",
-        ),
-    )
-    if not isinstance(execution_rows, list) or not execution_rows:
-        raise RequestError("This MT5 position is not linked to a verified LM Analyzer execution.")
-    stored_symbol = re.sub(r"[^A-Z0-9]", "", str(execution_rows[0].get("symbol", "")).upper())
     actual_symbol = re.sub(r"[^A-Z0-9]", "", symbol.upper())
-    if not stored_symbol or not actual_symbol.startswith(stored_symbol):
-        raise RequestError("MT5 deal symbol does not match the linked LM Analyzer signal.")
+    strategy = str(body.get("strategy", "")).strip().lower()
+    if strategy == "gold_scalper":
+        # Autonomous scalper deals are accepted only for the linked account,
+        # the configured LM magic number, and a broker-specific XAUUSD symbol.
+        if not actual_symbol.startswith("XAUUSD"):
+            raise RequestError("The autonomous Gold scalper can only report XAUUSD deals.")
+    else:
+        # Legacy signal-bridge deals must match a verified completed signal.
+        execution_rows = _db_request(
+            "GET",
+            _query(
+                "lm_mt5_execution_records",
+                select="id,signal_id,symbol,status",
+                device_id="eq." + str(device["id"]),
+                position_id="eq." + str(position_id),
+                status="eq.executed",
+                limit="1",
+            ),
+        )
+        if not isinstance(execution_rows, list) or not execution_rows:
+            raise RequestError("This MT5 position is not linked to a verified LM Analyzer execution.")
+        stored_symbol = re.sub(r"[^A-Z0-9]", "", str(execution_rows[0].get("symbol", "")).upper())
+        if not stored_symbol or not actual_symbol.startswith(stored_symbol):
+            raise RequestError("MT5 deal symbol does not match the linked LM Analyzer signal.")
     payload = {
         "device_id": str(device["id"]),
         "user_id": str(device["user_id"]),
