@@ -57,6 +57,7 @@ class GoldScalperWorker:
         self.previous_delta = 0.0
         self.peak_profit = {}
         self.disconnect_pending = False
+        self.disconnected = False
         self.last_error = ""
         self._connect()
 
@@ -158,6 +159,8 @@ class GoldScalperWorker:
             return {"ok": True, "data": {"saved": True, "risk_config": dict(self.risk),
                                           "message": "All six risk controls were applied to the managed Gold engine."}}
         if action == "start":
+            if "live_authorized" in payload:
+                self.live_authorized = bool(payload.get("live_authorized"))
             info = mt5.account_info()
             if info is None:
                 raise RuntimeError("The MT5 account feed is unavailable.")
@@ -177,6 +180,8 @@ class GoldScalperWorker:
                                           "message": "New entries stopped. Existing LM Gold positions remain under active profit and risk management."}}
         if action == "disconnect":
             self.session_active = False
+            if self.disconnected:
+                return {"ok": True, "data": {"disconnect_pending": False, "message": "MT5 account disconnected."}, "shutdown": True}
             positions = self._managed_positions()
             if positions:
                 self.disconnect_pending = True
@@ -523,6 +528,7 @@ class GoldScalperWorker:
         self._apply_limits()
         if self.disconnect_pending and not self._managed_positions():
             mt5.shutdown()
+            self.disconnected = True
             return
         if self.session_active and not self.session_target_hit and not self.daily_loss_hit:
             direction = direction_from_scores(buy, sell)
@@ -530,6 +536,20 @@ class GoldScalperWorker:
                 self._open_position(direction, atr)
 
     def dashboard(self) -> dict:
+        if self.disconnected:
+            return {
+                "configured": True, "vps_configured": True, "vps_online": True,
+                "vps_status": "ONLINE", "connected": False,
+                "device": {"broker_name": self.account.get("broker_name", ""),
+                           "broker_server": self.account.get("broker_server", ""),
+                           "account_login": int(self.account["account_login"]),
+                           "account_mode": str(self.account.get("account_mode", "real"))},
+                "account": None,
+                "session": {"status": "stopped"},
+                "risk_config": dict(self.risk),
+                "open_positions": [], "recent_deals": [],
+                "message": "MT5 account has been disconnected.",
+            }
         account = mt5.account_info()
         terminal = mt5.terminal_info()
         positions = self._managed_positions()
