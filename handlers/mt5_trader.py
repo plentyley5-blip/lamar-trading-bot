@@ -463,12 +463,12 @@ def _runtime_state(device):
     mode = str(device.get("account_mode", "demo")).lower()
     live_enabled = os.environ.get("LM_MT5_LIVE_TRADING_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
     if not enabled:
-        return "STATE|AUTO_DISABLED|LIVE=0\\n"
+        return "STATE|AUTO_DISABLED|LIVE=0\n"
     if mode == "real" and not live_enabled:
-        return "STATE|LIVE_BLOCKED|LIVE=0\\n"
+        return "STATE|LIVE_BLOCKED|LIVE=0\n"
     if mode not in ("demo", "contest", "real"):
-        return "STATE|ACCOUNT_MODE_BLOCKED|LIVE=0\\n"
-    return "STATE|ACTIVE|LIVE={}\\n".format("1" if live_enabled else "0")
+        return "STATE|ACCOUNT_MODE_BLOCKED|LIVE=0\n"
+    return "STATE|ACTIVE|LIVE={}\n".format("1" if live_enabled else "0")
 
 
 def _poll_signal(device):
