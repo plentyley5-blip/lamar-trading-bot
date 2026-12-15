@@ -177,7 +177,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         def save(_method, _path, payload=None, **_kwargs):
             return [dict(original, **payload)]
 
-        candles = [dict(row) for row in self.candles]
+        candles = [dict(row) for row in candles]
         candles[-1].update({"high": 1.1005, "low": 1.0995})
         with (
             patch.object(news, "_now", return_value=self.event_at + timedelta(minutes=10)),
@@ -228,7 +228,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         def save(_method, _path, payload=None, **_kwargs):
             return [dict(original, **payload)]
 
-        candles = [dict(row) for row in self.candles]
+        candles = [dict(row) for row in candles]
         candles[-1].update({"high": 1.1005, "low": 1.0985})
         with (
             patch.object(news, "_now", return_value=self.event_at + timedelta(minutes=10)),
@@ -267,7 +267,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
             "event_bias": "Waiting for confirmation", "reasons": [],
             "key_zones": [], "geopolitical_intelligence": {},
         }
-        candles = [dict(row) for row in self.candles]
+        candles = [dict(row) for row in candles]
         candles[-1].update({"high": 1.1005, "low": 1.0995})
 
         def save(_method, _path, payload=None, **_kwargs):
@@ -307,7 +307,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
             "event_bias": "Waiting for confirmation", "reasons": [],
             "key_zones": [], "geopolitical_intelligence": {},
         }
-        candles = [dict(row) for row in self.candles]
+        candles = [dict(row) for row in candles]
         candles[-1].update({"high": 1.1015, "low": 1.0995})
 
         def save(_method, _path, payload=None, **_kwargs):
@@ -410,7 +410,11 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         ai.assert_not_called()
 
     def test_tp2_touch_retires_old_conditional_setup_and_clears_levels(self):
-        prior_stamp = self.candles[-2]["time"]
+        candles = [
+            {**row, "time": news.parse_candle_time(row["time"])}
+            for row in self.candles
+        ]
+        prior_stamp = candles[-2]["time"]
         original = {
             "id": "setup-tp2", "user_id": self.user["id"],
             "event_key": news._event_key(self.event, self.event_at),
@@ -422,7 +426,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
             "setup_payload": {"market_data_updated_at": prior_stamp.isoformat(), "risk_warnings": []},
             "execution_status": "MANUAL_ONLY", "updated_at": prior_stamp.isoformat(),
         }
-        candles = [dict(row) for row in self.candles]
+        candles = [dict(row) for row in candles]
         candles[-1].update({"open": 1.1030, "high": 1.1070, "low": 1.1020, "close": 1.1065})
         assessment = {
             "signal": "BUY", "confidence": 75, "setup_qualified": False,
@@ -453,7 +457,11 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         self.assertIn("not a verified broker fill or profit", result["warning"].lower())
 
     def test_tp2_touch_allows_a_new_setup_only_when_fresh_levels_qualify(self):
-        prior_stamp = self.candles[-2]["time"]
+        candles = [
+            {**row, "time": news.parse_candle_time(row["time"])}
+            for row in self.candles
+        ]
+        prior_stamp = candles[-2]["time"]
         original = {
             "id": "setup-tp2-new", "user_id": self.user["id"],
             "event_key": news._event_key(self.event, self.event_at),
@@ -465,7 +473,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
             "setup_payload": {"market_data_updated_at": prior_stamp.isoformat(), "risk_warnings": []},
             "execution_status": "MANUAL_ONLY", "updated_at": prior_stamp.isoformat(),
         }
-        candles = [dict(row) for row in self.candles]
+        candles = [dict(row) for row in candles]
         candles[-1].update({"open": 1.1030, "high": 1.1070, "low": 1.1020, "close": 1.1065})
         assessment = {
             "signal": "SELL", "confidence": 78, "setup_qualified": True,
