@@ -167,8 +167,9 @@ class ChartAnalysisDecisionTests(unittest.TestCase):
         self.assertEqual(result["take_profit_2"], "3770")
         self.assertEqual(result["risk_reward"], "1:1.5")
         self.assertEqual(result["trade_horizon"], "SCALP")
-        self.assertIn("SCALP", result["duration"])
-        self.assertIn("not a DAY TRADE or SWING", result["duration"])
+        # Duration is the AI's setup-specific estimate; do not overwrite it
+        # with a canned horizon label after parsing.
+        self.assertEqual(result["duration"], "Short term intraday")
 
     def test_verbose_price_fields_are_blank_when_no_exact_numeric_price_exists(self):
         result = self.parse(self.make_result(
@@ -287,13 +288,12 @@ class ChartAnalysisDecisionTests(unittest.TestCase):
     def test_swing_focus_keeps_multi_session_horizon(self):
         result = self.parse(self.make_result(
             trade_horizon="SWING",
-            duration="Two hours",
+            duration="Approximately 3–5 trading days",
             trade_idea="Buy only after the 4H retest.",
         ), focus="SWING")
         self.assertEqual(result["trade_horizon"], "SWING")
         self.assertTrue(result["trade_idea"].startswith("SWING TRADE"))
-        self.assertIn("multiple days", result["duration"])
-        self.assertIn("weeks", result["duration"])
+        self.assertEqual(result["duration"], "Approximately 3–5 trading days")
         self.assertIn("Trade horizon: SWING", result["data_analysis"])
 
     def test_no_trade_never_keeps_an_executable_order(self):
