@@ -3647,9 +3647,9 @@ function autoTraderView(){
   const brokers=["Exness","XM","IC Markets","Pepperstone","HFM","Deriv","FXTM","AvaTrade","FP Markets","Tickmill","Eightcap","FBS","RoboForex","Other / not listed"];
   const saved=state.autoTraderBrokerName||"",selectValue=brokers.includes(saved)?saved:(saved?"Other / not listed":"");
   const brokerCard='<div class="at-broker-select-card"><label for="auto-broker-name">BROKER</label><select id="auto-broker-name"><option value="" '+(!selectValue?"selected":"")+'>Select Broker</option>'+brokers.map(x=>'<option value="'+safe(x)+'" '+(selectValue===x?"selected":"")+'>'+safe(x)+'</option>').join("")+'</select><small>Choose your MT5 broker</small><span class="at-chevron">⌄</span></div>'+
-   (selectValue==="Other / not listed"?'<div class="at-broker-custom"><input class="at-field" id="auto-broker-custom" type="text" placeholder="Enter broker name" value="'+safe(state.autoTraderBrokerCustom||(!brokers.includes(saved)?saved:""))+'"></div>':"")+
-   (selectValue?'<div class="at-broker-custom"><label class="field-label" for="auto-broker-server">MT5 BROKER SERVER</label><input class="at-field" id="auto-broker-server" list="auto-mt5-servers" type="text" placeholder="Enter exact MT5 server" value="'+safe(state.autoTraderBrokerServer||"")+'"><datalist id="auto-mt5-servers">'+(Array.isArray(state.autoTraderBrokerServers)?state.autoTraderBrokerServers.map(x=>'<option value="'+safe(x)+'">').join(""):"")+'</datalist><button class="btn outline at-action-btn" type="button" data-act="search-autotrader-servers" '+(state.autoTraderBusy||!vpsConfigured?"disabled":"")+'>FIND SERVERS</button><div class="caption" id="auto-server-search-status">'+(vpsConfigured?"Use the exact server name shown in your broker's MT5 welcome email.":"Server lookup is unavailable until the VPS connector is configured; enter your exact server manually.")+'</div></div>':"");
-  const form='<section class="at-panel"><h2 class="at-panel-title">CONNECT YOUR MT5 ACCOUNT</h2><p class="at-copy">Connect your broker account to start the LM SCALPER engine.</p>'+
+   '<div class="at-broker-custom" id="at-custom-broker-wrap" style="display:'+(selectValue==="Other / not listed"?"block":"none")+'"><input class="at-field" id="auto-broker-custom" type="text" placeholder="Enter broker name" value="'+safe(state.autoTraderBrokerCustom||(!brokers.includes(saved)?saved:""))+'"></div>'+
+   '<div class="at-broker-custom" id="at-server-wrap" style="display:'+((selectValue&&selectValue!=="Other / not listed")||(selectValue==="Other / not listed"&&state.autoTraderBrokerCustom)?"block":"none")+'"><label class="field-label" for="auto-broker-server">MT5 BROKER SERVER</label><input class="at-field" id="auto-broker-server" list="auto-mt5-servers" type="text" placeholder="Enter exact MT5 server" value="'+safe(state.autoTraderBrokerServer||"")+'"><datalist id="auto-mt5-servers">'+(Array.isArray(state.autoTraderBrokerServers)?state.autoTraderBrokerServers.map(x=>'<option value="'+safe(x)+'">').join(""):"")+'</datalist><button class="btn outline at-action-btn" type="button" data-act="search-autotrader-servers" '+(state.autoTraderBusy||!vpsConfigured?"disabled":"")+'>FIND SERVERS</button><div class="caption" id="auto-server-search-status">'+(vpsConfigured?"Use the exact server name shown in your broker's MT5 welcome email.":"Server lookup is unavailable until the VPS connector is configured; enter your exact server manually.")+'</div></div>';
+  const form='<section class="at-panel auto-broker-form"><h2 class="at-panel-title">CONNECT YOUR MT5 ACCOUNT</h2><p class="at-copy">Connect your broker account to start the LM SCALPER engine.</p>'+
    (!vpsConfigured?'<p class="at-warning">The managed Windows VPS connector is not configured on the server yet. Account connection is unavailable until its secure VPS endpoint is configured.</p>':!connected?'<p class="at-copy">Your account is hosted by the dedicated Windows MT5 VPS. Your phone or laptop does not need to remain switched on.</p>':"")+
    (connected?'<div class="at-inner-card"><div class="at-inner-title">CONNECTED BROKER ACCOUNT</div>'+[['BROKER',device?.broker_name||d.vps?.broker_name||"—"],["BROKER SERVER",device?.broker_server||d.vps?.broker_server||"—"],["MT5 LOGIN",device?.account_login||"—"],["ACCOUNT TYPE",String(device?.account_mode||"demo").toUpperCase()],["VPS STATUS",d.vps?.status||d.telemetry_status||"CONNECTED"]].map(x=>'<div class="info-line"><span>'+x[0]+'</span><strong>'+safe(x[1])+'</strong></div>').join("")+'<button class="btn danger full at-action-btn" data-act="disconnect-autotrader-vps" '+(state.autoTraderBusy?"disabled":"")+' style="margin-top:11px">DISCONNECT BROKER ACCOUNT</button></div>':
    brokerCard+'<input class="at-field" id="auto-account-login" type="text" inputmode="numeric" autocomplete="username" placeholder="MT5 LOGIN" value="'+safe(state.autoTraderAccountLogin||"")+'"><div class="at-password-wrap"><input class="at-field" id="auto-account-password" type="password" autocomplete="current-password" placeholder="MT5 trading password"><button type="button" class="at-eye" data-act="toggle-autotrader-password" aria-label="Show or hide password">◉</button></div><select class="at-select-field" id="auto-account-mode"><option value="demo" '+((state.autoTraderAccountMode||"demo")==="demo"?"selected":"")+'>DEMO ACCOUNT</option><option value="real" '+(state.autoTraderAccountMode==="real"?"selected":"")+'>REAL ACCOUNT</option></select><label class="at-consent" id="auto-real-consent-wrap" style="display:none"><input id="auto-real-consent" type="checkbox"><span>I confirm that I own this real account and understand live execution remains separately restricted.</span></label><div class="at-security-note">The trading password is sent only to the secure VPS endpoint over HTTPS. It is not stored in your LM Analyzer profile. Never enter an investor password.</div><button class="at-connect" type="button" data-act="connect-autotrader-vps" '+(state.autoTraderBusy||!vpsConfigured?"disabled":"")+'>CONNECT TO MT5</button>'+(!vpsConfigured?'<p class="at-locked-note">Account connection is locked until the secure managed Windows VPS endpoint is configured.</p>':""))+
@@ -3683,10 +3683,25 @@ function autoTraderView(){
 document.addEventListener("input",e=>{
  if(e.target.id==="auto-account-login")state.autoTraderAccountLogin=e.target.value;
  if(e.target.id==="auto-broker-server")state.autoTraderBrokerServer=e.target.value;
- if(e.target.id==="auto-broker-custom")state.autoTraderBrokerCustom=e.target.value;
+ if(e.target.id==="auto-broker-custom"){
+  state.autoTraderBrokerCustom=e.target.value;
+  const serverWrap=$("at-server-wrap");
+  if(serverWrap)serverWrap.style.display=e.target.value.trim()?"block":"none";
+ }
 });
 document.addEventListener("change",e=>{
- if(e.target.id==="auto-broker-name"){state.autoTraderBrokerName=e.target.value;state.autoTraderBrokerCustom="";state.autoTraderBrokerServer="";render()}
+ if(e.target.id==="auto-broker-name"){
+  state.autoTraderBrokerName=e.target.value;
+  state.autoTraderBrokerCustom="";
+  state.autoTraderBrokerServer="";
+  const customWrap=$("at-custom-broker-wrap"),serverWrap=$("at-server-wrap"),server=$("auto-broker-server"),status=$("auto-server-search-status");
+  const isOther=e.target.value==="Other / not listed";
+  if(customWrap)customWrap.style.display=isOther?"block":"none";
+  if(serverWrap)serverWrap.style.display=e.target.value&&!isOther?"block":"none";
+  if(server)server.value="";
+  if(status)status.textContent="Use the exact server name shown in your broker's MT5 welcome email.";
+  if(isOther)$("auto-broker-custom")?.focus({preventScroll:true});
+ }
  if(e.target.id==="auto-account-mode"){state.autoTraderAccountMode=e.target.value;const consent=$("auto-real-consent-wrap");if(consent)consent.style.display=e.target.value==="real"?"flex":"none"}
 });
 
