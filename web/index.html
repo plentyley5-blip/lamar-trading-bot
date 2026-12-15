@@ -2046,7 +2046,7 @@ function lmChartWorkspaceView(){
  const quoteStatus=q&&q.available?(q.quote_state||"LIVE"):"CANDLE FEED";
  const latest=(state.lmChartCandles||[]).slice(-1)[0];
  const pollAge=state.lmChartLastPollMs?Math.max(0,(Date.now()-state.lmChartLastPollMs)/1000):9999;
- const feedLabel=state.lmChartBusy&&state.lmChartCandles.length===0?"LOADING":state.lmChartStale||q&&q.quote_state==="DELAYED"?"DELAYED / CACHED":pollAge<90?"UPDATED · POLLED":"DELAYED";
+ const feedLabel=state.lmChartBusy&&state.lmChartCandles.length===0?"LOADING":state.lmChartStale||q&&q.quote_state==="DELAYED"?"DELAYED / CACHED":state.lmChartCached?"CACHED · POLLED":pollAge<90?"UPDATED · POLLED":"DELAYED";
  const pair=lmChartPairInfo(state.selectedInstrument);
  const currentChange=lmChartChangeMarkup();
  const axis=state.lmChartAxisHidden?"":'<aside class="lm-chart-price-axis" data-lmchart-axis="1"><button type="button" class="lm-chart-axis-toggle" data-act="toggle-lm-chart-axis" aria-label="Hide price scale">›</button><div class="lm-chart-axis-values">'+labels.map(v=>'<span>'+safe(lmChartPriceFormat(v,state.selectedInstrument))+'</span>').join("")+'</div><div class="lm-chart-axis-live" style="top:'+priceTop.toFixed(2)+'%"><div class="lm-chart-live-price '+(latest&&Number(latest.close)<Number(latest.open)?"down":"")+'">'+safe(Number.isFinite(current)?lmChartPriceFormat(current,state.selectedInstrument):"—")+'</div>'+(lmChartCandleCountdown()?'<div class="lm-chart-countdown" id="lm-chart-countdown">'+safe(lmChartCandleCountdown())+'</div>':"")+'</div><button type="button" class="lm-chart-axis-auto" data-act="reset-lm-chart-axis">AUTO</button></aside>';
@@ -2063,7 +2063,7 @@ async function lmChartLoadSelectedQuote(){
  const symbol=String(state.selectedInstrument||"").toUpperCase(),category=lmChartQuoteCategory(symbol);
  if(!state.token||!category){state.lmChartSelectedQuote=null;return}
  if(state.lmChartQuoteBusy)return;
- state.lmChartQuoteBusy=true;
+ state.lmChartQuoteBusy=true;state.lmChartLastQuotePollMs=Date.now();
  try{
   const response=await api("/market_quotes?category="+encodeURIComponent(category));
   const row=(response.markets||[]).find(item=>String(item.symbol||"").toUpperCase()===symbol)||null;
@@ -2075,81 +2075,7 @@ async function lmChartLoadSelectedQuote(){
   if(state.page==="CHART"&&!state.sub&&state.lmChartDestination==="CHART")render();
  }
 }
-async function loadLMChartCandles(force,history,endDate){
- const symbol=String(state.selectedInstrument||"").trim().toUpperCase();
- if(!symbol||state.lmChartBusy)return;
- const isHistory=!!history||!!endDate;
- if(!force&&!isHistory&&state.lmChartLoadingSymbol===symbol&&state.lmChartCandles.length>=20)return;
- const requestId=++state.lmChartRequestId,interval=state.lmChartInterval;
- state.lmChartBusy=true;state.lmChartError="";state.lmChartLoadingSymbol=symbol;
- if(state.page==="CHART"&&!state.sub)render();
- try{
-  let url="/market_candles?symbol="+encodeURIComponent(symbol)+"&interval="+encodeURIComponent(interval);
-  if(isHistory)url+="&history=1";
-  if(endDate)url+="&end_date="+encodeURIComponent(endDate);
-  const response=await api(url);
-  if(requestId!==state.lmChartRequestId)return;
-  const incoming=Array.isArray(response.candles)?response.candles:[];
-  if(incoming.length<2)throw new Error("The provider returned too few candles for this timeframe.");
-  if(isHistory&&endDate){
-   const existing=new Set(state.lmChartCandles.map(row=>String(row.time)));
-   const older=incoming.filter(row=>!existing.has(String(row.time)));
-   if(older.length){
-    state.lmChartCandles=older.concat(state.lmChartCandles).sort((a,b)=>lmChartUtcMillis(a.time)-lmChartUtcMillis(b.time));
-    state.lmChartFirstVisible+=older.length;
-   }
-   state.lmChartHistoryHasMore=!!response.has_more;
-   state.lmChartHistoryCursor=String(incoming[0].time||endDate);
-   state.lmChartLastHistoryErrorCursor="";
-  }else if(isHistory){
-   state.lmChartCandles=incoming.slice().sort((a,b)=>lmChartUtcMillis(a.time)-lmChartUtcMillis(b.time));
-   state.lmChartHistoryHasMore=!!response.has_more;
-   state.lmChartHistoryCursor=String(incoming[0].time||"");
-   state.lmChartVisibleCount=72;
-   const rightSpace=Math.min(18,Math.max(2,Math.floor(state.lmChartVisibleCount/4)));
-   state.lmChartFirstVisible=Math.max(0,state.lmChartCandles.length-state.lmChartVisibleCount+rightSpace);
-   state.lmChartFollowLatest=true;
-   state.lmChartSelectedCandleTime="";
-   state.lmChartSelectedQuote=null;
-  }else{
-   const prior=state.lmChartCandles||[];
-   const map=new Map(prior.map(row=>[String(row.time),row]));
-   incoming.forEach(row=>map.set(String(row.time),row));
-   state.lmChartCandles=[...map.values()].sort((a,b)=>lmChartUtcMillis(a.time)-lmChartUtcMillis(b.time));
-   if(state.lmChartFollowLatest){
-    const count=lmChartClamp(Number(state.lmChartVisibleCount)||72,12,300);
-    const rightSpace=Math.min(18,Math.max(2,Math.floor(count/4)));
-    state.lmChartFirstVisible=Math.max(0,state.lmChartCandles.length-count+rightSpace);
-   }
-  }
-  state.lmChartUpdatedAt=response.updated_at||state.lmChartUpdatedAt||"";
-  state.lmChartStale=!!response.stale;
-  state.lmChartLastPollMs=Date.now();
-  state.lmChartError="";
- }catch(error){
-  if(requestId===state.lmChartRequestId){
-   state.lmChartError=error&&error.message?error.message:"The live chart could not be loaded.";
-   if(!state.lmChartCandles.length)state.lmChartCandles=[];
-   if(isHistory&&endDate)state.lmChartLastHistoryErrorCursor=String(endDate);
-  }
- }finally{
-  if(requestId===state.lmChartRequestId){
-   state.lmChartBusy=false;
-   if(state.page==="CHART"&&!state.sub||state.sub==="ANALYZER")render();
-  }
- }
-}
-async function lmChartLoadOlderHistory(){
- const rows=state.lmChartCandles||[];
- if(state.lmChartHistoryBusy||!state.lmChartHistoryHasMore||rows.length<2||state.lmChartFirstVisible>3)return;
- const cursor=String(rows[0].time||"");
- if(!cursor||cursor===state.lmChartLastHistoryErrorCursor)return;
- state.lmChartHistoryBusy=true;
- try{
-  await loadLMChartCandles(true,true,cursor);
- }finally{state.lmChartHistoryBusy=false}
-}
-function lmChartSelectSymbol(symbol){
+remove superseded early candle loaderfunction lmChartSelectSymbol(symbol){
  const value=String(symbol||"").trim().toUpperCase();
  if(!value||value===state.selectedInstrument){state.lmChartPairPickerOpen=false;render();return}
  state.selectedInstrument=value;
@@ -2366,7 +2292,7 @@ async function loadLMChartCandles(force,history,endDate){
    }
   }
   state.lmChartUpdatedAt=response.updated_at||state.lmChartUpdatedAt||"";
-  state.lmChartStale=!!response.stale;
+  state.lmChartStale=!!response.stale;state.lmChartCached=!!response.cached;
   state.lmChartLastPollMs=Date.now();
   state.lmChartError="";
  }catch(error){
