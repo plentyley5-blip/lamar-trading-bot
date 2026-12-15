@@ -1721,6 +1721,7 @@ def create_background_response(
     # Gemini models still share one provider and one credential/quota.
     if key:
         gemini_network_timed_out = False
+        gemini_quota_exhausted = False
         for model_index, model in enumerate(model_chain):
             model_url = GEMINI_API_BASE + model + ":generateContent"
             request = urllib.request.Request(
@@ -1760,6 +1761,14 @@ def create_background_response(
                         pass
                     message = _gemini_error_message(raw_error) or "upstream request failed"
                     failures.append("Gemini {} HTTP {}: {}".format(model, exc.code, message[:240]))
+                    quota_exhausted = exc.code == 429 and any(
+                        marker in message.lower()
+                        for marker in ("quota", "billing", "resource exhausted", "limit exceeded")
+                    )
+                    if quota_exhausted:
+                        failures.append("Gemini account quota is exhausted; stopping model rotation and preserving time for the independent OpenAI provider.")
+                        gemini_quota_exhausted = True
+                        break
                     transient = exc.code in {408, 425, 429} or 500 <= exc.code <= 599
                     if transient and attempt < attempts - 1:
                         retry_after = None
@@ -1785,17 +1794,29 @@ def create_background_response(
             if gemini_network_timed_out:
                 failures.append("Gemini model timed out; continuing to the next configured Gemini model.")
                 gemini_network_timed_out = False
+            if gemini_quota_exhausted:
+                break
             if provider_deadline - time.monotonic() <= 20.0:
                 failures.append("Gemini model rotation stopped early to preserve time for independent provider failover.")
                 break
     else:
         failures.append("Gemini skipped: GEMINI_API_KEY is not configured.")
 
-    # Independent provider fallback. This uses its own OpenAI credential and
-    # quota; it is not another Gemini model and is therefore genuine provider
-    # failover. GPT-5 mini accepts image inputs and strict JSON-schema output.
+    # Independent OpenAI vision fallback. Keep the model configurable, but
+    # never let a retired/missing model name permanently disable the provider.
+    # Both built-in fallbacks accept chart images and strict JSON-schema output
+    # on the Chat Completions endpoint used below.
     if openai_key:
-        openai_model = os.getenv("OPENAI_ANALYSIS_MODEL", "gpt-5-mini").strip() or "gpt-5-mini"
+        configured_openai_model = os.getenv("OPENAI_ANALYSIS_MODEL", "").strip()
+        openai_models = []
+        for candidate in (
+            configured_openai_model or "gpt-6.1-terra",
+            "gpt-6.1-terra",
+            "gpt-6.2-sol",
+        ):
+            if candidate and candidate not in openai_models:
+                openai_models.append(candidate)
+
         openai_content = []
         for part in content_parts:
             if isinstance(part, dict) and isinstance(part.get("text"), str):
@@ -1813,89 +1834,112 @@ def create_background_response(
                         },
                     })
 
-        openai_payload = {
-            "model": openai_model,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": (
-                        "You are LM Analyzer's independent chart-analysis provider. "
-                        "Follow all supplied trading, safety, instrument-verification, "
-                        "market-data and output instructions exactly. Return only the "
-                        "requested JSON object; do not add Markdown or commentary."
-                    ),
-                },
-                {"role": "user", "content": openai_content},
-            ],
-            "response_format": {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "lm_chart_analysis",
-                    "strict": True,
-                    "schema": OUTPUT_SCHEMA,
-                },
-            },
-            "max_completion_tokens": 4096,
-        }
-        openai_request = urllib.request.Request(
-            "https://api.openai.com/v1/chat/completions",
-            data=json.dumps(openai_payload, separators=(",", ":"), default=json_default).encode("utf-8"),
-            headers={
-                "Authorization": "Bearer " + openai_key,
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-            },
-            method="POST",
-        )
-        try:
+        for model_index, openai_model in enumerate(openai_models):
             remaining = provider_deadline - time.monotonic()
             if remaining <= 3.0:
-                raise TimeoutError("The shared analysis time budget was exhausted before independent-provider failover.")
-            with urllib.request.urlopen(openai_request, timeout=min(25.0, remaining - 2.0)) as response:
-                openai_data = json.loads(response.read().decode("utf-8"))
-            choices = openai_data.get("choices") if isinstance(openai_data, dict) else None
-            message = choices[0].get("message", {}) if isinstance(choices, list) and choices else {}
-            output_text = message.get("content") if isinstance(message, dict) else None
-            if not isinstance(output_text, str) or not output_text.strip():
-                refusal = message.get("refusal") if isinstance(message, dict) else None
-                raise RuntimeError("OpenAI returned no analysis content{}".format(
-                    (": " + str(refusal)[:180]) if refusal else "."
-                ))
-            # Normalize to the response shape already consumed by the existing
-            # parser; downstream validation/reconciliation stays provider-neutral.
-            normalized = {
-                "candidates": [{
-                    "content": {"parts": [{"text": output_text}]},
-                    "finishReason": "STOP",
-                }]
+                failures.append("OpenAI fallback stopped because the shared analysis time budget was exhausted.")
+                break
+
+            openai_payload = {
+                "model": openai_model,
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are LM Analyzer's independent chart-analysis provider. "
+                            "Follow all supplied trading, safety, instrument-verification, "
+                            "market-data and output instructions exactly. Return only the "
+                            "requested JSON object; do not add Markdown or commentary."
+                        ),
+                    },
+                    {"role": "user", "content": openai_content},
+                ],
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "lm_chart_analysis",
+                        "strict": True,
+                        "schema": OUTPUT_SCHEMA,
+                    },
+                },
+                "max_completion_tokens": 4096,
             }
-            print("LM Analyzer chart analysis provider=openai model={} status=success".format(openai_model))
-            return normalized
-        except urllib.error.HTTPError as exc:
-            raw_error = b""
+            openai_request = urllib.request.Request(
+                "https://api.openai.com/v1/chat/completions",
+                data=json.dumps(openai_payload, separators=(",", ":"), default=json_default).encode("utf-8"),
+                headers={
+                    "Authorization": "Bearer " + openai_key,
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+                method="POST",
+            )
             try:
-                raw_error = exc.read()
-            except Exception:
-                pass
-            try:
-                error_data = json.loads(raw_error.decode("utf-8", errors="replace")) if raw_error else {}
-            except Exception:
-                error_data = {}
-            error = error_data.get("error", {}) if isinstance(error_data, dict) else {}
-            error_code = str(error.get("code") or error.get("type") or "").strip()
-            error_message = str(error.get("message") or "upstream request failed").strip()
-            if exc.code == 429 and error_code in {"insufficient_quota", "billing_hard_limit_reached"}:
-                failures.append("OpenAI HTTP 429: account quota/credits exhausted; independent provider key exists but cannot generate until billing is restored.")
-            else:
-                failures.append("OpenAI HTTP {}{}: {}".format(
+                timeout = min(24.0, max(3.0, remaining - 2.0))
+                with urllib.request.urlopen(openai_request, timeout=timeout) as response:
+                    openai_data = json.loads(response.read().decode("utf-8"))
+                choices = openai_data.get("choices") if isinstance(openai_data, dict) else None
+                message = choices[0].get("message", {}) if isinstance(choices, list) and choices else {}
+                output_text = message.get("content") if isinstance(message, dict) else None
+                if not isinstance(output_text, str) or not output_text.strip():
+                    refusal = message.get("refusal") if isinstance(message, dict) else None
+                    raise RuntimeError("OpenAI returned no analysis content{}".format(
+                        (": " + str(refusal)[:180]) if refusal else "."
+                    ))
+                normalized = {
+                    "candidates": [{
+                        "content": {"parts": [{"text": output_text}]},
+                        "finishReason": "STOP",
+                    }]
+                }
+                print("LM Analyzer chart analysis provider=openai model={} status=success".format(openai_model))
+                return normalized
+            except urllib.error.HTTPError as exc:
+                raw_error = b""
+                try:
+                    raw_error = exc.read()
+                except Exception:
+                    pass
+                try:
+                    error_data = json.loads(raw_error.decode("utf-8", errors="replace")) if raw_error else {}
+                except Exception:
+                    error_data = {}
+                error = error_data.get("error", {}) if isinstance(error_data, dict) else {}
+                error_code = str(error.get("code") or error.get("type") or "").strip()
+                error_message = str(error.get("message") or "upstream request failed").strip()
+                if exc.code == 429 and error_code in {"insufficient_quota", "billing_hard_limit_reached"}:
+                    failures.append("OpenAI HTTP 429: account quota/credits exhausted; independent provider key exists but cannot generate until billing is restored.")
+                    break
+
+                failures.append("OpenAI model {} HTTP {}{}: {}".format(
+                    openai_model,
                     exc.code,
                     (" (" + error_code + ")") if error_code else "",
-                    error_message[:260],
+                    error_message[:220],
                 ))
-        except (urllib.error.URLError, TimeoutError) as exc:
-            failures.append("OpenAI network/timeout: {}".format(str(getattr(exc, "reason", exc))[:240]))
-        except (json.JSONDecodeError, RuntimeError, KeyError, IndexError, TypeError) as exc:
-            failures.append("OpenAI invalid response: {}".format(str(exc)[:260]))
+                fallback_status = exc.code in {400, 404, 408, 409, 425, 429} or 500 <= exc.code <= 599
+                if (
+                    fallback_status
+                    and model_index < len(openai_models) - 1
+                    and provider_deadline - time.monotonic() > 5.0
+                ):
+                    failures.append("OpenAI model {} failed; trying the next supported vision model.".format(openai_model))
+                    continue
+                break
+            except (urllib.error.URLError, TimeoutError) as exc:
+                failures.append("OpenAI model {} network/timeout: {}".format(
+                    openai_model, str(getattr(exc, "reason", exc))[:220]
+                ))
+                if (
+                    model_index < len(openai_models) - 1
+                    and provider_deadline - time.monotonic() > 8.0
+                ):
+                    failures.append("OpenAI model timed out; trying the next supported vision model.")
+                    continue
+                break
+            except (json.JSONDecodeError, RuntimeError, KeyError, IndexError, TypeError) as exc:
+                failures.append("OpenAI model {} invalid response: {}".format(openai_model, str(exc)[:240]))
+                break
     else:
         failures.append("OpenAI skipped: OPENAI_API_KEY is not configured.")
 

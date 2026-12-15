@@ -94,7 +94,7 @@ class GeminiModelFailoverTests(unittest.TestCase):
                 }
             }]
         }
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-gemini-key", "OPENAI_API_KEY": "test-openai-key", "OPENAI_ANALYSIS_MODEL": "gpt-5-mini"}):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-gemini-key", "OPENAI_API_KEY": "test-openai-key"}):
             with patch.object(analysis_common, "api_key", return_value="test-gemini-key"):
                 with patch.object(
                     analysis_common.urllib.request,
@@ -114,9 +114,94 @@ class GeminiModelFailoverTests(unittest.TestCase):
         openai_request = mocked.call_args_list[-1].args[0]
         self.assertEqual(openai_request.full_url, "https://api.openai.com/v1/chat/completions")
         request_body = json.loads(openai_request.data.decode("utf-8"))
-        self.assertEqual(request_body["model"], "gpt-5-mini")
+        self.assertEqual(request_body["model"], "gpt-6.1-terra")
         self.assertEqual(request_body["response_format"]["type"], "json_schema")
         self.assertTrue(any(part.get("type") == "image_url" for part in request_body["messages"][1]["content"]))
+
+    def test_deprecated_openai_model_falls_back_to_current_vision_model(self):
+        openai_payload = {
+            "choices": [{
+                "message": {
+                    "content": json.dumps({"signal": "NO TRADE", "setup_status": "NO_SETUP"})
+                }
+            }]
+        }
+        stale_model_error = urllib.error.HTTPError(
+            "https://api.openai.com/v1/chat/completions",
+            404,
+            "model not found",
+            {},
+            io.BytesIO(json.dumps({
+                "error": {
+                    "code": "model_not_found",
+                    "message": "The model gpt-5-mini has been deprecated."
+                }
+            }).encode("utf-8")),
+        )
+        with patch.dict(os.environ, {
+            "GEMINI_API_KEY": "test-gemini-key",
+            "OPENAI_API_KEY": "test-openai-key",
+            "OPENAI_ANALYSIS_MODEL": "gpt-5-mini",
+        }):
+            with patch.object(analysis_common, "api_key", return_value="test-gemini-key"):
+                with patch.object(
+                    analysis_common.urllib.request,
+                    "urlopen",
+                    side_effect=[
+                        _http_error(503, "overloaded"),
+                        _http_error(503, "overloaded"),
+                        _http_error(503, "overloaded"),
+                        _http_error(503, "overloaded"),
+                        stale_model_error,
+                        _Response(openai_payload),
+                    ],
+                ) as mocked:
+                    result = self._call()
+
+        self.assertEqual(
+            result["candidates"][0]["content"]["parts"][0]["text"],
+            openai_payload["choices"][0]["message"]["content"],
+        )
+        self.assertEqual(mocked.call_count, 6)
+        stale_request = mocked.call_args_list[-2].args[0]
+        working_request = mocked.call_args_list[-1].args[0]
+        self.assertEqual(json.loads(stale_request.data.decode("utf-8"))["model"], "gpt-5-mini")
+        self.assertEqual(json.loads(working_request.data.decode("utf-8"))["model"], "gpt-6.1-terra")
+
+    def test_gemini_provider_quota_error_skips_remaining_gemini_models(self):
+        openai_payload = {
+            "choices": [{"message": {"content": json.dumps({"signal": "NO TRADE"})}}]
+        }
+        with patch.dict(os.environ, {
+            "GEMINI_API_KEY": "test-gemini-key",
+            "OPENAI_API_KEY": "test-openai-key",
+        }):
+            with patch.object(analysis_common, "api_key", return_value="test-gemini-key"):
+                with patch.object(
+                    analysis_common.urllib.request,
+                    "urlopen",
+                    side_effect=[
+                        _http_error(503, "overloaded"),
+                        _http_error(503, "overloaded"),
+                        _http_error(429, "You exceeded your current quota. Check billing details."),
+                        _Response(openai_payload),
+                    ],
+                ) as mocked:
+                    result = self._call()
+
+        self.assertEqual(
+            result["candidates"][0]["content"]["parts"][0]["text"],
+            openai_payload["choices"][0]["message"]["content"],
+        )
+        self.assertEqual(mocked.call_count, 4)
+        self.assertIn(
+            "gemini-3.1-flash-lite:generateContent",
+            mocked.call_args_list[2].args[0].full_url,
+        )
+        self.assertEqual(
+            mocked.call_args_list[3].args[0].full_url,
+            "https://api.openai.com/v1/chat/completions",
+        )
 
     def test_openai_fallback_works_when_gemini_key_is_missing(self):
         openai_payload = {
