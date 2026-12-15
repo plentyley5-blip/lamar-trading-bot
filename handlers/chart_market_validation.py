@@ -1104,8 +1104,6 @@ def _withhold_pending_entry(
     return result
 
 
-def validate_chart_analysis(result, market_context, trade_focus):
-
 def ensure_waiting_plan_complete(result, trade_focus=None):
     """Final response guard: no directional WAITING result can have blank price fields."""
     if not isinstance(result, dict):
@@ -1163,6 +1161,7 @@ def ensure_waiting_plan_complete(result, trade_focus=None):
     return result
 
 
+def validate_chart_analysis(result, market_context, trade_focus):
     """Hard-check trade geometry, recency, volatility and independently observed trend."""
     if not isinstance(result, dict):
         raise ValueError("A parsed chart analysis is required.")
