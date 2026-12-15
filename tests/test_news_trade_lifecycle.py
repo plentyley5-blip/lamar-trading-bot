@@ -98,6 +98,33 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         self.assertEqual(news.evidence_score(72), 72)
         self.assertEqual(news.evidence_score("invalid"), 0)
 
+    def test_pre_release_event_is_not_wait_only_and_unobservable_reaction_is_neutral(self):
+        before_release = self.event_at - timedelta(minutes=30)
+        with patch.object(news, "_now", return_value=before_release):
+            self.assertTrue(news._is_pre_release_event(self.event))
+            confirmed, conflicting = news._filter_unobservable_event_reaction(
+                ["PRICE_STRUCTURE", "EVENT_REACTION"],
+                ["MOMENTUM", "EVENT_REACTION"],
+                news._is_pre_release_event(self.event),
+            )
+
+        self.assertEqual(confirmed, ["PRICE_STRUCTURE"])
+        self.assertEqual(conflicting, ["MOMENTUM"])
+
+    def test_event_reaction_factor_is_preserved_after_release(self):
+        after_release = self.event_at + timedelta(minutes=5)
+        with patch.object(news, "_now", return_value=after_release):
+            pre_release = news._is_pre_release_event(self.event)
+            confirmed, conflicting = news._filter_unobservable_event_reaction(
+                ["PRICE_STRUCTURE", "EVENT_REACTION"],
+                ["MOMENTUM", "EVENT_REACTION"],
+                pre_release,
+            )
+
+        self.assertFalse(pre_release)
+        self.assertEqual(confirmed, ["PRICE_STRUCTURE", "EVENT_REACTION"])
+        self.assertEqual(conflicting, ["MOMENTUM", "EVENT_REACTION"])
+
     def test_continuous_engine_assesses_before_and_after_release(self):
         assessment = {
             "signal": "BUY", "confidence": 80, "setup_qualified": False,
