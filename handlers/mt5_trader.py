@@ -1113,10 +1113,20 @@ def _vps_request(action, user, payload=None, allow_unconfigured=False):
             raw = response.read(128 * 1024).decode("utf-8", errors="replace")
             result = json.loads(raw) if raw else {}
     except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            raw_detail = exc.read(16 * 1024).decode("utf-8", errors="replace")
+            parsed_detail = json.loads(raw_detail) if raw_detail else {}
+            if isinstance(parsed_detail, dict):
+                detail = str(parsed_detail.get("error") or parsed_detail.get("message") or "")[:300]
+        except Exception:
+            detail = ""
         if exc.code in (401, 403):
             raise RuntimeError("The Windows MT5 VPS rejected the connector authentication.") from exc
         if exc.code == 404:
             raise RuntimeError("The Windows MT5 VPS is reachable but its LM AUTO TRADER connector route is missing.") from exc
+        if detail:
+            raise RuntimeError("The Windows MT5 VPS rejected the request: " + detail) from exc
         raise RuntimeError("The Windows MT5 VPS could not complete the request (HTTP {}).".format(exc.code)) from exc
     except (urllib.error.URLError, TimeoutError) as exc:
         raise RuntimeError("The Windows MT5 VPS is unreachable. Check its service and HTTPS address.") from exc
