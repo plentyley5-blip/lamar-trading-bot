@@ -108,54 +108,7 @@ def supabase_request(method, path, payload=None, timeout=30, extra_headers=None)
 
 
 
-ACTIVE_QUOTA_STATUSES = "in.%28queued%2Cprocessing%2Ccompleted%29"
 KAMPALA = ZoneInfo("Africa/Kampala")
-
-def _get_rows(path, timeout=15):
-    result = supabase_request("GET", path, timeout=timeout)
-    if not isinstance(result, list):
-        raise RuntimeError("Supabase returned an invalid quota response.")
-    return result
-
-def _get_quota(user_id):
-    """Resolve trial/paid access centrally; introductory trials have no count cap."""
-    from handlers.subscription_access import get_lm_analyzer_entitlement
-    entitlement = get_lm_analyzer_entitlement(user_id)
-    access_kind = str(entitlement.get("access_kind") or "blocked")
-    if access_kind == "trial" and entitlement.get("premium_access"):
-        return {"allowed": True, "reason": "ok", "quota_type": "trial",
-                "limit": None, "used": 0, "remaining": None,
-                "trial_expires_at": entitlement.get("trial_expires_at")}
-    if access_kind != "subscription" or not entitlement.get("premium_access"):
-        reason = "trial_expired" if access_kind == "expired_trial" else "subscription_expired"
-        return {"allowed": False, "reason": reason, "quota_type": "blocked",
-                "limit": 0, "used": 0, "remaining": 0}
-    sub = entitlement.get("subscription") if isinstance(entitlement.get("subscription"), dict) else {}
-    try:
-        months = int(sub.get("duration_months") or 0)
-        days = int(sub.get("duration_days") or 0)
-    except (TypeError, ValueError):
-        months, days = 0, 0
-    plan_name = str(sub.get("plan") or "").strip().lower()
-    limit = 5 if plan_name in {"weekly", "week"} and days == 7 and months == 0 else {1: 10, 3: 30, 6: 50}.get(months)
-    if not limit:
-        return {"allowed": False, "reason": "unsupported_plan", "quota_type": "blocked",
-                "limit": 0, "used": 0, "remaining": 0}
-    uid = urllib.parse.quote(str(user_id), safe="")
-    now_local = datetime.now(timezone.utc).astimezone(KAMPALA)
-    day_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
-    day_end = day_start + timedelta(days=1)
-    jobs = _get_rows(
-        "/rest/v1/analysis_jobs?user_id=eq." + uid
-        + "&status=" + ACTIVE_QUOTA_STATUSES
-        + "&created_at=gte." + urllib.parse.quote(day_start.astimezone(timezone.utc).isoformat(), safe="")
-        + "&created_at=lt." + urllib.parse.quote(day_end.astimezone(timezone.utc).isoformat(), safe="")
-        + "&select=id&limit=1000"
-    )
-    used = len(jobs)
-    return {"allowed": used < limit, "reason": "ok" if used < limit else "daily_limit",
-            "quota_type": "paid_daily", "limit": limit, "used": used,
-            "remaining": max(0, limit-used), "plan": str(sub.get("plan") or "")}
 
 
 def _sync_legacy_profile_count(user_id, used):
@@ -226,13 +179,25 @@ def verify_optional_upload_ids(user_id, value):
         normalized[timeframe] = upload_id
     return normalized
 
+def _global_analysis_concurrency_limit():
+    """Read a server-side limit; SQL clamps it to a safe range of 1–10."""
+    try:
+        value = int(os.environ.get("LM_MAX_CONCURRENT_ANALYSES", "3"))
+    except (TypeError, ValueError):
+        value = 3
+    return max(1, min(value, 10))
+
+
 def create_queued_job(
     user_id, instrument, trade_focus, higher_timeframe_image, lower_timeframe_image,
     additional_timeframe_images=None, additional_timeframe_upload_ids=None,
+    is_owner=False,
 ):
-    # These fields are required by the existing Supabase schema and worker.
-    # openai_response_id is NOT NULL; the worker replaces "pending" with
-    # the encoded Gemini analysis after processing the queued job.
+    """Atomically validate entitlement/capacity and insert the queued job.
+
+    This RPC serializes enqueue decisions in Postgres, so two requests arriving
+    together cannot both pass the daily quota or concurrency checks.
+    """
     job_id = str(uuid.uuid4())
     job_nonce = uuid.uuid4().hex
     created_at = datetime.now(timezone.utc).isoformat()
@@ -255,14 +220,19 @@ def create_queued_job(
     }
     result = supabase_request(
         "POST",
-        "/rest/v1/analysis_jobs",
-        payload,
+        "/rest/v1/rpc/submit_lm_analysis_job",
+        {
+            "p_job": payload,
+            "p_is_owner": bool(is_owner),
+            "p_global_max_concurrent": _global_analysis_concurrency_limit(),
+        },
         timeout=30,
-        extra_headers={"Prefer": "return=representation"},
     )
-    if not result:
-        raise RuntimeError("The analysis job could not be created.")
-    return job_nonce
+    if isinstance(result, list) and result and isinstance(result[0], dict):
+        result = result[0]
+    if not isinstance(result, dict) or "accepted" not in result:
+        raise RuntimeError("The analysis queue returned an invalid reservation response.")
+    return result
 
 
 def _production_host():
@@ -527,36 +497,7 @@ class handler(BaseHTTPRequestHandler):
             get_job_secret()
 
             owner = is_owner_user(user)
-            quota = None
-            remaining = None
-            if not owner:
-                quota = _get_quota(user_id)
-                if not quota.get("allowed"):
-                    reason = quota.get("reason")
-                    if reason in {"subscription_expired", "trial_expired"}:
-                        message = "Your 72-hour LM Analyzer trial or subscription has expired. View plans to unlock chart analysis."
-                        status_code = 403
-                    elif reason == "unsupported_plan":
-                        message = "This subscription plan does not include analysis access. Please contact LM Analyzer support."
-                        status_code = 403
-                    elif reason == "free_lifetime_limit":
-                        message = "Your 4 free lifetime analyses have been used. Subscribe to continue."
-                        status_code = 429
-                    else:
-                        message = "Your daily analysis limit has been reached. Try again after midnight Uganda time."
-                        status_code = 429
-                    json_response(self, status_code, {
-                        "error": message, "reason": reason,
-                        "quota_type": quota.get("quota_type"),
-                        "daily_limit": quota.get("limit") if quota.get("quota_type") == "paid_daily" else None,
-                        "lifetime_limit": None,
-                        "premium_access": False,
-                        "used": quota.get("used", 0), "remaining": 0, "is_owner": False,
-                    })
-                    return
-                remaining = quota.get("remaining")
-
-            job_nonce = create_queued_job(
+            quota = create_queued_job(
                 user_id=user_id,
                 instrument=instrument,
                 trade_focus=trade_focus,
@@ -564,28 +505,56 @@ class handler(BaseHTTPRequestHandler):
                 lower_timeframe_image=lower_image,
                 additional_timeframe_images=additional_timeframe_images,
                 additional_timeframe_upload_ids=additional_timeframe_upload_ids,
+                is_owner=owner,
             )
+
+            if not quota.get("accepted"):
+                reason = str(quota.get("reason") or "submission_rejected")
+                if reason in {"subscription_expired", "trial_expired"}:
+                    message = "Your 72-hour LM Analyzer trial or subscription has expired. View plans to unlock chart analysis."
+                    status_code = 403
+                elif reason == "unsupported_plan":
+                    message = "This subscription plan does not include analysis access. Please contact LM Analyzer support."
+                    status_code = 403
+                elif reason == "analysis_already_running":
+                    message = "An analysis is already running on your account. Wait for it to finish before starting another. This request was not queued or counted."
+                    status_code = 409
+                elif reason == "service_at_capacity":
+                    message = "LM Analyzer is processing the maximum number of analyses right now. Your request was not queued or counted. Please retry in about a minute."
+                    status_code = 429
+                elif reason == "daily_limit":
+                    message = "Your daily analysis limit has been reached. Try again after midnight Uganda time."
+                    status_code = 429
+                else:
+                    message = "This analysis request could not be accepted. Please try again shortly."
+                    status_code = 429
+
+                json_response(self, status_code, {
+                    "error": message,
+                    "reason": reason,
+                    "quota_type": quota.get("quota_type", "blocked"),
+                    "daily_limit": quota.get("limit") or quota.get("daily_limit"),
+                    "lifetime_limit": None,
+                    "premium_access": reason not in {"subscription_expired", "trial_expired", "unsupported_plan"},
+                    "used": quota.get("used", 0),
+                    "remaining": quota.get("remaining", 0),
+                    "is_owner": owner,
+                    "retry_after_seconds": 60 if reason == "service_at_capacity" else None,
+                })
+                return
+
+            job_nonce = str(quota.get("job_nonce") or "").strip()
+            if not job_nonce:
+                raise RuntimeError("The analysis queue accepted a job without returning its job reference.")
             job_token = create_job_token(job_nonce, instrument, trade_focus, user_id)
 
             # Explicitly wake the worker as well as supporting a Supabase
-            # Database Webhook. This prevents an indefinitely queued job when
-            # the webhook is missing or was misconfigured.
-            # No legacy daily-slot reservation is used: quota is computed from
-            # existing job history and the subscription row.
+            # Database Webhook. The database RPC has already reserved capacity
+            # and the applicable quota atomically before this worker is started.
             wake_analysis_worker(job_nonce, user_id, False)
-            if not owner and quota is not None:
-                _sync_legacy_profile_count(user_id, int(quota.get("used", 0)) + 1)
 
-            # Trial entitlements intentionally have no finite remaining quota.
-            # Do not coerce None to int: the job is already queued and the worker
-            # may complete it before this response is written.
-            quota_used = (quota or {}).get("used")
-            quota_used = int(quota_used or 0)
-            quota_remaining = (quota or {}).get("remaining")
-            remaining_after_submission = (
-                None if quota_remaining is None
-                else max(0, int(quota_remaining) - 1)
-            )
+            if not owner and quota.get("used") is not None:
+                _sync_legacy_profile_count(user_id, int(quota.get("used", 0)))
 
             json_response(self, 202, {
                 "status": "queued",
@@ -593,11 +562,11 @@ class handler(BaseHTTPRequestHandler):
                 "job_nonce": job_nonce,
                 "poll_after_seconds": 2,
                 "is_owner": owner,
-                "daily_limit": None if owner or not quota or quota.get("quota_type") != "paid_daily" else quota.get("limit"),
-                "lifetime_limit": None if owner or not quota or quota.get("quota_type") != "free_lifetime" else 4,
-                "quota_type": "owner_unlimited" if owner else (quota or {}).get("quota_type"),
-                "used": None if owner else quota_used + 1,
-                "remaining": None if owner else remaining_after_submission,
+                "daily_limit": quota.get("daily_limit") if quota.get("quota_type") == "paid_daily" else None,
+                "lifetime_limit": None,
+                "quota_type": quota.get("quota_type", "blocked"),
+                "used": quota.get("used"),
+                "remaining": quota.get("remaining"),
             })
 
         except ValueError as exc:
