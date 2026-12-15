@@ -388,7 +388,7 @@ def _configure_device(device, body):
         "risk_per_trade": _number(body.get("risk_per_trade", 0.25), "risk_per_trade", 0.1, 1.0),
         "max_daily_loss_percent": _number(body.get("max_daily_loss_percent", 2.0), "max_daily_loss_percent", 0.5, 5.0),
         "max_open_positions": _number(body.get("max_open_positions", 1), "max_open_positions", 1, 3, integer=True),
-        "max_trades_per_day": _number(body.get("max_trades_per_day", 3), "max_trades_per_day", 1, 10, integer=True),
+        "max_trades_per_day": _number(body.get("max_trades_per_day", 3), "max_trades_per_day", 1, 300, integer=True),
         "max_lot": _number(body.get("max_lot", 0.1), "max_lot", 0.01, 5.0),
         "min_confidence": _number(body.get("min_confidence", 75), "min_confidence", 50, 100, integer=True),
         "max_signal_age_minutes": _number(body.get("max_signal_age_minutes", 10), "max_signal_age_minutes", 1, MAX_SIGNAL_AGE_MINUTES, integer=True),
@@ -455,6 +455,20 @@ def _load_candidates(device):
             continue
         candidates.append((job, parsed, epoch))
     return candidates
+
+
+def _runtime_state(device):
+    """Cheap, authenticated status poll for the autonomous MT5 scalper."""
+    enabled = bool(device.get("auto_trade_enabled"))
+    mode = str(device.get("account_mode", "demo")).lower()
+    live_enabled = os.environ.get("LM_MT5_LIVE_TRADING_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+    if not enabled:
+        return "STATE|AUTO_DISABLED|LIVE=0\n"
+    if mode == "real" and not live_enabled:
+        return "STATE|LIVE_BLOCKED|LIVE=0\n"
+    if mode not in ("demo", "contest", "real"):
+        return "STATE|ACCOUNT_MODE_BLOCKED|LIVE=0\n"
+    return "STATE|ACTIVE|LIVE={}\n".format("1" if live_enabled else "0")
 
 
 def _poll_signal(device):
@@ -590,25 +604,31 @@ def _record_deal(device, body):
     symbol = str(body.get("symbol", "")).strip()[:32]
     if not symbol:
         raise RequestError("MT5 deal symbol is missing.")
-    # A client-supplied magic number alone is not proof; require a recorded
-    # executed signal position on this linked device before storing any deal.
-    execution_rows = _db_request(
-        "GET",
-        _query(
-            "lm_mt5_execution_records",
-            select="id,signal_id,symbol,status",
-            device_id="eq." + str(device["id"]),
-            position_id="eq." + str(position_id),
-            status="eq.executed",
-            limit="1",
-        ),
-    )
-    if not isinstance(execution_rows, list) or not execution_rows:
-        raise RequestError("This MT5 position is not linked to a verified LM Analyzer execution.")
-    stored_symbol = re.sub(r"[^A-Z0-9]", "", str(execution_rows[0].get("symbol", "")).upper())
     actual_symbol = re.sub(r"[^A-Z0-9]", "", symbol.upper())
-    if not stored_symbol or not actual_symbol.startswith(stored_symbol):
-        raise RequestError("MT5 deal symbol does not match the linked LM Analyzer signal.")
+    strategy = str(body.get("strategy", "")).strip().lower()
+    if strategy == "gold_scalper":
+        # Autonomous scalper deals are accepted only for the linked account,
+        # the configured LM magic number, and a broker-specific XAUUSD symbol.
+        if not actual_symbol.startswith("XAUUSD"):
+            raise RequestError("The autonomous Gold scalper can only report XAUUSD deals.")
+    else:
+        # Legacy signal-bridge deals must match a verified completed signal.
+        execution_rows = _db_request(
+            "GET",
+            _query(
+                "lm_mt5_execution_records",
+                select="id,signal_id,symbol,status",
+                device_id="eq." + str(device["id"]),
+                position_id="eq." + str(position_id),
+                status="eq.executed",
+                limit="1",
+            ),
+        )
+        if not isinstance(execution_rows, list) or not execution_rows:
+            raise RequestError("This MT5 position is not linked to a verified LM Analyzer execution.")
+        stored_symbol = re.sub(r"[^A-Z0-9]", "", str(execution_rows[0].get("symbol", "")).upper())
+        if not stored_symbol or not actual_symbol.startswith(stored_symbol):
+            raise RequestError("MT5 deal symbol does not match the linked LM Analyzer signal.")
     payload = {
         "device_id": str(device["id"]),
         "user_id": str(device["user_id"]),
@@ -1128,7 +1148,7 @@ class handler(BaseHTTPRequestHandler):
     def do_GET(self):
         try:
             action = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("action", [""])[0]
-            if action != "poll":
+            if action not in ("poll", "runtime_state"):
                 json_response(self, 405, {"error": "Use POST for this action."})
                 return
             device = _read_device(self)
@@ -1138,7 +1158,10 @@ class handler(BaseHTTPRequestHandler):
                 parsed.get("account_login", [None])[0] or self.headers.get("X-LM-Account-Login"),
                 parsed.get("broker_server", [None])[0] or self.headers.get("X-LM-Broker-Server"),
             )
-            _text_response(self, 200, _poll_signal(device))
+            if action == "runtime_state":
+                _text_response(self, 200, _runtime_state(device))
+            else:
+                _text_response(self, 200, _poll_signal(device))
         except RequestError as exc:
             _text_response(self, 401, "STATE|UNAUTHORIZED|{}\n".format(str(exc).replace("|", "/")))
         except RuntimeError as exc:
