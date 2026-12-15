@@ -371,5 +371,133 @@ class NewsTradeLifecycleTests(unittest.TestCase):
         self.assertEqual(news._order_type("SELL", 1.102, 1.101), "SELL_LIMIT")
 
 
+
+    def test_continuous_monitoring_remains_active_until_24_hours_after_release(self):
+        assessment = {
+            "signal": "BUY", "confidence": 75, "setup_qualified": False,
+            "trend_structure": "Fresh structure check",
+            "event_bias": "No new event surprise is required for the continuous technical assessment.",
+            "reasons": ["Current completed candles still need a qualifying entry."],
+            "key_zones": [], "geopolitical_intelligence": {},
+        }
+        with (
+            patch.object(news, "_now", return_value=self.event_at + timedelta(hours=23, minutes=50)),
+            patch.object(news, "get_geopolitical_context", return_value={}),
+            patch.object(news, "_continuous_monitoring_result", return_value={
+                "stage": "CONTINUOUS", "setup_status": "DIRECTIONAL_BIAS_ONLY",
+                "signal": "WAIT",
+            }) as monitor,
+        ):
+            result = news.assess_news_lifecycle(
+                self.user, self.event, "EURUSD", self.candles, 1,
+                precomputed_assessment=assessment,
+            )
+        self.assertEqual(result["stage"], "CONTINUOUS")
+        monitor.assert_called_once()
+
+    def test_continuous_monitoring_expires_only_after_24_hours_after_release(self):
+        with (
+            patch.object(news, "_now", return_value=self.event_at + timedelta(hours=24, minutes=1)),
+            patch.object(news, "_load_setup", return_value=None),
+            patch.object(news, "ai_assess") as ai,
+        ):
+            result = news.assess_news_lifecycle(
+                self.user, self.event, "EURUSD", self.candles, 1,
+                precomputed_assessment=None,
+            )
+        self.assertEqual(result["setup_status"], "EXPIRED")
+        self.assertIn("monitoring window has ended", result["warning"].lower())
+        ai.assert_not_called()
+
+    def test_tp2_touch_retires_old_conditional_setup_and_clears_levels(self):
+        prior_stamp = self.candles[-2]["time"]
+        original = {
+            "id": "setup-tp2", "user_id": self.user["id"],
+            "event_key": news._event_key(self.event, self.event_at),
+            "instrument": "EURUSD", "event_currency": "USD",
+            "event_title": self.event["title"], "event_at": self.event_at.isoformat(),
+            "signal": "BUY", "confidence": 76, "setup_status": "STAGED",
+            "order_type": "BUY_STOP", "entry": "1.1010", "stop_loss": "1.0990",
+            "take_profit_1": "1.1040", "take_profit_2": "1.1060",
+            "setup_payload": {"market_data_updated_at": prior_stamp.isoformat(), "risk_warnings": []},
+            "execution_status": "MANUAL_ONLY", "updated_at": prior_stamp.isoformat(),
+        }
+        candles = [dict(row) for row in self.candles]
+        candles[-1].update({"open": 1.1030, "high": 1.1070, "low": 1.1020, "close": 1.1065})
+        assessment = {
+            "signal": "BUY", "confidence": 75, "setup_qualified": False,
+            "confirmed_factors": ["PRICE_STRUCTURE"], "conflicting_factors": [],
+            "severe_conflict": False, "trend_structure": "Price has moved through the previous target.",
+            "event_bias": "Current structure is being reassessed.", "reasons": [],
+            "key_zones": [], "geopolitical_intelligence": {},
+        }
+        def save(_method, _path, payload=None, **_kwargs):
+            return [dict(original, **payload)]
+        with (
+            patch.object(news, "_now", return_value=self.event_at + timedelta(minutes=20)),
+            patch.object(news, "_age_seconds", return_value=0),
+            patch.object(news, "_load_setup", return_value=original),
+            patch.object(news, "trade_levels", return_value=None),
+            patch.object(news, "_db_request", side_effect=save),
+        ):
+            result = news._continuous_monitoring_result(
+                self.user["id"], self.event, "EURUSD", candles, 1, assessment, {},
+            )
+        self.assertEqual(result["setup_status"], "DIRECTIONAL_BIAS_ONLY")
+        self.assertEqual(result["signal"], "WAIT")
+        self.assertEqual(result["entry"], "")
+        self.assertEqual(result["stop_loss"], "")
+        self.assertEqual(result["take_profit_1"], "")
+        self.assertEqual(result["take_profit_2"], "")
+        self.assertEqual(result["last_lifecycle_event"], "TARGET_2_TOUCHED")
+        self.assertIn("not a verified broker fill or profit", result["warning"].lower())
+
+    def test_tp2_touch_allows_a_new_setup_only_when_fresh_levels_qualify(self):
+        prior_stamp = self.candles[-2]["time"]
+        original = {
+            "id": "setup-tp2-new", "user_id": self.user["id"],
+            "event_key": news._event_key(self.event, self.event_at),
+            "instrument": "EURUSD", "event_currency": "USD",
+            "event_title": self.event["title"], "event_at": self.event_at.isoformat(),
+            "signal": "BUY", "confidence": 76, "setup_status": "STAGED",
+            "order_type": "BUY_STOP", "entry": "1.1010", "stop_loss": "1.0990",
+            "take_profit_1": "1.1040", "take_profit_2": "1.1060",
+            "setup_payload": {"market_data_updated_at": prior_stamp.isoformat(), "risk_warnings": []},
+            "execution_status": "MANUAL_ONLY", "updated_at": prior_stamp.isoformat(),
+        }
+        candles = [dict(row) for row in self.candles]
+        candles[-1].update({"open": 1.1030, "high": 1.1070, "low": 1.1020, "close": 1.1065})
+        assessment = {
+            "signal": "SELL", "confidence": 78, "setup_qualified": True,
+            "confirmed_factors": ["PRICE_STRUCTURE", "MOMENTUM"], "conflicting_factors": [],
+            "severe_conflict": False, "trend_structure": "Fresh bearish structure after target completion.",
+            "event_bias": "The current price reaction supports a new review.", "reasons": ["Fresh independent structure."],
+            "key_zones": [], "geopolitical_intelligence": {},
+        }
+        new_levels = {
+            "entry": "1.1050", "stop_loss": "1.1080",
+            "take_profit_1": "1.1000", "take_profit_2": "1.0950",
+            "entry_reached": False, "late_entry": False,
+        }
+        def save(_method, _path, payload=None, **_kwargs):
+            return [dict(original, **payload)]
+        with (
+            patch.object(news, "_now", return_value=self.event_at + timedelta(minutes=20)),
+            patch.object(news, "_age_seconds", return_value=0),
+            patch.object(news, "_load_setup", return_value=original),
+            patch.object(news, "trade_levels", return_value=new_levels),
+            patch.object(news, "_db_request", side_effect=save),
+        ):
+            result = news._continuous_monitoring_result(
+                self.user["id"], self.event, "EURUSD", candles, 1, assessment, {},
+            )
+        self.assertEqual(result["setup_status"], "STAGED")
+        self.assertEqual(result["signal"], "SELL")
+        self.assertEqual(result["notification_type"], "NEW_SIGNAL")
+        self.assertEqual(result["entry"], "1.105")
+        self.assertEqual(result["stop_loss"], "1.108")
+        self.assertEqual(result["last_lifecycle_event"], "TARGET_2_TOUCHED")
+
+
 if __name__ == "__main__":
     unittest.main()

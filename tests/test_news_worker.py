@@ -157,5 +157,60 @@ class NewsWorkerQuotaRecoveryTests(unittest.TestCase):
         self.assertIn("status=eq.failed", query)
 
 
+
+    def test_old_completed_event_job_is_reactivated_and_extended_to_24_hours(self):
+        now = datetime(2026, 12, 15, 12, 0, tzinfo=news_worker.LOCAL)
+        event_at = now - timedelta(hours=4)
+        event = {
+            "currency": "USD",
+            "title": "Consumer Price Index m/m",
+            "date": event_at.strftime("%a %d %b %Y"),
+            "time": event_at.strftime("%H:%M"),
+            "actual": "0.2%",
+            "forecast": "0.3%",
+            "previous": "0.1%",
+            "impact": "High",
+        }
+        old_expiry = (event_at + timedelta(hours=3)).astimezone(timezone.utc)
+        existing = {
+            "id": 7001,
+            "status": "completed",
+            "event_data": event,
+            "expires_at": old_expiry.isoformat(),
+        }
+        patches = []
+
+        class FrozenDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+
+        def request(method, _path, payload=None, **_kwargs):
+            if method == "POST":
+                return None
+            if method == "GET":
+                return [existing]
+            raise AssertionError("Unexpected queue request method: " + method)
+
+        with (
+            patch.object(news_worker, "datetime", FrozenDateTime),
+            patch.object(news_worker, "fetch_calendar", return_value=[event]),
+            patch.object(news_worker, "_request", side_effect=request),
+            patch.object(news_worker, "_patch_job",
+                         side_effect=lambda job_id, payload: patches.append((job_id, payload))),
+        ):
+            queued = news_worker._enqueue_upcoming_events()
+
+        self.assertEqual(queued, len(news_worker._instruments("USD")))
+        self.assertEqual(len(patches), 1)
+        self.assertEqual(patches[0][0], 7001)
+        payload = patches[0][1]
+        self.assertEqual(payload["status"], "pending")
+        self.assertEqual(payload["attempt_count"], 0)
+        self.assertIsNone(payload["error"])
+        new_expiry = datetime.fromisoformat(payload["expires_at"])
+        self.assertEqual(new_expiry, (event_at + timedelta(hours=24)).astimezone(timezone.utc))
+
+
 if __name__ == "__main__":
     unittest.main()
