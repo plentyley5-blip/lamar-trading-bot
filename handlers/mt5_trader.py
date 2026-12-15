@@ -388,7 +388,7 @@ def _configure_device(device, body):
         "risk_per_trade": _number(body.get("risk_per_trade", 0.25), "risk_per_trade", 0.1, 1.0),
         "max_daily_loss_percent": _number(body.get("max_daily_loss_percent", 2.0), "max_daily_loss_percent", 0.5, 5.0),
         "max_open_positions": _number(body.get("max_open_positions", 1), "max_open_positions", 1, 3, integer=True),
-        "max_trades_per_day": _number(body.get("max_trades_per_day", 3), "max_trades_per_day", 1, 10, integer=True),
+        "max_trades_per_day": _number(body.get("max_trades_per_day", 3), "max_trades_per_day", 1, 300, integer=True),
         "max_lot": _number(body.get("max_lot", 0.1), "max_lot", 0.01, 5.0),
         "min_confidence": _number(body.get("min_confidence", 75), "min_confidence", 50, 100, integer=True),
         "max_signal_age_minutes": _number(body.get("max_signal_age_minutes", 10), "max_signal_age_minutes", 1, MAX_SIGNAL_AGE_MINUTES, integer=True),
@@ -1128,7 +1128,7 @@ class handler(BaseHTTPRequestHandler):
     def do_GET(self):
         try:
             action = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("action", [""])[0]
-            if action != "poll":
+            if action not in ("poll", "runtime_state"):
                 json_response(self, 405, {"error": "Use POST for this action."})
                 return
             device = _read_device(self)
@@ -1138,7 +1138,21 @@ class handler(BaseHTTPRequestHandler):
                 parsed.get("account_login", [None])[0] or self.headers.get("X-LM-Account-Login"),
                 parsed.get("broker_server", [None])[0] or self.headers.get("X-LM-Broker-Server"),
             )
-            _text_response(self, 200, _poll_signal(device))
+            if action == "runtime_state":
+                enabled = bool(device.get("auto_trade_enabled"))
+                mode = str(device.get("account_mode", "demo")).lower()
+                live_enabled = os.environ.get("LM_MT5_LIVE_TRADING_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+                if not enabled:
+                    state = "STATE|AUTO_DISABLED|LIVE=0\\n"
+                elif mode == "real" and not live_enabled:
+                    state = "STATE|LIVE_BLOCKED|LIVE=0\\n"
+                elif mode not in ("demo", "contest", "real"):
+                    state = "STATE|ACCOUNT_MODE_BLOCKED|LIVE=0\\n"
+                else:
+                    state = "STATE|ACTIVE|LIVE={}\\n".format("1" if live_enabled else "0")
+                _text_response(self, 200, state)
+            else:
+                _text_response(self, 200, _poll_signal(device))
         except RequestError as exc:
             _text_response(self, 401, "STATE|UNAUTHORIZED|{}\n".format(str(exc).replace("|", "/")))
         except RuntimeError as exc:
