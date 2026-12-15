@@ -19,6 +19,7 @@ from handlers.news_signal import (
     RELATED, TZ, NEWS_MONITOR_BEFORE_HOURS, NEWS_MONITOR_AFTER_HOURS,
     parse_event_dt, verify_event, validate_candles,
     ai_assess, assess_news_lifecycle, get_news_candles,
+    reconcile_existing_news_lifecycle,
     _event_key as setup_event_key
 )
 from handlers.geopolitical_context import get_geopolitical_context
@@ -475,20 +476,45 @@ def _assess(job):
     rows = bundle["15min"]
 
     geo = get_geopolitical_context(event.get("currency"))
-    assessment = ai_assess(
-        event, symbol, "CONTINUOUS", rows, geo,
-        {"1h": bundle["1h"], "4h": bundle["4h"]},
-    )
+    assessment = None
+    ai_error_type = None
+    try:
+        assessment = ai_assess(
+            event, symbol, "CONTINUOUS", rows, geo,
+            {"1h": bundle["1h"], "4h": bundle["4h"]},
+        )
+    except Exception as exc:
+        # Do not let an AI quota/outage prevent deterministic lifecycle checks.
+        # Existing setups can still be checked against completed candles for
+        # entry, stop, ambiguity and TP2 transitions. No new setup is created.
+        ai_error_type = type(exc).__name__
+        print(
+            "News AI assessment unavailable; reconciling existing setup from market data only:",
+            str(exc)[:180],
+        )
+
     results = []
     for user_id in user_ids:
         try:
-            result = assess_news_lifecycle(
-                {"id": user_id}, event, symbol, rows, age,
-                precomputed_assessment=assessment,
-                shared_geo=geo,
-                higher_timeframes={"1h": bundle["1h"], "4h": bundle["4h"]},
-            )
-            results.append({"user_id": user_id, "result": result})
+            if assessment is None:
+                result = reconcile_existing_news_lifecycle(
+                    {"id": user_id}, event, symbol, rows, age, shared_geo=geo,
+                )
+                if isinstance(result, dict):
+                    results.append({"user_id": user_id, "result": result})
+                else:
+                    results.append({
+                        "user_id": user_id,
+                        "error": "AI unavailable; no existing active setup was available for market-only reconciliation.",
+                    })
+            else:
+                result = assess_news_lifecycle(
+                    {"id": user_id}, event, symbol, rows, age,
+                    precomputed_assessment=assessment,
+                    shared_geo=geo,
+                    higher_timeframes={"1h": bundle["1h"], "4h": bundle["4h"]},
+                )
+                results.append({"user_id": user_id, "result": result})
         except Exception as exc:
             results.append({"user_id": user_id, "error": str(exc)[:180]})
     return {
@@ -498,6 +524,8 @@ def _assess(job):
         "event_currency": event.get("currency", ""),
         "stage": "CONTINUOUS",
         "market_data_age_seconds": age,
+        "ai_assessment_available": assessment is not None,
+        "ai_error_type": ai_error_type,
         "results": results,
     }
 
