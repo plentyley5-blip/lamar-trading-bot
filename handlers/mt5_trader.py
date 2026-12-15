@@ -457,6 +457,20 @@ def _load_candidates(device):
     return candidates
 
 
+def _runtime_state(device):
+    """Cheap, authenticated status poll for the autonomous MT5 scalper."""
+    enabled = bool(device.get("auto_trade_enabled"))
+    mode = str(device.get("account_mode", "demo")).lower()
+    live_enabled = os.environ.get("LM_MT5_LIVE_TRADING_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+    if not enabled:
+        return "STATE|AUTO_DISABLED|LIVE=0\\n"
+    if mode == "real" and not live_enabled:
+        return "STATE|LIVE_BLOCKED|LIVE=0\\n"
+    if mode not in ("demo", "contest", "real"):
+        return "STATE|ACCOUNT_MODE_BLOCKED|LIVE=0\\n"
+    return "STATE|ACTIVE|LIVE={}\\n".format("1" if live_enabled else "0")
+
+
 def _poll_signal(device):
     if not bool(device.get("auto_trade_enabled")):
         return "STATE|AUTO_DISABLED|LIVE=0\n"
@@ -1139,18 +1153,7 @@ class handler(BaseHTTPRequestHandler):
                 parsed.get("broker_server", [None])[0] or self.headers.get("X-LM-Broker-Server"),
             )
             if action == "runtime_state":
-                enabled = bool(device.get("auto_trade_enabled"))
-                mode = str(device.get("account_mode", "demo")).lower()
-                live_enabled = os.environ.get("LM_MT5_LIVE_TRADING_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
-                if not enabled:
-                    state = "STATE|AUTO_DISABLED|LIVE=0\\n"
-                elif mode == "real" and not live_enabled:
-                    state = "STATE|LIVE_BLOCKED|LIVE=0\\n"
-                elif mode not in ("demo", "contest", "real"):
-                    state = "STATE|ACCOUNT_MODE_BLOCKED|LIVE=0\\n"
-                else:
-                    state = "STATE|ACTIVE|LIVE={}\\n".format("1" if live_enabled else "0")
-                _text_response(self, 200, state)
+                _text_response(self, 200, _runtime_state(device))
             else:
                 _text_response(self, 200, _poll_signal(device))
         except RequestError as exc:
