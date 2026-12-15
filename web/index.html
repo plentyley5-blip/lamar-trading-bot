@@ -2075,7 +2075,7 @@ async function lmChartLoadSelectedQuote(){
   if(state.page==="CHART"&&!state.sub&&state.lmChartDestination==="CHART")render();
  }
 }
-remove superseded early candle loaderfunction lmChartSelectSymbol(symbol){
+function lmChartSelectSymbol(symbol){
  const value=String(symbol||"").trim().toUpperCase();
  if(!value||value===state.selectedInstrument){state.lmChartPairPickerOpen=false;render();return}
  state.selectedInstrument=value;
