@@ -469,6 +469,25 @@ class ChartMarketValidationTests(unittest.TestCase):
 
     def test_exact_150_reward_to_risk_passes_despite_float_rounding(self):
 
+
+
+        result = buy_result(
+            entry_price=1.1000,
+            stop_price=1.0990,
+            take_profit_1_price=1.1015,
+            take_profit_2_price=1.1030,
+            entry="1.1000",
+            stop_loss="1.0990",
+            take_profit_1="1.1015",
+            take_profit_2="1.1030",
+        )
+
+        checked = validate_chart_analysis(result, market_context(), "SCALP")
+
+        self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["market_validation_status"], "PASSED")
+        self.assertEqual(checked["risk_reward"], "1:1.5")
+
     def test_final_waiting_guard_fills_tp2_and_rejects_incomplete_plan(self):
         valid = ensure_waiting_plan_complete({
             "signal": "SELL",
@@ -505,23 +524,6 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(incomplete["entry"], "")
         self.assertTrue(any("WAITING_PLAN_INCOMPLETE" in x for x in incomplete["warnings"]))
 
-
-        result = buy_result(
-            entry_price=1.1000,
-            stop_price=1.0990,
-            take_profit_1_price=1.1015,
-            take_profit_2_price=1.1030,
-            entry="1.1000",
-            stop_loss="1.0990",
-            take_profit_1="1.1015",
-            take_profit_2="1.1030",
-        )
-
-        checked = validate_chart_analysis(result, market_context(), "SCALP")
-
-        self.assertEqual(checked["signal"], "BUY")
-        self.assertEqual(checked["market_validation_status"], "PASSED")
-        self.assertEqual(checked["risk_reward"], "1:1.5")
 
     def test_reward_to_risk_materially_below_150_still_fails(self):
         result = buy_result(
