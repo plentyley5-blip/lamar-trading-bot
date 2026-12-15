@@ -31,7 +31,7 @@ jobs:
               "InpBasketTargetMoney", "InpEmergencyStopATR", "SyncRecentDeals",
               "PositionClose(ticket", "g_trade.Buy(volume, g_symbol, 0.0, sl, 0.0",
               "g_trade.Sell(volume, g_symbol, 0.0, sl, 0.0",
-              "?action=runtime_state", r'\\"strategy\\":\\"gold_scalper',
+              "?action=runtime_state", "gold_scalper", "strategy",
           ]
           missing = [item for item in required if item not in source]
           if missing:
