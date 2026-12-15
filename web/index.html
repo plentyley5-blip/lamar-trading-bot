@@ -2190,6 +2190,29 @@ function lmChartFinishDrawing(gesture,endPoint){
  }
  state.lmChartTool="SELECT";state.lmChartDraft=null;
 }
+function lmChartRefreshPlotInPlace(){
+ const current=document.querySelector(".lm-chart-svg[data-lmchart-plot]");
+ if(!current)return;
+ const box=document.createElement("div");box.innerHTML=lmChartSvg(lmChartViewport());
+ const fresh=box.querySelector("svg");if(fresh)current.innerHTML=fresh.innerHTML;
+}
+function lmChartRefreshAxisInPlace(){
+ const axis=document.querySelector("[data-lmchart-axis]");
+ if(!axis)return;
+ const view=lmChartViewport(),current=lmChartCurrentPrice(),labels=Array.from({length:6},(_,i)=>view.plotHigh-view.range*i/5);
+ const values=axis.querySelector(".lm-chart-axis-values");
+ if(values)values.innerHTML=labels.map(v=>'<span>'+safe(lmChartPriceFormat(v,state.selectedInstrument))+'</span>').join("");
+ const live=axis.querySelector(".lm-chart-axis-live");
+ if(live){
+  const priceTop=Number.isFinite(current)?lmChartClamp((view.plotHigh-current)/view.range*100,0,100):50;
+  live.style.top=priceTop.toFixed(2)+"%";
+  const price=live.querySelector(".lm-chart-live-price");
+  if(price){price.textContent=Number.isFinite(current)?lmChartPriceFormat(current,state.selectedInstrument):"—";price.classList.toggle("down",!!(state.lmChartCandles.slice(-1)[0]&&Number(state.lmChartCandles.slice(-1)[0].close)<Number(state.lmChartCandles.slice(-1)[0].open)))}
+  let timer=live.querySelector(".lm-chart-countdown"),countdown=lmChartCandleCountdown();
+  if(countdown&&!timer){timer=document.createElement("div");timer.className="lm-chart-countdown";timer.id="lm-chart-countdown";live.appendChild(timer)}
+  if(timer){if(countdown){timer.textContent=countdown;timer.style.display="block"}else timer.style.display="none"}
+ }
+}
 function lmChartAttachGestures(){
  if(state.lmChartGesturesAttached)return;state.lmChartGesturesAttached=true;
  const pointers=new Map();let gesture=null;
@@ -2226,7 +2249,7 @@ function lmChartAttachGestures(){
    ev.preventDefault();
    const delta=ev.clientY-gesture.lastY;gesture.lastY=ev.clientY;
    state.lmChartPriceZoom=lmChartClamp((Number(state.lmChartPriceZoom)||1)*Math.exp(-delta*5/Math.max(100,gesture.rect.height)),.12,18);
-   render();return;
+   lmChartRefreshPlotInPlace();lmChartRefreshAxisInPlace();return;
   }
   if(!pointers.has(ev.pointerId))return;
   const item=pointers.get(ev.pointerId);item.x=ev.clientX;item.y=ev.clientY;item.p=point(ev,item.svg);
@@ -2240,13 +2263,13 @@ function lmChartAttachGestures(){
     state.lmChartFirstVisible=lmChartClamp((Number(state.lmChartFirstVisible)||0)+shift,0,Math.max(0,state.lmChartCandles.length-gesture.startCount+18));
     if(state.lmChartFirstVisible<gesture.startFirst)state.lmChartFollowLatest=false;
     else if(state.lmChartFirstVisible>=Math.max(0,state.lmChartCandles.length-gesture.startCount+16))state.lmChartFollowLatest=true;
-    gesture.startFirst=state.lmChartFirstVisible;
+    gesture.startFirst=state.lmChartFirstVisible;lmChartRefreshPlotInPlace();
    }
   }else if(gesture.mode==="draw"&&gesture.id===ev.pointerId){
    if(Math.hypot(ev.clientX-gesture.startX,ev.clientY-(gesture.startPoint&&gesture.svg?gesture.svg.getBoundingClientRect().top+gesture.startPoint.y*gesture.svg.getBoundingClientRect().height:ev.clientY))>3)gesture.moved=true;
    gesture.lastPoint=item.p;
    if(gesture.tool==="BRUSH")gesture.points.push(item.p);
-   state.lmChartDraft={type:gesture.tool,anchors:[{time:gesture.startPoint.time,price:gesture.startPoint.price},{time:item.p.time,price:item.p.price}]};
+   state.lmChartDraft={type:gesture.tool,anchors:[{time:gesture.startPoint.time,price:gesture.startPoint.price},{time:item.p.time,price:item.p.price}]};lmChartRefreshPlotInPlace();
   }else if(gesture.mode==="pinch"&&pointers.size>=2){
    const pair=[...pointers.values()].slice(0,2),dx=pair[0].x-pair[1].x,dy=pair[0].y-pair[1].y;
    const distance=Math.max(1,Math.hypot(dx,dy));
@@ -2254,7 +2277,7 @@ function lmChartAttachGestures(){
    state.lmChartVisibleCount=next;
    const anchorIndex=gesture.startFirst+gesture.anchorRatio*gesture.startCount;
    state.lmChartFirstVisible=lmChartClamp(Math.round(anchorIndex-gesture.anchorRatio*next),0,Math.max(0,state.lmChartCandles.length-next+18));
-   state.lmChartFollowLatest=false;
+   state.lmChartFollowLatest=false;lmChartRefreshPlotInPlace();
   }
  },{passive:false});
  const finish=ev=>{
@@ -3129,6 +3152,7 @@ function render(force=false){
   if(preservedField.id==="community-comment")state.communityCommentDraft=preservedField.value;
   if(preservedField.id==="lm-chart-question")state.lmChartQuestion=preservedField.value;
   if(preservedField.id==="lm-chart-explore-search")state.lmChartExploreSearch=preservedField.value;
+  if(preservedField.id==="lm-chart-pair-search")state.lmChartPairSearch=preservedField.value;
  }
  if(state.sub==="LIVE_CHAT"&&state.chatAgentScreen==="customer"&&$("customer-support-chat")){
   refreshCustomerSupportChatDom();
@@ -3187,7 +3211,7 @@ function render(force=false){
    const field=$(preservedField.id);
    if(!field)return;
    if((preservedField.id==="community-body"||preservedField.id==="community-comment")&&state.page!=="COMMUNITY")return;
-   if((preservedField.id==="lm-chart-question"||preservedField.id==="lm-chart-explore-search")&&state.page!=="CHART")return;
+   if((preservedField.id==="lm-chart-question"||preservedField.id==="lm-chart-explore-search"||preservedField.id==="lm-chart-pair-search")&&state.page!=="CHART")return;
    field.value=preservedField.value;
    try{field.focus({preventScroll:true});if(typeof field.setSelectionRange==="function"&&preservedField.start!==null)field.setSelectionRange(preservedField.start,preservedField.end,preservedField.direction||"none")}catch(_){field.focus()}
   });
@@ -3455,11 +3479,11 @@ document.addEventListener("compositionend",e=>{
   try{sessionStorage.setItem(lmCommunityDraftKey(),state.communityDraft)}catch(_){}
  }
  if(e.target&&e.target.id==="community-comment")state.communityCommentDraft=e.target.value;
- if(e.target&&e.target.id==="lm-chart-pair-search")state.lmChartPairSearch=e.target.value;
+ if(e.target&&e.target.id==="lm-chart-pair-search"){state.lmChartPairSearch=e.target.value;render()}
  if(e.target&&e.target.id==="lm-chart-question")state.lmChartQuestion=e.target.value;
  if(e.target&&e.target.id==="lm-chart-explore-search")state.lmChartExploreSearch=e.target.value;
 });
-document.addEventListener("input",e=>{if(e.target.id==="lm-chart-question")state.lmChartQuestion=e.target.value;if(e.target.id==="relworx-msisdn")state.relworxPhone=e.target.value;if(e.target.id==="agent-chat-draft")state.chatAgentReplyDraft=e.target.value;if(e.target.id==="risk-instrument"){const symbol=e.target.value.trim().toUpperCase(),saved=loadWebLotProfile(symbol);["tick-size","tick-value","volume-step","min-volume"].forEach((field,i)=>{const input=$("risk-"+field);if(input)input.value=saved?[saved.tickSize,saved.tickValue,saved.volumeStep,saved.minVolume][i]:""})}if(e.target.matches("[data-risk-field]")){state.analysisRiskForm=state.analysisRiskForm||{};state.analysisRiskForm[e.target.dataset.riskField]=e.target.value;state.analysisRiskError=""}if(e.target.id==="community-body"){state.communityDraft=e.target.value;try{sessionStorage.setItem(lmCommunityDraftKey(),state.communityDraft)}catch(_){}}if(e.target.id==="community-comment")state.communityCommentDraft=e.target.value;if(e.target.id==="lm-chart-pair-search")state.lmChartPairSearch=e.target.value;if(e.target.id==="lm-chart-question")state.lmChartQuestion=e.target.value;if(e.target.dataset?.lmchartObjectField&&state.lmChartObjectEditDraft)state.lmChartObjectEditDraft[e.target.dataset.lmchartObjectField]=e.target.value;if(e.target.id==="lm-chart-explore-search")state.lmChartExploreSearch=e.target.value;if(e.target.id==="chat-draft"){state.chatDraft=e.target.value;const send=$("chat-send");if(send)send.disabled=state.chatBusy||(!e.target.value.trim()&&!state.chatAttachment)}if(e.target.id==="instrument-search"){state.instrumentSearch=e.target.value;const results=$("instrument-results");if(results)results.innerHTML=instrumentPickerResults(state.instrumentSearch,state.selectedInstrument)}});
+document.addEventListener("input",e=>{if(e.target.id==="lm-chart-question")state.lmChartQuestion=e.target.value;if(e.target.id==="relworx-msisdn")state.relworxPhone=e.target.value;if(e.target.id==="agent-chat-draft")state.chatAgentReplyDraft=e.target.value;if(e.target.id==="risk-instrument"){const symbol=e.target.value.trim().toUpperCase(),saved=loadWebLotProfile(symbol);["tick-size","tick-value","volume-step","min-volume"].forEach((field,i)=>{const input=$("risk-"+field);if(input)input.value=saved?[saved.tickSize,saved.tickValue,saved.volumeStep,saved.minVolume][i]:""})}if(e.target.matches("[data-risk-field]")){state.analysisRiskForm=state.analysisRiskForm||{};state.analysisRiskForm[e.target.dataset.riskField]=e.target.value;state.analysisRiskError=""}if(e.target.id==="community-body"){state.communityDraft=e.target.value;try{sessionStorage.setItem(lmCommunityDraftKey(),state.communityDraft)}catch(_){}}if(e.target.id==="community-comment")state.communityCommentDraft=e.target.value;if(e.target.id==="lm-chart-pair-search"){state.lmChartPairSearch=e.target.value;if(!e.isComposing)render()}if(e.target.id==="lm-chart-question")state.lmChartQuestion=e.target.value;if(e.target.dataset?.lmchartObjectField&&state.lmChartObjectEditDraft)state.lmChartObjectEditDraft[e.target.dataset.lmchartObjectField]=e.target.value;if(e.target.id==="lm-chart-explore-search")state.lmChartExploreSearch=e.target.value;if(e.target.id==="chat-draft"){state.chatDraft=e.target.value;const send=$("chat-send");if(send)send.disabled=state.chatBusy||(!e.target.value.trim()&&!state.chatAttachment)}if(e.target.id==="instrument-search"){state.instrumentSearch=e.target.value;const results=$("instrument-results");if(results)results.innerHTML=instrumentPickerResults(state.instrumentSearch,state.selectedInstrument)}});
 document.addEventListener("change",async e=>{if(e.target.id==="instrument-select"){state.selectedInstrument=e.target.value;render();return}if(e.target.id==="chat-image"){const file=e.target.files&&e.target.files[0];if(file){try{state.chatAttachment=await compressSupportImage(file);render()}catch(err){state.chatError=err.message;render()}}}
  if(e.target.id==="profile-avatar"){
  const file=e.target.files&&e.target.files[0];if(file){
@@ -3497,7 +3521,9 @@ document.addEventListener("keydown",e=>{
  if(e.target.id==="agent-chat-draft"&&e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendSupportAgentReplyWeb()}
 });
 startup();
-setInterval(()=>{if(state.token&&state.page==="CHART"&&!state.sub&&!state.lmChartBusy&&!state.lmChartAnalysisBusy&&state.lmChartCandles.length>=20)loadLMChartCandles(true)},15000);
+setInterval(()=>{if(state.token&&state.page==="CHART"&&!state.sub){state.lmChartClockMs=Date.now();const countdown=document.getElementById("lm-chart-countdown"),value=lmChartCandleCountdown();if(countdown)countdown.textContent=value||""}},1000);
+setInterval(()=>{if(state.token&&state.page==="CHART"&&!state.sub&&!state.lmChartBusy&&!state.lmChartAnalysisBusy&&state.lmChartCandles.length>=20)loadLMChartCandles(true,false)},15000);
+setInterval(()=>{if(state.token&&state.page==="CHART"&&!state.sub&&state.lmChartDestination==="CHART"&&!state.lmChartQuoteBusy&&Date.now()-(state.lmChartLastQuotePollMs||0)>=60000)lmChartLoadSelectedQuote()},5000);
 setInterval(()=>{if(state.token&&state.profile&&state.page==="HOME"&&!state.sub){state.toolIndex=(state.toolIndex+1)%3;render()}},10000);
 setInterval(()=>{if(state.token)loadProfile().then(()=>{if(state.authOffline){state.authOffline=false;render()}}).catch(e=>{if(e.networkError||e.status>=500){state.authOffline=true;render()}})},60000);
 setInterval(()=>{if(state.token)loadDashboardStats()},60000);
