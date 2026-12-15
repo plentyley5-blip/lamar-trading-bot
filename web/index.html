@@ -1957,8 +1957,8 @@ function lmChartSymbolName(symbol){
  return LM_CHART_MARKET_NAMES[value]||value;
 }
 function lmChartBottomNavigation(){
- const items=[["WATCHLIST","▤","Watchlist"],["CHART","⌁","Chart"],["EXPLORE","◉","Explore"],["COMMUNITY","♧","Community"],["MENU","☰","Menu"]];
- return '<div class="lm-chart-bottom-nav">'+items.map(x=>'<button type="button" class="'+(state.lmChartDestination===x[0]?"active":"")+'" data-lmchart-destination="'+x[0]+'"><span class="nav-ico">'+x[1]+'</span><span>'+x[2]+'</span></button>').join("")+'</div>';
+ const items=[["WATCHLIST","watchlist","Watchlist"],["CHART","chart","Chart"],["EXPLORE","explore","Explore"],["COMMUNITY","community","Community"],["MENU","menu","Menu"]];
+ return '<div class="lm-chart-bottom-nav" aria-label="Chart workspace navigation">'+items.map(x=>'<button type="button" class="'+(state.lmChartDestination===x[0]?"active":"")+'" data-lmchart-destination="'+x[0]+'"><span class="nav-ico">'+lmNavIcon(x[1])+'</span><span>'+x[2]+'</span></button>').join("")+'</div>';
 }
 function lmChartQuoteCategory(symbol){
  const group=LM_CHART_CATALOG_GROUPS.find(x=>x.items.includes(String(symbol||"").toUpperCase()));
