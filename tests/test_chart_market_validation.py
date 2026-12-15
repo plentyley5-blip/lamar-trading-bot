@@ -691,6 +691,29 @@ class ChartMarketValidationTests(unittest.TestCase):
 
     def test_nearby_unbroken_range_breakout_stop_is_allowed(self):
 
+
+        data = market_context()
+        bars = data["timeframes"]["15M"]["candles"]
+        for bar in bars[-13:]:
+            bar["open"] = 1.0999
+            bar["high"] = 1.1003
+            bar["low"] = 1.0995
+            bar["close"] = 1.1000
+        bars[-1]["high"] = 1.1001
+        bars[-1]["close"] = 1.1000
+        result = buy_result(
+            setup_status="WAITING",
+            order_type="STOP",
+            entry_price=1.1004,
+            stop_price=1.0990,
+            take_profit_1_price=1.1026,
+            take_profit_2_price=1.1035,
+        )
+        checked = validate_chart_analysis(result, data, "SCALP")
+        self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["order_type"], "STOP")
+        self.assertEqual(checked["market_validation_status"], "PASSED")
+
     def test_sell_limit_waiting_keeps_validated_prices_when_entry_anchor_is_not_nearby(self):
         data = market_context()
         data["timeframes"]["4H"]["trend"] = "BEARISH"
@@ -724,28 +747,6 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(checked["risk_reward"], "1:1.67")
         self.assertTrue(any("CONDITIONAL LEVELS PRESERVED" in x for x in checked["warnings"]))
 
-
-        data = market_context()
-        bars = data["timeframes"]["15M"]["candles"]
-        for bar in bars[-13:]:
-            bar["open"] = 1.0999
-            bar["high"] = 1.1003
-            bar["low"] = 1.0995
-            bar["close"] = 1.1000
-        bars[-1]["high"] = 1.1001
-        bars[-1]["close"] = 1.1000
-        result = buy_result(
-            setup_status="WAITING",
-            order_type="STOP",
-            entry_price=1.1004,
-            stop_price=1.0990,
-            take_profit_1_price=1.1026,
-            take_profit_2_price=1.1035,
-        )
-        checked = validate_chart_analysis(result, data, "SCALP")
-        self.assertEqual(checked["signal"], "BUY")
-        self.assertEqual(checked["order_type"], "STOP")
-        self.assertEqual(checked["market_validation_status"], "PASSED")
 
     def test_stop_is_withheld_if_range_boundary_has_already_broken(self):
         data = market_context()
