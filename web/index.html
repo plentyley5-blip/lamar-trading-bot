@@ -872,6 +872,49 @@ async function submitAuth(){
   state.msgType="error";
  }finally{state.busy=false;render()}
 }
+async function loadProfile(){
+ const r=await api("/auth",{method:"POST",body:{action:"profile"}});
+ state.profile={...(r.profile||{}),...(r.user||{}),is_owner:!!r.is_owner,quota_type:r.quota_type||"blocked",used:Number(r.used||r.daily_analysis_count||0),daily_limit:r.daily_limit==null?null:Number(r.daily_limit),lifetime_limit:r.lifetime_limit==null?null:Number(r.lifetime_limit),remaining:r.remaining==null?null:Number(r.remaining),analysis_allowed:!!r.analysis_allowed,subscription_active:!!r.subscription_active,subscription_plan:r.subscription_plan||"",subscription_expires_at:r.subscription_expires_at||"",premium_access:!!r.premium_access,trial_active:!!r.trial_active,trial_starts_at:r.trial_starts_at||"",trial_expires_at:r.trial_expires_at||"",access_kind:r.access_kind||""};
+ localStorage.setItem("lm_profile_cache",JSON.stringify(state.profile));
+ state.authOffline=false;
+}
+let refreshInFlight=null;
+async function refreshSession(){
+ if(refreshInFlight)return refreshInFlight;
+ if(!state.refresh)throw requestError("Your session has expired. Please sign in again.",401,{authRefresh:true});
+ const performRefresh=async()=>{
+  // If another tab already rotated the browser's refresh token, use its new
+  // pair rather than submitting the previous one and triggering token reuse.
+  const storedRefresh=localStorage.getItem("lm_refresh_token")||"";
+  const storedAccess=localStorage.getItem("lm_access_token")||"";
+  if(storedRefresh&&storedRefresh!==state.refresh&&storedAccess){
+   state.refresh=storedRefresh;state.token=storedAccess;
+   return state.token;
+  }
+  const refreshToken=storedRefresh||state.refresh;
+  let r;
+  try{
+   r=await api("/auth",{method:"POST",body:{action:"refresh",refresh_token:refreshToken},auth:false,timeout:25000});
+  }catch(e){e.authRefresh=true;throw e}
+  if(!r.access_token)throw requestError("The session service did not return a renewed login session.",502,{networkError:true,authRefresh:true});
+  state.token=r.access_token;
+  state.refresh=r.refresh_token||refreshToken;
+  localStorage.setItem("lm_access_token",state.token);
+  localStorage.setItem("lm_refresh_token",state.refresh);
+  return state.token;
+ };
+ refreshInFlight=(navigator.locks&&typeof navigator.locks.request==="function")
+  ?navigator.locks.request("lm-analyzer-auth-refresh",()=>performRefresh())
+  :performRefresh();
+ try{return await refreshInFlight}
+ finally{refreshInFlight=null}
+}
+async function logout(){
+ state.token="";state.refresh="";state.profile=null;state.authOffline=false;
+ state.communityDraft="";state.communityImage="";state.communityPosts=[];state.autoTrader=null;
+ localStorage.removeItem("lm_access_token");localStorage.removeItem("lm_refresh_token");localStorage.removeItem("lm_profile_cache");
+ state.sub="";state.page="HOME";render();
+}
 function statCard(label,value,sub){return '<div class="stat"><div class="stat-label">'+safe(label)+'</div><div class="stat-value">'+safe(value)+'</div><div class="stat-sub">'+safe(sub)+'</div></div>'}
 async function loadDashboardStats(){try{state.traderStats=await api("/trader_stats")}catch(e){state.traderStats=null}if(state.page==="HOME"&&!state.sub)render()}
 function tradersRightNow(){
@@ -2239,7 +2282,7 @@ async function startup(){
    await logout();
    state.message="Your saved login session has expired. Please sign in again.";
    state.msgType="error";
-  }else if(e.status===401&&!state.refresh){
+  }else if(e.status===401&&!e.networkError){
    await logout();
    state.message="Your saved login session has expired. Please sign in again.";
    state.msgType="error";
