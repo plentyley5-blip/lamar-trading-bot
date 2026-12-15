@@ -3,6 +3,7 @@ name: High Impact News tests
 on:
   push:
     branches:
+      - main
       - high-impact-news-original-setup
       - fix/chart-live-quote-entry-validation
   pull_request:
