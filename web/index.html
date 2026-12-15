@@ -697,6 +697,7 @@ button[data-act="refresh-news-signal"]{width:30px!important;height:30px!importan
 .lm-chart-object-editor{display:grid;gap:9px;margin-top:8px;padding-top:12px;border-top:1px solid rgba(112,159,213,.16)}
 .lm-chart-object-field{display:grid;gap:5px}
 .lm-chart-object-field span{font-size:9px;color:var(--muted);font-weight:900}
+.lm-chart-object-swatch{display:inline-block;width:9px;height:9px;border-radius:50%;border:1px solid rgba(255,255,255,.5);margin-right:7px;vertical-align:middle}.lm-chart-object-row>button:first-child{display:grid;grid-template-columns:12px 1fr;column-gap:6px;align-items:center}.lm-chart-object-row>button:first-child small{grid-column:2;font-size:8px;color:var(--muted)}.lm-chart-object-row>button:first-child strong{font-size:10px}
 </style>
 
 <style id="lm-trade-setup-layout-fix">
@@ -1645,12 +1646,13 @@ function lmChartOpenObjectEditor(index){
  const d=(state.lmChartDrawings||[])[index];if(!d)return;
  const anchors=Array.isArray(d.anchors)?d.anchors:[];
  state.lmChartObjectEditDraft={
-  index,type:d.type||"",label:d.label||"",
+  index,type:d.type||"",label:d.label||"",colorHex:d.colorHex||"#D4AF37",
   price:d.price==null?"":String(d.price),
   startPrice:anchors[0]?.price==null?"":String(anchors[0].price),
   endPrice:anchors[1]?.price==null?"":String(anchors[1].price),
   targetPrice:d.targetPrice==null?"":String(d.targetPrice),
-  levels:Array.isArray(d.levels)?d.levels.join(", "):"0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.618"
+  riskReward:String(d.riskReward||2),
+  levels:Array.isArray(d.levels)?d.levels.join(", "):String(d.fibLevels||"0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.618")
  };
  state.lmChartObjectManagerOpen=true;render();
 }
@@ -1658,7 +1660,7 @@ function lmChartSaveObjectEditor(){
  const draft=state.lmChartObjectEditDraft;if(!draft)return;
  const next=(state.lmChartDrawings||[]).map((original,index)=>{
   if(index!==Number(draft.index))return original;
-  const drawing={...original,label:String(draft.label||"").trim().slice(0,80)||original.label||"Drawing"};
+  const drawing={...original,label:String(draft.label||"").trim().slice(0,80)||original.label||"Drawing",colorHex:String(draft.colorHex||"#D4AF37")};
   const parsePrice=value=>{const n=Number(value);return Number.isFinite(n)&&n>0?n:null};
   if(drawing.type==="horizontal_line"){
    const price=parsePrice(draft.price);if(price===null)throw new Error("Enter a valid positive price for this horizontal line.");
@@ -1667,16 +1669,23 @@ function lmChartSaveObjectEditor(){
   if(Array.isArray(drawing.anchors)&&drawing.anchors.length){
    const anchors=drawing.anchors.map(x=>({...x}));
    const start=parsePrice(draft.startPrice),end=parsePrice(draft.endPrice);
-   if(start!==null)anchors[0].price=start;
-   if(anchors.length>1&&end!==null)anchors[1].price=end;
+   if(start===null)throw new Error("Enter a valid positive start price.");
+   anchors[0].price=start;
+   if(anchors.length>1){if(end===null)throw new Error("Enter a valid positive end price.");anchors[1].price=end}
    drawing.anchors=anchors;
   }
   if(["long_position","short_position"].includes(drawing.type)){
-   const target=parsePrice(draft.targetPrice);if(target!==null)drawing.targetPrice=target;
+   const rr=Number(draft.riskReward);
+   if(!Number.isFinite(rr)||rr<.25||rr>20)throw new Error("Risk:Reward must be between 0.25 and 20.");
+   drawing.riskReward=rr;
+   const entry=Number(drawing.anchors?.[0]?.price),stop=Number(drawing.anchors?.[1]?.price);
+   const risk=Math.abs(entry-stop);
+   if(risk>0)drawing.targetPrice=drawing.type==="long_position"?entry+risk*rr:entry-risk*rr;
+   else {const target=parsePrice(draft.targetPrice);if(target!==null)drawing.targetPrice=target}
   }
   if(drawing.type==="fibonacci"){
-   const levels=String(draft.levels||"").split(",").map(x=>Number(x.trim())).filter(x=>Number.isFinite(x)&&x>=0&&x<=5);
-   if(!levels.length)throw new Error("Enter at least one Fibonacci ratio between 0 and 5.");
+   const levels=String(draft.levels||"").split(",").map(x=>Number(x.trim())).filter(x=>Number.isFinite(x)&&x>=-5&&x<=5);
+   if(levels.length<2)throw new Error("Enter at least two Fibonacci ratios between -5 and 5.");
    drawing.levels=[...new Set(levels)].sort((a,b)=>a-b);
   }
   return drawing;
@@ -1687,12 +1696,15 @@ function lmChartObjectManagerView(){
  const rows=(state.lmChartDrawings||[]).map((d,index)=>{
   const type=String(d.type||"drawing").replace(/_/g," ").toUpperCase();
   const detail=d.type==="horizontal_line"?lmChartPriceFormat(d.price):Array.isArray(d.anchors)&&d.anchors.length?lmChartPriceFormat(d.anchors[0].price):"";
-  return '<div class="lm-chart-object-row"><button type="button" data-lmchart-edit-object="'+index+'"><strong>'+safe(d.label||type)+'</strong><span>'+safe(type)+(detail?" · "+safe(detail):"")+'</span></button><button type="button" data-lmchart-remove-object="'+index+'" aria-label="Delete chart object">×</button></div>';
+  const color=String(d.colorHex||"#D4AF37");
+  return '<div class="lm-chart-object-row"><button type="button" data-lmchart-edit-object="'+index+'"><span class="lm-chart-object-swatch" style="background:'+safe(color)+'"></span><strong>'+safe(d.label||type)+'</strong><small>'+safe(type)+(detail?" · "+safe(detail):"")+'</small></button><button type="button" data-lmchart-remove-object="'+index+'" aria-label="Delete chart object">×</button></div>';
  }).join("");
  const d=state.lmChartObjectEditDraft;
  const field=(name,label,value)=>'<label class="lm-chart-object-field"><span>'+label+'</span><input class="field" data-lmchart-object-field="'+name+'" value="'+safe(value||"")+'" autocomplete="off"></label>';
- const edit=d?'<div class="lm-chart-object-editor"><div class="eyebrow">EDIT OBJECT</div>'+field("label","Label",d.label)+(d.type==="horizontal_line"?field("price","Price",d.price):"")+(d.startPrice!==""?field("startPrice","Start price",d.startPrice):"")+(d.endPrice!==""?field("endPrice","End price",d.endPrice):"")+(["long_position","short_position"].includes(d.type)?field("targetPrice","Target price (optional)",d.targetPrice):"")+(d.type==="fibonacci"?field("levels","Fibonacci ratios (comma separated)",d.levels):"")+'<div class="btn-row"><button type="button" class="btn" data-act="save-lm-chart-object">SAVE OBJECT</button><button type="button" class="btn outline" data-act="cancel-lm-chart-object">CANCEL</button></div></div>':"";
- return '<section class="lm-chart-object-manager"><div class="row-between"><strong>CHART OBJECTS · '+(state.lmChartDrawings||[]).length+'</strong><button type="button" class="btn subtle" data-act="toggle-lm-chart-objects">CLOSE</button></div>'+(rows||'<p class="caption">No chart objects yet. Select a drawing tool and place it on the candles.</p>')+edit+'</section>';
+ const colorOptions=["#D4AF37","#FFFFFF","#2196F3","#00C853","#F44336","#AB47BC","#FF9800"];
+ const colorSelect=d?'<label class="lm-chart-object-field"><span>Drawing colour</span><select class="field" data-lmchart-object-field="colorHex">'+colorOptions.map(c=>'<option value="'+c+'" '+(d.colorHex===c?"selected":"")+'>'+c+'</option>').join("")+'</select></label>':"";
+ const edit=d?'<div class="lm-chart-object-editor"><div class="eyebrow">EDIT OBJECT</div>'+field("label","Label",d.label)+colorSelect+(d.type==="horizontal_line"?field("price","Price",d.price):"")+(d.startPrice!==""?field("startPrice","Start price",d.startPrice):"")+(d.endPrice!==""?field("endPrice","End price",d.endPrice):"")+(["long_position","short_position"].includes(d.type)?field("riskReward","Risk : Reward ratio",d.riskReward):"")+(d.type==="fibonacci"?field("levels","Fibonacci ratios (comma separated)",d.levels):"")+'<div class="btn-row"><button type="button" class="btn" data-act="save-lm-chart-object">SAVE OBJECT</button><button type="button" class="btn outline" data-act="cancel-lm-chart-object">CANCEL</button></div></div>':"";
+ return '<section class="lm-chart-object-manager"><div class="row-between"><strong>CHART OBJECTS · '+(state.lmChartDrawings||[]).length+'</strong><button type="button" class="btn subtle" data-act="toggle-lm-chart-objects">CLOSE</button></div>'+(rows||'<p class="caption">No drawings on this chart yet. Select a tool and place it on the candles.</p>')+edit+'</section>';
 }
 function lmChartWorkspaceView(){
  if(state.lmChartDestination==="WATCHLIST")return lmChartWatchlistView();
