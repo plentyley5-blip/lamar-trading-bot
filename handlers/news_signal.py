@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler
 from zoneinfo import ZoneInfo
 
 from analysis_common import json_response
+from api.lm_push import notify_user_ids
 from api.user_security import (
     extract_bearer_token, verify_access_token, is_owner_user,
     get_supabase_service_key, get_supabase_url,
@@ -1612,6 +1613,89 @@ def _authorized_user(request):
     return user, None
 
 
+def _notify_interactive_news_signal(user, event, symbol, result):
+    """Push a lifecycle transition produced by an interactive instrument assessment."""
+    kind = str(result.get("notification_type", "")).upper()
+    allowed = {
+        "NEW_SIGNAL", "LEVELS_CHANGED", "DIRECTION_REVERSED",
+        "ENTRY_TRIGGERED", "INVALIDATED", "RISK_WARNING",
+    }
+    if kind not in allowed:
+        return None
+    user_id = str(user.get("id", "")).strip() if isinstance(user, dict) else ""
+    if not user_id:
+        return {"sent": 0, "failed": 0, "error": "missing_user"}
+
+    instrument = str(result.get("instrument") or symbol).upper()
+    signal = str(result.get("signal") or "WAIT").upper()
+    entry = str(result.get("entry") or "")
+    stop = str(result.get("stop_loss") or "")
+    tp1 = str(result.get("take_profit_1") or "")
+    tp2 = str(result.get("take_profit_2") or "")
+    event_key = _event_key(event, parse_event_dt(event))
+    setup_id = str(result.get("setup_id") or "")
+    if kind == "ENTRY_TRIGGERED":
+        title = "{} {} ENTRY PRICE TOUCHED · FILL UNVERIFIED".format(instrument, signal)
+        body = ("A completed candle touched the stored entry price. This confirms a price "
+                "trigger only; broker fill is NOT verified. Check your live quote and broker "
+                "orders. Do not treat this as a broker execution.")
+    elif kind == "INVALIDATED":
+        title = "{} NEWS SIGNAL INVALIDATED".format(instrument)
+        body = "Fresh market evidence invalidated the previous setup. Its stored trade levels have been withdrawn. Do not use the old entry or targets."
+    elif kind == "DIRECTION_REVERSED":
+        title = "{} FRESH {} SIGNAL · DIRECTION CHANGED".format(instrument, signal)
+        body = "A fresh independent evaluation validated a new direction. Recheck the live quote, spread and current chart before any manual action."
+    elif kind == "LEVELS_CHANGED":
+        title = "{} {} SIGNAL · LEVELS UPDATED".format(instrument, signal)
+        body = "The validated trade levels changed after fresh market evidence. Review the current plan before taking any manual action."
+    elif kind == "RISK_WARNING":
+        title = "{} NEWS SIGNAL · NEW RISK WARNING".format(instrument)
+        warnings = result.get("risk_warnings") or []
+        body = "A new risk condition was detected: " + " | ".join(str(x)[:100] for x in warnings[:2])
+    else:
+        title = "{} {} HIGH IMPACT NEWS SIGNAL VALIDATED".format(instrument, signal)
+        body = "A new event-linked setup passed the current evidence and price-risk checks. This is a conditional analysis, not a guaranteed outcome."
+    if kind not in ("INVALIDATED", "RISK_WARNING"):
+        body += " Entry {} | SL {} | TP1 {} | TP2 {}".format(entry, stop, tp1, tp2)
+    geo = result.get("geopolitical_intelligence") or {}
+    if geo.get("used_as_confirmation") and geo.get("summary"):
+        body += " | Geo: " + str(geo["summary"])[:70]
+
+    data = {
+        "type": "high_impact_news_signal",
+        "event_key": event_key,
+        "job_id": event_key,
+        "setup_id": setup_id,
+        "instrument": instrument,
+        "stage": "CONTINUOUS",
+        "event_title": str(event.get("title", "")),
+        "event_currency": str(event.get("currency", "")),
+        "event_date": str(event.get("date", "")),
+        "event_time": str(event.get("time", "")),
+        "signal": signal,
+        "setup_status": str(result.get("setup_status", "")),
+        "manual_execution_only": True,
+        "notification_kind": kind,
+        "entry": entry,
+        "stop_loss": stop,
+        "take_profit_1": tp1,
+        "take_profit_2": tp2,
+        "geopolitical_used_as_confirmation": bool(geo.get("used_as_confirmation")),
+        "geopolitical_direction": str(geo.get("instrument_direction", "NEUTRAL")),
+    }
+    try:
+        push = notify_user_ids([user_id], title=title, body=body, data=data)
+        return {
+            "sent": int((push or {}).get("sent", 0) or 0),
+            "failed": int((push or {}).get("failed", 0) or 0),
+            "failure_types": (push or {}).get("failure_types", {}),
+        }
+    except Exception as exc:
+        # A push failure must never turn a saved trade assessment into an API failure.
+        print("interactive news push failed; error_type={}".format(type(exc).__name__))
+        return {"sent": 0, "failed": 0, "error": type(exc).__name__}
+
+
 class handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         json_response(self, 204, {})
@@ -1734,6 +1818,9 @@ class handler(BaseHTTPRequestHandler):
             output.setdefault("market_data_age_seconds", age)
             output.setdefault("current_price", fmt(rows[-1]["close"]))
             output.setdefault("warning", "News signals are conditional and never guarantee a market outcome.")
+            push_result = _notify_interactive_news_signal(user, event, symbol, output)
+            if push_result is not None:
+                output["notification_dispatch"] = push_result
             json_response(self, 200, output)
         except ValueError as exc:
             json_response(self, 400, {"error": str(exc)})
