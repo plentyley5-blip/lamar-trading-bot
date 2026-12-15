@@ -138,10 +138,10 @@ class GoldScalperWorker:
             matches = [name for name in names if name.upper().startswith("XAUUSD")]
             if not matches:
                 matches = [name for name in names if "GOLD" in name.upper()]
-            if not matches:
+            if len(matches) != 1:
+                # Never guess between multiple Gold contracts/aliases: suffixes
+                # can have different contract sizes and margin requirements.
                 return ""
-            # Prefer standard broker suffixes, then the shortest unambiguous alias.
-            matches.sort(key=lambda item: (len(item), item.casefold()))
             candidate = matches[0]
         if not mt5.symbol_select(candidate, True):
             return ""
@@ -497,7 +497,8 @@ class GoldScalperWorker:
             session_net = self._session_pnl()
             target = self._usd_to_account(float(self.risk["profit_target_usd"]))
             if target is None:
-                self.last_error = "Account-currency conversion for the USD session target is unavailable."
+                self.last_error = "Account-currency conversion for the USD session target is unavailable. New entries paused."
+                self.session_active = False
             elif session_net >= target:
                 self.session_target_hit = True
                 self.session_active = False
