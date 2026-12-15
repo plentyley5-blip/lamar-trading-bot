@@ -79,6 +79,14 @@ NEWS_CANDLE_MAX_COMPLETED_AGE_SECONDS = {
     "4h": 12 * 60 * 60,
 }
 NEWS_SETUP_STALE_SECONDS = 45 * 60
+# The event-linked opportunity cycle starts 12 hours before the release and
+# continues for 24 hours afterwards. This is an assessment window, not a
+# requirement to force a trade when live confluence is absent.
+NEWS_MONITOR_BEFORE_HOURS = 12
+NEWS_MONITOR_AFTER_HOURS = 24
+# Interactive app opens may request a fresh assessment, but reuse a recent
+# worker result to avoid duplicate Gemini calls for the same M15 market state.
+NEWS_INTERACTIVE_REFRESH_MIN_SECONDS = 10 * 60
 
 
 def evidence_score(value):
@@ -1416,8 +1424,8 @@ def _continuous_monitoring_result(user_id, event, symbol, rows, market_age, asse
     elif old_price_state == "INVALIDATED" or old_status == "INVALIDATED":
         notification_type = "INVALIDATED"
 
-    expires_at = _iso(event_dt + timedelta(hours=3))
-    if now > event_dt + timedelta(hours=3):
+    expires_at = _iso(event_dt + timedelta(hours=NEWS_MONITOR_AFTER_HOURS))
+    if now > event_dt + timedelta(hours=NEWS_MONITOR_AFTER_HOURS):
         state = "EXPIRED"
         signal = "WAIT"
         confidence = 0
@@ -1504,7 +1512,7 @@ def assess_news_lifecycle(user, event, symbol, rows, market_age, precomputed_ass
     user_id = str(user["id"])
     event_dt = parse_event_dt(event)
     now = _now()
-    if now > event_dt + timedelta(hours=3):
+    if now > event_dt + timedelta(hours=NEWS_MONITOR_AFTER_HOURS):
         existing = _load_setup(user_id, _event_key(event, event_dt), symbol)
         if existing:
             expired = _expire_setup_row(existing)
@@ -1580,7 +1588,9 @@ class handler(BaseHTTPRequestHandler):
             json_response(self, 200, {
                 "event": event, "signals": signals,
                 "server_time": _iso(_now()),
-                "monitoring_window_ends_at": _iso(event_dt + timedelta(hours=3)),
+                "monitoring_window_starts_at": _iso(event_dt - timedelta(hours=NEWS_MONITOR_BEFORE_HOURS)),
+                "monitoring_window_ends_at": _iso(event_dt + timedelta(hours=NEWS_MONITOR_AFTER_HOURS)),
+                "monitoring_window_after_hours": NEWS_MONITOR_AFTER_HOURS,
             })
         except ValueError as exc:
             json_response(self, 400, {"error": str(exc)})
@@ -1604,8 +1614,33 @@ class handler(BaseHTTPRequestHandler):
             if symbol not in RELATED.get(currency, set()):
                 raise ValueError("This instrument is not related to the selected event currency.")
             event_dt = parse_event_dt(event)
-            if _now() > event_dt + timedelta(hours=3):
-                raise ValueError("This high-impact event's monitoring window has ended.")
+            now = _now()
+            monitor_starts_at = event_dt - timedelta(hours=NEWS_MONITOR_BEFORE_HOURS)
+            monitor_ends_at = event_dt + timedelta(hours=NEWS_MONITOR_AFTER_HOURS)
+            if now < monitor_starts_at:
+                raise ValueError(
+                    "Continuous news monitoring begins 12 hours before the scheduled release."
+                )
+            if now > monitor_ends_at:
+                raise ValueError("This high-impact event's 24-hour post-release monitoring window has ended.")
+
+            # When the continuous worker or a recent app session has already
+            # assessed this pair using fresh candles, return that result instead
+            # of spending another AI call on the same M15 snapshot.
+            existing = _load_setup(str(user["id"]), _event_key(event, event_dt), symbol)
+            if existing:
+                setup_data = existing.get("setup_payload")
+                setup_data = setup_data if isinstance(setup_data, dict) else {}
+                assessed_at = setup_data.get("market_data_updated_at") or existing.get("updated_at")
+                if assessed_at and _age_seconds(assessed_at) <= NEWS_INTERACTIVE_REFRESH_MIN_SECONDS:
+                    reused = _setup_response(
+                        existing,
+                        message="The continuous monitor has assessed this instrument recently. It will reassess as new completed candles arrive."
+                    )
+                    reused["assessment_reused"] = True
+                    json_response(self, 200, reused)
+                    return
+
             intervals = ("15min", "1h", "4h")
             api_key = os.environ.get("TWELVE_DATA_API_KEY", "").strip()
             with ThreadPoolExecutor(max_workers=3) as pool:
