@@ -1458,6 +1458,7 @@ function lmChartReadList(key,fallback){
 }
 function lmChartWriteList(key,value){try{localStorage.setItem(key,JSON.stringify(value))}catch(_){}}
 function lmChartLoadUserPreferences(){
+ try{state.lmChartVerticalToolbar=localStorage.getItem(lmChartStorageKey("chart_toolbar_vertical"))==="true"}catch(_){}
  state.lmChartWatchlist=lmChartReadList(lmChartStorageKey("chart_watchlist"),[]);
  state.lmChartFavouriteTools=lmChartReadList(lmChartStorageKey("chart_favourite_drawings"),["TRENDLINE","HORIZONTAL","RECTANGLE","FIBONACCI"]);
  state.lmChartIndicators=lmChartReadList(lmChartStorageKey("chart_indicators"),[]);
@@ -2660,6 +2661,7 @@ document.addEventListener("click",async e=>{
  if(a==="toggle-lm-chart-watchlist")lmChartToggleWatchlist(state.selectedInstrument);
  if(a==="refresh-lm-chart-watchlist")await lmChartLoadWatchlistQuotes();
  if(a==="toggle-lm-chart-fullscreen"){state.lmChartFullscreen=!state.lmChartFullscreen;render()}
+ if(a==="toggle-lm-chart-toolbar-layout"){state.lmChartVerticalToolbar=!state.lmChartVerticalToolbar;try{localStorage.setItem(lmChartStorageKey("chart_toolbar_vertical"),String(state.lmChartVerticalToolbar))}catch(_){}render()}
  if(a==="lm-chart-undo")lmChartUndoDrawing();
  if(a==="lm-chart-redo")lmChartRedoDrawing();
  if(a==="analyse-lm-chart")await analyseLMChart();
