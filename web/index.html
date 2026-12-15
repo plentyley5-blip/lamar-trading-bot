@@ -2363,7 +2363,7 @@ async function loadLMChartCandles(force,history,endDate){
    state.lmChartHistoryHasMore=!!response.has_more;
    state.lmChartHistoryCursor=String(incoming[0].time||"");
    state.lmChartVisibleCount=72;
-   state.lmChartFirstVisible=Math.max(0,state.lmChartCandles.length-72+18);
+   state.lmChartFirstVisible=Math.max(0,state.lmChartCandles.length-72+lmChartRightSpace(72));
    state.lmChartFollowLatest=true;
    state.lmChartSelectedCandleTime="";
    state.lmChartSelectedQuote=null;
@@ -3385,7 +3385,7 @@ document.addEventListener("click",async e=>{
  if(a==="open-lm-chart-add-menu"){state.lmChartAddMenuOpen=true;render()}
  if(a==="close-lm-chart-sheets"){state.lmChartTimeframeOpen=false;state.lmChartPairPickerOpen=false;state.lmChartDrawingLibraryOpen=false;state.lmChartIndicatorsOpen=false;state.lmChartAddMenuOpen=false;state.lmChartObjectManagerOpen=false;state.lmChartObjectEditDraft=null;render()}
  if(a==="toggle-lm-chart-axis"){state.lmChartAxisHidden=!state.lmChartAxisHidden;render()}
- if(a==="reset-lm-chart-axis"){state.lmChartPriceZoom=1;state.lmChartVisibleCount=72;state.lmChartFirstVisible=Math.max(0,state.lmChartCandles.length-72+18);state.lmChartFollowLatest=true;render()}
+ if(a==="reset-lm-chart-axis"){state.lmChartPriceZoom=1;state.lmChartVisibleCount=72;state.lmChartFirstVisible=Math.max(0,state.lmChartCandles.length-72+lmChartRightSpace(72));state.lmChartFollowLatest=true;render()}
  if(a==="cancel-lm-chart-drawing"){state.lmChartTool="SELECT";state.lmChartDraft=null;render()}
  if(a==="open-lm-chart-ai"){if(!canAnalyze()&&!isOwner()){openSub("PLANS")}else{state.lmChartAIOpen=true;render()}}
 
