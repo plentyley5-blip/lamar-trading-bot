@@ -1601,7 +1601,8 @@ function lmChartIndicatorSvg(view){
  if(!visible.length||!(state.lmChartIndicators||[]).length)return "";
  const left=0,right=800,top=10,bottom=316;
  const y=value=>top+(plotHigh-Number(value))/range*(bottom-top);
- const x=index=>((index-first+.5)/count)*800;
+ const plotSlots=count+view.rightSpace;
+ const x=index=>((index-first+.5)/plotSlots)*800;
  const makePath=values=>values.map((v,i)=>v==null?"":x(i+first).toFixed(2)+","+y(v).toFixed(2)).filter(Boolean).join(" ");
  let out="";
  const active=state.lmChartIndicators||[];
@@ -1629,7 +1630,7 @@ function lmChartIndicatorSvg(view){
 function lmChartAnnotationsSvg(view){
  const rows=view.candles,first=view.first,count=view.count,high=view.plotHigh,range=view.range;
  if(!rows.length)return "";
- const top=10,bottom=316,xForTime=time=>((lmChartIndexForTime(time,rows)-first+.5)/count)*800,yForPrice=price=>top+(high-Number(price))/range*(bottom-top);
+ const top=10,bottom=316,plotSlots=count+view.rightSpace,xForTime=time=>((lmChartIndexForTime(time,rows)-first+.5)/plotSlots)*800,yForPrice=price=>top+(high-Number(price))/range*(bottom-top);
  const annotations=[];
  (state.lmChartDrawings||[]).forEach(d=>annotations.push({...d,_source:"USER"}));
  const ai=state.lmChartAnalysis&&state.lmChartAnalysis.annotations;
@@ -1687,7 +1688,7 @@ function lmChartAnnotationsSvg(view){
 function lmChartSvg(view=lmChartViewport()){
  const rows=view.candles,visible=view.visible,count=view.count,first=view.first;
  if(!visible.length)return '<div class="lm-chart-chart-empty"><strong>'+(lmChartSymbol()?"No chart candles loaded":"Add a market to begin")+'</strong><span>'+(lmChartSymbol()?"Live provider candles are loading or temporarily unavailable.":"Open the pair selector below and choose a market. The watchlist strip stays empty until you add symbols.")+'</span></div>';
- const width=800,height=350,left=0,right=800,top=10,bottom=316,step=width/count,body=Math.max(2.4,Math.min(12,step*.58));
+ const width=800,height=350,left=0,right=800,top=10,bottom=316,plotSlots=count+view.rightSpace,step=width/plotSlots,body=Math.max(2.4,Math.min(12,step*.58));
  const y=value=>top+(view.plotHigh-Number(value))/view.range*(bottom-top);
  let grid="";
  for(let i=0;i<=5;i++){
@@ -2118,7 +2119,7 @@ function lmChartPlotPoint(event,svg){
  const rect=svg.getBoundingClientRect(),view=lmChartViewport();
  const px=lmChartClamp((event.clientX-rect.left)/Math.max(1,rect.width),0,.9999);
  const py=lmChartClamp((event.clientY-rect.top)/Math.max(1,rect.height),0,1);
- const index=lmChartClamp(view.first+Math.floor(px*view.count),0,Math.max(0,view.candles.length-1));
+ const index=lmChartClamp(view.first+Math.floor(px*(view.count+view.rightSpace)),0,Math.max(0,view.candles.length-1));
  const candle=view.candles[index];
  const price=view.plotHigh-py*view.range;
  return {index,time:candle?String(candle.time):lmChartTimeAtIndex(index,view.candles),price:Number(price.toPrecision(12)),x:px,y:py};
@@ -2208,13 +2209,13 @@ function lmChartAttachGestures(){
   try{svg.setPointerCapture(ev.pointerId)}catch(_){}
   if(pointers.size===1){
    const tool=String(state.lmChartTool||"SELECT").toUpperCase();
-   gesture={mode:tool!=="SELECT"?"draw":"pan",id:ev.pointerId,svg,startX:ev.clientX,lastX:ev.clientX,startPoint:p,lastPoint:p,startFirst:Number(state.lmChartFirstVisible)||0,startCount:Number(state.lmChartVisibleCount)||72,startTime:Date.now(),moved:false,tool,points:[p]};
+   gesture={mode:tool!=="SELECT"?"draw":"pan",id:ev.pointerId,svg,startX:ev.clientX,lastX:ev.clientX,startPoint:p,lastPoint:p,startFirst:Number(state.lmChartFirstVisible)||0,startCount:Number(state.lmChartVisibleCount)||72,startSpace:lmChartViewport().rightSpace,startTime:Date.now(),moved:false,tool,points:[p]};
   }else if(pointers.size===2&&gesture&&gesture.mode==="pan"){
    const pair=[...pointers.values()];
    const dx=pair[0].x-pair[1].x,dy=pair[0].y-pair[1].y;
    const rect=svg.getBoundingClientRect();
    const midX=(pair[0].x+pair[1].x)/2;
-   gesture={mode:"pinch",svg,startDistance:Math.max(1,Math.hypot(dx,dy)),startCount:Number(state.lmChartVisibleCount)||72,startFirst:Number(state.lmChartFirstVisible)||0,anchorRatio:lmChartClamp((midX-rect.left)/Math.max(1,rect.width),0,1)};
+   gesture={mode:"pinch",svg,startDistance:Math.max(1,Math.hypot(dx,dy)),startCount:Number(state.lmChartVisibleCount)||72,startSpace:lmChartViewport().rightSpace,startFirst:Number(state.lmChartFirstVisible)||0,anchorRatio:lmChartClamp((midX-rect.left)/Math.max(1,rect.width),0,1)};
   }
  },{passive:false});
  document.addEventListener("pointermove",ev=>{
@@ -2231,7 +2232,7 @@ function lmChartAttachGestures(){
    const dx=ev.clientX-gesture.lastX;gesture.lastX=ev.clientX;
    if(Math.abs(ev.clientX-gesture.startX)>3)gesture.moved=true;
    const width=Math.max(1,gesture.svg.getBoundingClientRect().width);
-   const shift=Math.round(-dx/width*gesture.startCount);
+   const shift=Math.round(-dx/width*(gesture.startCount+(gesture.startSpace||0)));
    if(shift){
     state.lmChartFirstVisible=lmChartClamp((Number(state.lmChartFirstVisible)||0)+shift,0,Math.max(0,state.lmChartCandles.length-gesture.startCount+18));
     if(state.lmChartFirstVisible<gesture.startFirst)state.lmChartFollowLatest=false;
@@ -2248,7 +2249,7 @@ function lmChartAttachGestures(){
    const distance=Math.max(1,Math.hypot(dx,dy));
    const next=lmChartClamp(Math.round(gesture.startCount*gesture.startDistance/distance),12,Math.min(300,Math.max(12,state.lmChartCandles.length||300)));
    state.lmChartVisibleCount=next;
-   const anchorIndex=gesture.startFirst+gesture.anchorRatio*gesture.startCount;
+   const anchorIndex=gesture.startFirst+gesture.anchorRatio*(gesture.startCount+(gesture.startSpace||0));
    state.lmChartFirstVisible=lmChartClamp(Math.round(anchorIndex-gesture.anchorRatio*next),0,Math.max(0,state.lmChartCandles.length-next+18));
    state.lmChartFollowLatest=false;lmChartRefreshPlotInPlace();
   }
@@ -2282,7 +2283,7 @@ function lmChartAttachGestures(){
   ev.preventDefault();
   const view=lmChartViewport(),rect=svg.getBoundingClientRect(),ratio=lmChartClamp((ev.clientX-rect.left)/Math.max(1,rect.width),0,1),old=state.lmChartVisibleCount||72;
   const next=lmChartClamp(Math.round(old*Math.exp(ev.deltaY*.002)),12,Math.min(300,Math.max(12,state.lmChartCandles.length||300)));
-  const anchor=(state.lmChartFirstVisible||0)+ratio*old;
+  const anchor=(state.lmChartFirstVisible||0)+ratio*(old+view.rightSpace);
   state.lmChartVisibleCount=next;
   state.lmChartFirstVisible=lmChartClamp(Math.round(anchor-ratio*next),0,Math.max(0,state.lmChartCandles.length-next+18));
   state.lmChartFollowLatest=false;render();
