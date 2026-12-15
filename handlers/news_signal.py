@@ -126,6 +126,26 @@ def parse_event_dt(event):
     except ValueError as exc:
         raise ValueError("The event date or time is invalid. Refresh the economic calendar.") from exc
 
+def _is_pre_release_event(event, now=None):
+    """True only while the scheduled event time is still in the future."""
+    try:
+        current = now if now is not None else _now()
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=TZ)
+        return current < parse_event_dt(event)
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
+def _filter_unobservable_event_reaction(confirmed, conflicting, pre_release):
+    """A future event cannot have an observable reaction yet; absence is neutral."""
+    if not pre_release:
+        return list(confirmed), list(conflicting)
+    return (
+        [factor for factor in confirmed if factor != "EVENT_REACTION"],
+        [factor for factor in conflicting if factor != "EVENT_REACTION"],
+    )
+
 def verify_event(supplied):
     if not isinstance(supplied, dict):
         raise ValueError("Select a high-impact news event first.")
@@ -293,6 +313,7 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None,higher_timeframe
     key=os.environ.get("GEMINI_API_KEY","").strip()
     if not key:
         raise RuntimeError("The AI news-analysis service is not configured.")
+    pre_release = _is_pre_release_event(event)
     geo = geopolitical_context if isinstance(geopolitical_context,dict) else {}
     geo_articles = [
         {"headline":str(x.get("title",""))[:180],
@@ -363,6 +384,18 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None,higher_timeframe
       "Compare each metric's actual, forecast and previous values as one macro release; explain how they reinforce or conflict. "
       "Do not treat a missing actual for one metric as an actual of zero, and do not count the same release shock multiple times."
     )
+    if stage != "ZONE_ONLY" and pre_release:
+      prompt += (
+        "\\n\\nMANDATORY PRE-RELEASE OPPORTUNITY RULE: The scheduled event is still in the future. This is NOT a wait-only phase. "
+        "Do not wait for actual figures, a countdown threshold, or an event reaction before evaluating a trade. "
+        "Analyse the current completed candles as a standalone live technical opportunity. Missing actual data and an unobservable event reaction are NEUTRAL, not negative evidence, not conflicting factors, and must not by themselves force WAIT or artificially cap confidence. "
+        "If a clear PRICE_STRUCTURE or MOMENTUM anchor and at least one genuinely independent confirming factor support the same direction, select BUY or SELL and explain the conditional entry; the server will independently validate the entry, protective stop, target geometry and risk/reward. "
+        "A pending breakout trigger may be staged before price reaches it; do not require the trigger to have already traded. "
+        "Only use WAIT when the supplied live chart itself lacks a sufficiently clear directional setup or a safe conditional entry. "
+        "Do not invent a pre-release news reaction. Keep EVENT_REACTION neutral/unavailable until the release has actually occurred and a price response is observable. "
+        "Mention upcoming release volatility as a grounded risk warning, but do not suppress an otherwise valid technical setup solely because the release is upcoming. "
+        "Confidence measures the strength of the evidence currently visible on the chart; do not cap it at 35 or 40 simply because the release is pending."
+      )
     if stage == "ZONE_ONLY":
       prompt += (
         "ZONE-ONLY REVIEW: This request is ONLY to identify defensible price zones for the live chart before the news signal window. "
@@ -571,6 +604,9 @@ def ai_assess(event,symbol,stage,rows,geopolitical_context=None,higher_timeframe
     confirmed=[str(x).upper() for x in raw_confirmed if str(x).upper() in factor_enum]
     raw_conflicting=result.get("conflicting_factors") if isinstance(result.get("conflicting_factors"),list) else []
     conflicting=[str(x).upper() for x in raw_conflicting if str(x).upper() in factor_enum]
+    confirmed, conflicting = _filter_unobservable_event_reaction(
+        confirmed, conflicting, pre_release
+    )
     geo_relevance=str(result.get("geopolitical_relevance","UNKNOWN")).upper()
     if geo_relevance not in ("DIRECT","MATERIAL","WEAK","NONE","UNKNOWN"):
         geo_relevance="UNKNOWN"
