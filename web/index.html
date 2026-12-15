@@ -3679,7 +3679,7 @@ async function connectAutoTraderVps(){
  finally{state.autoTraderBusy=false;render()}
 }
 function autoTraderView(){
- const tabs=[["OVERVIEW","Dashboard","⌂",""],["CHART","Chart","▥",""],["POSITIONS","Positions","▤",""],["HISTORY","History","◷",""],["SETTINGS","Settings","⚙","settings"]];
+ const tabs=[["OVERVIEW","Dashboard","dashboard",""],["CHART","Chart","chart",""],["POSITIONS","Positions","positions",""],["HISTORY","History","history",""],["SETTINGS","Settings","settings","settings"]];
  const old=state.autoTraderTab||"OVERVIEW",selected=old==="RISK"?"SETTINGS":old==="AI ACTIVITY"?"HISTORY":old;
  const d=state.autoTrader||{},device=d.device||null,connected=!!d.connected||d.vps?.connected===true,risk=device||{},account=d.account||{};
  const positions=Array.isArray(account.positions)?account.positions:(Array.isArray(d.open_positions)?d.open_positions:[]);
@@ -3723,7 +3723,7 @@ function autoTraderView(){
    '<button class="btn outline full at-action-btn" data-act="disconnect-autotrader-vps" style="margin-top:9px" '+(connected?"":"disabled")+'>DISCONNECT BROKER ACCOUNT</button></section>'+
    '<section class="at-panel"><div class="at-panel-title">LM AUTO TRADER SUBSCRIPTION</div><p class="muted small">Separate from the LM Analyzer subscription. Your active LM AUTO TRADER plan is shared with Android once the purchase is verified.</p>'+plans.map(p=>'<button class="at-plan '+(state.autoTraderSelectedPlan===p[0]?"selected":"")+'" data-autoplan="'+p[0]+'"><div class="plan-row"><strong>'+p[0]+'</strong><span class="price">'+p[1]+'</span></div><p>'+p[2]+'</p></button>').join("")+'<div class="notice">Boldrails merchant onboarding and production API credentials are still pending. No payment is taken until secure hosted checkout and webhook verification are enabled.</div></section>';
  }
- const nav='<nav class="at-bottom-nav" aria-label="LM AUTO TRADER navigation">'+tabs.map(t=>'<button type="button" class="at-nav-btn '+(selected===t[0]?"active ":"")+t[3]+'" data-autotrader-tab="'+t[0]+'"><span class="at-nav-icon">'+t[2]+'</span><span>'+t[1]+'</span></button>').join("")+'</nav>';
+ const nav='<nav class="at-bottom-nav" aria-label="LM AUTO TRADER navigation">'+tabs.map(t=>'<button type="button" class="at-nav-btn '+(selected===t[0]?"active ":"")+t[3]+'" data-autotrader-tab="'+t[0]+'"><span class="at-nav-icon">'+lmNavIcon(t[2])+'</span><span>'+t[1]+'</span></button>').join("")+'</nav>';
  return '<div class="autotrader-page at-web-shell"><header class="at-topbar"><button type="button" class="at-back" data-act="back" aria-label="Back to LM Analyzer">‹</button><span class="at-topbar-title">LM AUTO TRADER</span><span class="at-state-pill">'+(connected?"CONNECTED":state.autoTraderBusy?"CHECKING":"OFFLINE")+'</span></header>'+body+(state.autoTraderError?'<div class="at-inline-error">'+safe(state.autoTraderError)+'</div>':"")+(state.autoTraderNotice?'<div class="at-inline-success">'+safe(state.autoTraderNotice)+'</div>':"")+nav+'</div>';
 }
 document.addEventListener("input",e=>{
