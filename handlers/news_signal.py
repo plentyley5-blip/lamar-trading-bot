@@ -1095,8 +1095,6 @@ def get_news_candles(symbol, interval, api_key=None):
         raise
 
 
-def _event_key(event, event_dt):
-
 def get_news_live_quote(symbol, api_key=None):
     """Fetch or reuse an independent Twelve Data quote with a verifiable timestamp."""
     symbol = str(symbol or "").strip().upper()
@@ -1175,6 +1173,7 @@ def get_news_live_quote(symbol, api_key=None):
         raise
 
 
+def _event_key(event, event_dt):
     canonical = "|".join((
         str(event.get("currency", "")).strip().upper(),
         str(event.get("title", "")).strip().casefold(),
