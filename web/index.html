@@ -2349,12 +2349,13 @@ async function loadLMChartCandles(force,history,endDate){
   if(incoming.length<2)throw new Error("The provider returned too few candles for this timeframe.");
   if(isHistory&&endDate){
    const known=new Set(state.lmChartCandles.map(row=>String(row.time)));
-   const older=incoming.filter(row=>!known.has(String(row.time)));
+   const cursorMs=lmChartUtcMillis(endDate);
+   const older=incoming.filter(row=>lmChartUtcMillis(row.time)<cursorMs&&!known.has(String(row.time)));
    if(older.length){
     state.lmChartCandles=older.concat(state.lmChartCandles).sort((a,b)=>lmChartUtcMillis(a.time)-lmChartUtcMillis(b.time));
     state.lmChartFirstVisible+=older.length;
    }
-   state.lmChartHistoryHasMore=!!response.has_more;
+   state.lmChartHistoryHasMore=!!response.has_more&&older.length>=2;
    state.lmChartHistoryCursor=String(incoming[0].time||endDate);
    state.lmChartLastHistoryErrorCursor="";
   }else if(isHistory){
