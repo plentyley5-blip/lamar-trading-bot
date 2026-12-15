@@ -1129,8 +1129,10 @@ def _setup_response(row, stage="CONTINUOUS", *, message="", validation=None, not
         headline = "PREVIOUS SIGNAL INVALIDATED · MONITORING"
     elif status == "GENERATING":
         headline = "ASSESSMENT IN PROGRESS"
+    elif str(data.get("last_lifecycle_event", "")).upper() == "TARGET_2_TOUCHED":
+        headline = "TP2 PRICE TOUCHED · READY FOR A FRESH SETUP REVIEW"
     else:
-        headline = "MONITORING · NO VALIDATED SETUP"
+        headline = "WAIT · NO VALIDATED ENTRY"
     response = {
         "instrument": row.get("instrument", ""),
         "event_title": row.get("event_title", ""),
@@ -1152,6 +1154,7 @@ def _setup_response(row, stage="CONTINUOUS", *, message="", validation=None, not
         "key_zones": data.get("key_zones", []),
         "key_zones_status": data.get("key_zones_status", "AVAILABLE" if data.get("key_zones") else "NOT_ANALYSED"),
         "setup_status": status,
+        "last_lifecycle_event": str(data.get("last_lifecycle_event", "")),
         "order_type": (row.get("order_type") or "NONE") if active and status != "ENTRY_TRIGGERED" else "NONE",
         "entry": entry, "stop_loss": stop,
         "take_profit_1": tp1, "take_profit_2": tp2,
@@ -1301,15 +1304,21 @@ def _continuous_monitoring_result(user_id, event, symbol, rows, market_age, asse
                 bars_to_check = [rows[-1]] if not prior_market_stamp else []
             entry_touched = old_status == "ENTRY_TRIGGERED"
             stop_touched = False
+            target2_touched = False
             ambiguous_touch = False
             for bar in bars_to_check:
                 if old_direction == "BUY":
                     stop_now = float(bar["low"]) <= old_stop
                     entry_now = float(bar["high"]) >= old_entry
+                    target2_now = float(bar["high"]) >= old_tp2
                 else:
                     stop_now = float(bar["high"]) >= old_stop
                     entry_now = float(bar["low"]) <= old_entry
-                if stop_now and entry_now:
+                    target2_now = float(bar["low"]) <= old_tp2
+                # OHLC cannot prove the order of a protective-stop touch and a
+                # target/entry touch inside the same candle. Keep the setup
+                # reference-only rather than declaring a stop or target outcome.
+                if stop_now and (entry_now or target2_now):
                     ambiguous_touch = True
                     break
                 if stop_now:
@@ -1317,11 +1326,15 @@ def _continuous_monitoring_result(user_id, event, symbol, rows, market_age, asse
                     break
                 if entry_now:
                     entry_touched = True
+                if target2_now:
+                    target2_touched = True
+                    break
             old_levels = {
                 "entry": fmt(old_entry), "stop_loss": fmt(old_stop),
                 "take_profit_1": fmt(old_tp1), "take_profit_2": fmt(old_tp2),
                 "entry_reached": entry_touched, "late_entry": False,
-                "stop_breached": stop_touched, "current_price": fmt(rows[-1]["close"]),
+                "stop_breached": stop_touched, "target_2_touched": target2_touched,
+                "current_price": fmt(rows[-1]["close"]),
             }
             if old_status == "DATA_UNAVAILABLE":
                 old_price_state = "DATA_UNAVAILABLE"
@@ -1329,6 +1342,11 @@ def _continuous_monitoring_result(user_id, event, symbol, rows, market_age, asse
                 old_price_state = "AMBIGUOUS"
             elif stop_touched:
                 old_price_state = "INVALIDATED"
+            elif target2_touched:
+                # TP2 is the terminal boundary for this conditional setup. It
+                # must no longer lock the instrument out of future fresh setups.
+                # This is a price touch only, never a verified broker fill/profit.
+                old_price_state = "TARGET_2_REACHED"
             elif entry_touched:
                 old_price_state = "ENTRY_TRIGGERED"
             elif old_status == "ENTRY_TRIGGERED":
@@ -1389,10 +1407,12 @@ def _continuous_monitoring_result(user_id, event, symbol, rows, market_age, asse
         confidence = 0
         if old_price_state == "INVALIDATED":
             warning = "The latest completed candle crossed the stored protective stop boundary. The previous setup is objectively invalidated; its levels are withdrawn."
+        elif old_price_state == "TARGET_2_REACHED":
+            warning = "The previous conditional setup's TP2 price area was touched. That setup is retired so this instrument can qualify for a new independent setup; this is a price touch only, not a verified broker fill or profit."
         elif old_price_state == "UNVERIFIABLE":
             warning = "The stored setup levels could not be verified against current candles. No trade is issued until a fresh assessment succeeds."
         else:
-            warning = "Market monitoring continues. Current evidence or price geometry does not qualify a new trade; no fresh entry is issued."
+            warning = "No current entry passed the confluence and price-risk checks. The continuous event-cycle assessment will run again as new completed candles arrive."
 
     new_levels = (
         str(levels["entry"]), str(levels["stop_loss"]),
@@ -1409,7 +1429,9 @@ def _continuous_monitoring_result(user_id, event, symbol, rows, market_age, asse
     old_warning_categories = _risk_warning_categories(old_warnings)
     new_warning_categories = _risk_warning_categories(new_warnings)
     if levels:
-        if state == "ENTRY_TRIGGERED" and old_status != "ENTRY_TRIGGERED":
+        if old_price_state == "TARGET_2_REACHED":
+            notification_type = "NEW_SIGNAL"
+        elif state == "ENTRY_TRIGGERED" and old_status != "ENTRY_TRIGGERED":
             notification_type = "ENTRY_TRIGGERED"
         elif preserve_existing and opposing_refresh:
             notification_type = "RISK_WARNING"
@@ -1469,6 +1491,7 @@ def _continuous_monitoring_result(user_id, event, symbol, rows, market_age, asse
         "event_forecast": event.get("forecast", ""),
         "event_previous": event.get("previous", ""),
         "updated_at": _iso(now),
+        "last_lifecycle_event": "TARGET_2_TOUCHED" if old_price_state == "TARGET_2_REACHED" else "",
     }
 
     values = {
