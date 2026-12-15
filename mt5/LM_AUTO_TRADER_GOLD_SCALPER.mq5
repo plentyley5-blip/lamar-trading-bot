@@ -54,6 +54,9 @@ datetime g_session_start = 0;
 datetime g_day_start = 0;
 datetime g_last_snapshot = 0;
 datetime g_last_server_poll = 0;
+datetime g_last_deal_sync = 0;
+datetime g_last_deal_time = 0;
+ulong g_last_deal_ticket = 0;
 uint g_last_decision_ms = 0;
 uint g_last_entry_ms = 0;
 uint g_last_exit_ms = 0;
@@ -184,6 +187,8 @@ void LoadState()
    int handle = FileOpen(g_state_file, FILE_READ | FILE_TXT | FILE_ANSI | FILE_COMMON);
    if(handle == INVALID_HANDLE) return;
    if(!FileIsEnding(handle)) g_device_token = FileReadString(handle);
+   if(!FileIsEnding(handle)) g_last_deal_time = (datetime)StringToInteger(FileReadString(handle));
+   if(!FileIsEnding(handle)) g_last_deal_ticket = (ulong)StringToInteger(FileReadString(handle));
    FileClose(handle);
 }
 
@@ -192,6 +197,8 @@ void SaveState()
    int handle = FileOpen(g_state_file, FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_COMMON);
    if(handle == INVALID_HANDLE) return;
    FileWriteString(handle, g_device_token + "\r\n");
+   FileWriteString(handle, IntegerToString((long)g_last_deal_time) + "\r\n");
+   FileWriteString(handle, IntegerToString((long)g_last_deal_ticket) + "\r\n");
    FileClose(handle);
 }
 
@@ -763,6 +770,62 @@ void EvaluateMarket()
       OpenPosition(false, atr);
 }
 
+void SyncRecentDeals()
+{
+   if(g_device_token == "") return;
+   datetime now = TimeCurrent();
+   datetime from = (g_last_deal_time > 0 ? g_last_deal_time - 2 : now - 30 * 86400);
+   if(!HistorySelect(from, now)) return;
+   int total = HistoryDealsTotal();
+   bool changed = false;
+   for(int i = 0; i < total; i++)
+   {
+      ulong ticket = HistoryDealGetTicket(i);
+      if(ticket == 0) continue;
+      datetime deal_time = (datetime)HistoryDealGetInteger(ticket, DEAL_TIME);
+      if(deal_time < g_last_deal_time ||
+         (deal_time == g_last_deal_time && ticket <= g_last_deal_ticket)) continue;
+      bool synced = true;
+      if((ulong)HistoryDealGetInteger(ticket, DEAL_MAGIC) == InpMagicNumber)
+      {
+         ulong position_id = (ulong)HistoryDealGetInteger(ticket, DEAL_POSITION_ID);
+         if(position_id > 0)
+         {
+            string symbol = HistoryDealGetString(ticket, DEAL_SYMBOL);
+            string entry = EnumToString((ENUM_DEAL_ENTRY)HistoryDealGetInteger(ticket, DEAL_ENTRY));
+            string deal_type = EnumToString((ENUM_DEAL_TYPE)HistoryDealGetInteger(ticket, DEAL_TYPE));
+            double volume = HistoryDealGetDouble(ticket, DEAL_VOLUME);
+            double price = HistoryDealGetDouble(ticket, DEAL_PRICE);
+            double profit = HistoryDealGetDouble(ticket, DEAL_PROFIT);
+            double commission = HistoryDealGetDouble(ticket, DEAL_COMMISSION);
+            double swap = HistoryDealGetDouble(ticket, DEAL_SWAP);
+            string body = StringFormat(
+               "{\\"action\\":\\"deal\\",\\"strategy\\":\\"gold_scalper\\","
+               "\\"magic_number\\":%I64u,\\"deal_ticket\\":%I64u,\\"position_id\\":%I64u,"
+               "\\"symbol\\":\\"%s\\",\\"deal_entry\\":\\"%s\\",\\"deal_type\\":\\"%s\\","
+               "\\"volume\\":%.8f,\\"price\\":%.10f,\\"profit\\":%.8f,"
+               "\\"commission\\":%.8f,\\"swap\\":%.8f,\\"deal_time_epoch\\":%I64d,"
+               "\\"account_login\\":%I64d,\\"broker_server\\":\\"%s\\"}",
+               InpMagicNumber, ticket, position_id, JsonEscape(symbol), entry, deal_type,
+               volume, price, profit, commission, swap, (long)deal_time,
+               AccountInfoInteger(ACCOUNT_LOGIN), JsonEscape(AccountInfoString(ACCOUNT_SERVER)));
+            string response;
+            int status = HttpRequest("POST", "", body, g_device_token, response);
+            synced = (status == 200 || status == 409);
+            if(!synced)
+               Print("LM AUTO TRADER: Deal ledger sync failed for #", ticket,
+                     ". HTTP ", status, ". Cursor retained for retry.");
+         }
+      }
+      if(!synced) break;
+      g_last_deal_time = deal_time;
+      g_last_deal_ticket = ticket;
+      changed = true;
+   }
+   if(changed) SaveState();
+   g_last_deal_sync = now;
+}
+
 string BuildGoldSpecsJson()
 {
    double tick_size = SymbolInfoDouble(g_symbol, SYMBOL_TRADE_TICK_SIZE);
@@ -887,6 +950,7 @@ void OnTimer()
    if(g_device_token == "") return;
    if(TimeCurrent() - g_last_server_poll >= 2) PollRuntimeState();
    if(g_last_snapshot == 0 || TimeCurrent() - g_last_snapshot >= 10) SyncAccountSnapshot();
+   if(g_last_deal_sync == 0 || TimeCurrent() - g_last_deal_sync >= 5) SyncRecentDeals();
    EvaluateMarket();
 }
 
