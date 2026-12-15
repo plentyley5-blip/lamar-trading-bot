@@ -31,6 +31,9 @@ RESCAN_SECONDS = 20 * 60
 # every 90 seconds only repeats the same M15 bar and wastes provider quota.
 # The cron remains frequent so queued instruments are drained promptly.
 MAX_JOBS_PER_RUN = 1
+MAX_EVENT_REMINDERS_PER_RUN = 3
+EVENT_REMINDER_RETRY_SECONDS = 5 * 60
+EVENT_REMINDER_MAX_ATTEMPTS = 8
 
 
 def _base():
@@ -65,8 +68,8 @@ def _instruments(currency):
     return sorted(RELATED.get(str(currency).upper(), set()))
 
 
-def _enqueue_upcoming_events():
-    events = fetch_calendar()
+def _enqueue_upcoming_events(events=None):
+    events = fetch_calendar() if events is None else events
     now = datetime.now(LOCAL)
     jobs = []
     event_updates = {}
@@ -149,6 +152,198 @@ def _enqueue_upcoming_events():
                 patch["updated_at"] = now.astimezone(timezone.utc).isoformat()
                 _patch_job(row["id"], patch)
     return len(jobs)
+
+
+def _enqueue_upcoming_event_reminders(events=None):
+    """Queue one-hour and fifteen-minute reminders once per high-impact event."""
+    events = fetch_calendar() if events is None else events
+    now = datetime.now(timezone.utc)
+    jobs = []
+    for raw_event in events:
+        if not isinstance(raw_event, dict):
+            continue
+        try:
+            event = verify_event(raw_event)
+            if str(event.get("impact", "")).strip().lower() != "high":
+                continue
+            currency = str(event.get("currency", "")).upper()
+            if currency not in RELATED:
+                continue
+            event_at = parse_event_dt(event).astimezone(timezone.utc)
+        except Exception:
+            continue
+
+        remaining = event_at - now
+        if remaining <= timedelta(0) or remaining > timedelta(hours=MONITOR_BEFORE_HOURS):
+            continue
+
+        event_key = _event_key(event)
+        for reminder_type, offset in (
+            ("ONE_HOUR", timedelta(hours=1)),
+            ("FIFTEEN_MINUTES", timedelta(minutes=15)),
+        ):
+            scheduled_at = event_at - offset
+            if scheduled_at <= now:
+                # Catch a missed 15-minute reminder when the calendar feed first
+                # exposes the event late, but never send a stale one-hour alert.
+                if reminder_type == "FIFTEEN_MINUTES" and remaining <= offset:
+                    scheduled_at = now
+                else:
+                    continue
+            jobs.append({
+                "event_key": event_key,
+                "reminder_type": reminder_type,
+                "event_data": event,
+                "scheduled_at": scheduled_at.isoformat(),
+            })
+
+    if jobs:
+        conflict_query = urllib.parse.urlencode({
+            "on_conflict": "event_key,reminder_type",
+        })
+        _request(
+            "POST",
+            "/rest/v1/lm_news_event_notifications?" + conflict_query,
+            jobs,
+            prefer="resolution=ignore-duplicates,return=minimal",
+        )
+    return len(jobs)
+
+
+def _claim_event_reminder():
+    result = _request("POST", "/rest/v1/rpc/claim_lm_news_event_notification", {})
+    if isinstance(result, list):
+        return result[0] if result else None
+    return result if isinstance(result, dict) and result.get("id") else None
+
+
+def _patch_event_reminder(reminder_id, payload):
+    query = urllib.parse.urlencode({"id": "eq." + str(reminder_id)})
+    _request(
+        "PATCH",
+        "/rest/v1/lm_news_event_notifications?" + query,
+        payload,
+        prefer="return=minimal",
+    )
+
+
+def _process_one_event_reminder():
+    reminder = _claim_event_reminder()
+    if not reminder:
+        return {"processed": False, "reason": "reminder_queue_empty"}
+
+    now = datetime.now(timezone.utc)
+    reminder_id = reminder.get("id")
+    attempts = int(reminder.get("attempt_count") or 1)
+    try:
+        event = verify_event(reminder.get("event_data") or {})
+        event_at = parse_event_dt(event).astimezone(timezone.utc)
+    except Exception as exc:
+        _patch_event_reminder(reminder_id, {
+            "status": "failed",
+            "error": "Invalid calendar event: " + type(exc).__name__,
+            "locked_at": None,
+            "updated_at": now.isoformat(),
+        })
+        return {"processed": True, "status": "failed", "reason": "invalid_event"}
+
+    if event_at <= now:
+        _patch_event_reminder(reminder_id, {
+            "status": "skipped",
+            "error": "The calendar event release time has passed.",
+            "locked_at": None,
+            "updated_at": now.isoformat(),
+        })
+        return {"processed": True, "status": "skipped", "reason": "event_already_released"}
+
+    user_ids = _active_subscriber_ids()
+    event_local = event_at.astimezone(LOCAL)
+    minutes_left = max(1, int((event_at - now).total_seconds() / 60 + 0.999))
+    event_label = "{} {}".format(
+        str(event.get("currency", "")).upper(),
+        str(event.get("title", "High-impact economic news")).strip(),
+    )
+    display_time = event_local.strftime("%a %d %b, %I:%M %p EAT")
+    reminder_type = str(reminder.get("reminder_type", "")).upper()
+    if reminder_type == "ONE_HOUR":
+        title = "HIGH IMPACT NEWS · UPCOMING"
+    else:
+        title = "HIGH IMPACT NEWS · RELEASE IN ABOUT {} MIN".format(minutes_left)
+    body = (
+        "{} is scheduled for {} (about {} minutes from now). "
+        "Open LM Analyzer > High Impact News to review related instruments."
+    ).format(event_label, display_time, minutes_left)
+
+    try:
+        push = notify_user_ids(
+            user_ids,
+            title=title,
+            body=body,
+            data={
+                "type": "high_impact_news_event_reminder",
+                "event_key": str(reminder.get("event_key", "")),
+                "event_title": str(event.get("title", "")),
+                "event_currency": str(event.get("currency", "")),
+                "event_date": str(event.get("date", "")),
+                "event_time": str(event.get("time", "")),
+                "reminder_type": reminder_type,
+            },
+        ) if user_ids else {"sent": 0, "failed": 0}
+    except Exception as exc:
+        push = {"sent": 0, "failed": 1, "failure_types": {type(exc).__name__: 1}}
+
+    sent = int((push or {}).get("sent", 0) or 0)
+    failed = int((push or {}).get("failed", 0) or 0)
+    if sent > 0:
+        _patch_event_reminder(reminder_id, {
+            "status": "sent",
+            "sent_at": now.isoformat(),
+            "recipient_count": len(user_ids),
+            "sent_count": sent,
+            "failed_count": failed,
+            "error": None,
+            "locked_at": None,
+            "updated_at": now.isoformat(),
+        })
+        return {
+            "processed": True, "status": "sent",
+            "sent": sent, "failed": failed,
+            "reminder_type": reminder_type,
+        }
+
+    retry_at = now + timedelta(seconds=EVENT_REMINDER_RETRY_SECONDS)
+    can_retry = attempts < EVENT_REMINDER_MAX_ATTEMPTS and retry_at < event_at
+    _patch_event_reminder(reminder_id, {
+        "status": "pending" if can_retry else ("failed" if failed else "skipped"),
+        "scheduled_at": retry_at.isoformat() if can_retry else reminder.get("scheduled_at"),
+        "recipient_count": len(user_ids),
+        "sent_count": 0,
+        "failed_count": failed,
+        "error": (
+            "Firebase did not accept a push; retry scheduled."
+            if can_retry else
+            "No active registered devices or all push attempts failed before release."
+        ),
+        "locked_at": None,
+        "updated_at": now.isoformat(),
+    })
+    return {
+        "processed": True,
+        "status": "pending" if can_retry else ("failed" if failed else "skipped"),
+        "sent": 0,
+        "failed": failed,
+        "retry_at": retry_at.isoformat() if can_retry else None,
+    }
+
+
+def _process_event_reminders():
+    processed = []
+    for _ in range(MAX_EVENT_REMINDERS_PER_RUN):
+        result = _process_one_event_reminder()
+        if not result.get("processed"):
+            break
+        processed.append(result)
+    return processed
 
 def _claim_job():
     result = _request("POST", "/rest/v1/rpc/claim_lm_news_signal_job", {})
@@ -538,8 +733,11 @@ class handler(BaseHTTPRequestHandler):
             # Enqueue/extend active windows first, then recover daily-quota
             # failures using the extended expiry. This preserves eligible jobs
             # when the monitor window is lengthened for deployments in progress.
-            queued = _enqueue_upcoming_events()
+            calendar_events = fetch_calendar()
+            queued = _enqueue_upcoming_events(calendar_events)
+            queued_event_reminders = _enqueue_upcoming_event_reminders(calendar_events)
             recovered_jobs = _recover_daily_quota_jobs()
+            processed_event_reminders = _process_event_reminders()
             processed_jobs = []
             for _ in range(MAX_JOBS_PER_RUN):
                 processed = _process_one()
@@ -550,6 +748,8 @@ class handler(BaseHTTPRequestHandler):
                 "ok": True,
                 "recovered_daily_quota_jobs": recovered_jobs,
                 "queued_candidates": queued,
+                "queued_event_reminders": queued_event_reminders,
+                "processed_event_reminders": processed_event_reminders,
                 "processed_jobs": len(processed_jobs),
                 "jobs": processed_jobs,
             })
