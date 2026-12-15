@@ -20,3 +20,5 @@ jobs:
         run: python -m py_compile handlers/subscription_access.py handlers/subscription_status.py handlers/auth.py handlers/analysis_submit.py handlers/community.py handlers/news.py handlers/news_signal.py handlers/live_market.py handlers/trader_tools.py handlers/analysis_setup_action.py handlers/chart_ai.py api/analysis_chart_upload.py api/risk_calculator.py
       - name: Run 72-hour trial entitlement tests
         run: python -m unittest discover -s tests -p "test_lm_analyzer_trial.py" -v
+      - name: Run atomic analysis submission guard tests
+        run: python -m unittest discover -s tests -p "test_analysis_submit_guard.py" -v
