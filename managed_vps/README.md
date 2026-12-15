@@ -1,0 +1,116 @@
+# LM AUTO TRADER — Managed Windows MT5 VPS Connector
+
+This service is the runtime behind the existing LM Analyzer mini-app. It implements the existing API contract:
+
+- `dashboard`
+- `broker_servers`
+- `connect`
+- `configure`
+- `session_start`
+- `session_stop`
+- `disconnect`
+
+The Android UI remains the existing broker picker → exact MT5 server → login/password → Connect to MT5 flow. The six existing risk controls are passed through unchanged: risk per trade, max daily loss, max open positions, max trades per day, max lot per entry, and session profit target.
+
+## Runtime behaviour
+
+Each LM Analyzer user receives an isolated worker process and a separate portable MT5 terminal directory. That prevents one user's terminal login from taking over another user's connection.
+
+The worker scans only Gold (XAUUSD and broker suffixes such as XAUUSDm/XAUUSDc). It calculates M1/M5 EMA, RSI, MACD, momentum, ATR and tick acceleration scores, then continuously evaluates BUY/SELL/WAIT. It manages its own positions using positive-net-profit reversal exits, profit-lock trailing, an account-level session target, daily loss guard, broker contract/margin calculations and an emergency broker-side stop. It does not set a fixed take-profit order.
+
+The $5 minimum threshold is evaluated in USD-equivalent account equity; USC accounts are converted at 100 USC per USD. Broker minimum volume and free-margin checks still decide whether a trade can be placed.
+
+## Requirements
+
+- Windows Server 2019/2022/2025, 64-bit.
+- MT5 terminal installed and opened once under the dedicated Windows service user.
+- Python 3.11 64-bit.
+- Public HTTPS hostname pointing to this VPS.
+- Caddy (or an equivalent TLS reverse proxy) in front of the local connector.
+- A strong Vercel-to-VPS shared secret and a separate Fernet encryption key.
+
+## Install
+
+1. Install the broker-compatible MetaTrader 5 terminal on the Windows VPS. Sign in once under the Windows account that will run the connector and confirm that the terminal can reach the broker.
+2. Copy this `managed_vps` folder to `C:\LM_AUTO_TRADER\managed_vps`.
+3. Open PowerShell as the dedicated Windows service user and run:
+
+```powershell
+py -3.11 -m venv C:\LM_AUTO_TRADER\venv
+C:\LM_AUTO_TRADER\venv\Scripts\python.exe -m pip install --upgrade pip
+C:\LM_AUTO_TRADER\venv\Scripts\python.exe -m pip install -r C:\LM_AUTO_TRADER\managed_vps\requirements-windows.txt
+```
+
+4. Set the service environment variables. Generate the encryption key with:
+
+```powershell
+C:\LM_AUTO_TRADER\venv\Scripts\python.exe -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Generate the shared secret with:
+
+```powershell
+C:\LM_AUTO_TRADER\venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+Set these machine/user environment variables (do not put them in Android):
+- `LM_MT5_VPS_SECRET` — copy the same value into the Vercel production environment variable with this name.
+- `LM_MT5_VPS_ENCRYPTION_KEY` — local-only Fernet key used to encrypt broker passwords at rest.
+- `MT5_TERMINAL_PATH` — full path to the installed `terminal64.exe`.
+- `LM_MT5_VPS_DATA_DIR` — for example `C:\LM_AUTO_TRADER\data`.
+- `LM_MT5_VPS_BIND=127.0.0.1`
+- `LM_MT5_VPS_PORT=8765`
+- `LM_MT5_LIVE_TRADING_ENABLED=true` — only after the real-account terminal has been checked and the VPS has been secured.
+
+Example PowerShell commands (replace the example values locally):
+
+```powershell
+[Environment]::SetEnvironmentVariable("LM_MT5_VPS_SECRET", "<generated shared secret>", "User")
+[Environment]::SetEnvironmentVariable("LM_MT5_VPS_ENCRYPTION_KEY", "<generated Fernet key>", "User")
+[Environment]::SetEnvironmentVariable("MT5_TERMINAL_PATH", "C:\Program Files\MetaTrader 5\terminal64.exe", "User")
+[Environment]::SetEnvironmentVariable("LM_MT5_VPS_DATA_DIR", "C:\LM_AUTO_TRADER\data", "User")
+[Environment]::SetEnvironmentVariable("LM_MT5_VPS_BIND", "127.0.0.1", "User")
+[Environment]::SetEnvironmentVariable("LM_MT5_VPS_PORT", "8765", "User")
+```
+
+5. Configure Caddy with a DNS hostname whose A record points to the VPS public IP. Example:
+
+```caddy
+mt5-vps.example.com {
+    reverse_proxy 127.0.0.1:8765
+}
+```
+
+Caddy automatically provisions and renews the HTTPS certificate. Do not expose port 8765 publicly; allow inbound HTTPS only.
+6. Run the connector in the same Windows user session that owns the MT5 terminals:
+
+```powershell
+cd C:\LM_AUTO_TRADER\managed_vps
+C:\LM_AUTO_TRADER\venv\Scripts\python.exe server.py
+```
+
+Use Task Scheduler or a Windows service wrapper configured to run as that dedicated user. The MT5 terminal must remain connected. Do not run the worker as LocalSystem in Session 0 unless the MT5 terminal is confirmed to operate correctly in that session.
+7. In Vercel, set production environment variables:
+   - `LM_MT5_VPS_URL=https://mt5-vps.example.com`
+   - `LM_MT5_VPS_SECRET` = the same shared secret set on the VPS.
+   - `LM_MT5_LIVE_TRADING_ENABLED=true` after the connector health check passes.
+
+Redeploy the Vercel project after setting environment variables.
+
+## Health checks
+
+- Local: `http://127.0.0.1:8765/health`
+- Public TLS: `https://mt5-vps.example.com/health`
+
+The Vercel backend sends authenticated POST requests to `/api/lm-mt5` with the shared secret header. The connector rejects requests without a valid shared secret and a valid Supabase user UUID.
+
+## Credential handling
+
+The MT5 trading password is sent from the authenticated app to the LM Analyzer backend and forwarded to this connector over HTTPS. This connector encrypts it with Fernet before writing it to the VPS data directory; it is decrypted only in the worker process needed to initialize that user's terminal. Never print passwords, put them in logs, commit local environment files, or send them in chat. Restrict Windows folder permissions to the dedicated service account and server administrators.
+
+## Important limitations
+
+- This is a Windows-hosted connector. It cannot run inside Vercel serverless functions.
+- A Windows VPS, terminal installation, DNS hostname and HTTPS endpoint must exist before the app can connect.
+- A native MetaEditor compile / MT5 terminal test and broker-side demo run are still required before enabling the production live gate. The service's live switch must be true in both the LM Analyzer production backend and this connector.
+- The strategy is a rules-based market-scoring engine, not a trained predictive model. It does not guarantee profitable exits or prevent slippage, gaps, broker outages or losses.
