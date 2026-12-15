@@ -1499,27 +1499,130 @@ function lmChartPriceFormat(value){
  const digits=Math.abs(n)>=1000?2:Math.abs(n)>=100?3:Math.abs(n)>=10?4:Math.abs(n)>=1?5:6;
  return n.toFixed(digits);
 }
-function lmChartRange(){
- const rows=Array.isArray(state.lmChartCandles)?state.lmChartCandles:[];
- if(!rows.length)return {high:1,low:0,range:1};
- let high=Math.max(...rows.map(x=>Number(x.high)||0)),low=Math.min(...rows.map(x=>Number(x.low)||0));
- if(!Number.isFinite(high)||!Number.isFinite(low)||high<=low){high=Math.max(1,high||1);low=high*.99}
- const pad=(high-low)*.055;
- return {high:high+pad,low:Math.max(0,low-pad),range:(high-low)+pad*2};
+function lmChartIntervalMillis(interval){
+ return ({"1min":60000,"5min":300000,"15min":900000,"30min":1800000,"1h":3600000,"4h":14400000,"1day":86400000})[interval]||900000;
+}
+function lmChartUtcMillis(raw){
+ const value=String(raw||"").trim();if(!value)return NaN;
+ if(/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}$/.test(value))return Date.parse(value.replace(" ","T")+"Z");
+ if(/^\d{4}-\d{2}-\d{2}$/.test(value))return Date.parse(value+"T00:00:00Z");
+ return Date.parse(value);
+}
+function lmChartFormatTime(raw,interval){
+ const ms=lmChartUtcMillis(raw);if(!Number.isFinite(ms))return String(raw||"");
+ const d=new Date(ms);
+ return interval==="1day"?d.toISOString().slice(5,10):d.toISOString().slice(5,16).replace("T"," ");
+}
+function lmChartTimeAtIndex(index,candles){
+ const row=candles[index];if(row)return String(row.time||"");
+ if(!candles.length)return "";
+ const last=lmChartUtcMillis(candles[candles.length-1].time);
+ if(!Number.isFinite(last))return "";
+ return new Date(last+(index-candles.length+1)*lmChartIntervalMillis(state.lmChartInterval)).toISOString().replace("T"," ").slice(0,19);
 }
 function lmChartIndexForTime(value,rows){
- const stamp=String(value||"");let idx=rows.findIndex(x=>String(x.time)===stamp);
- if(idx>=0)return idx;
- const target=Date.parse(stamp);if(!Number.isFinite(target))return rows.length-1;
- let best=rows.length-1,diff=Infinity;
- rows.forEach((x,i)=>{const d=Math.abs(Date.parse(String(x.time))-target);if(Number.isFinite(d)&&d<diff){best=i;diff=d}});
+ const target=lmChartUtcMillis(value);if(!Number.isFinite(target)||!rows.length)return 0;
+ let best=0,distance=Infinity;
+ rows.forEach((row,index)=>{
+  const t=lmChartUtcMillis(row.time),delta=Math.abs(t-target);
+  if(Number.isFinite(delta)&&delta<distance){distance=delta;best=index}
+ });
  return best;
 }
-function lmChartAnnotationsSvg(){
- const rows=(state.lmChartCandles||[]).slice(-100);if(!rows.length)return "";
- const {high,range}=lmChartRange(),left=58,right=842,top=18,bottom=286;
- const y=v=>top+(high-Number(v))/range*(bottom-top);
- const x=t=>left+(lmChartIndexForTime(t,rows)+.5)*(right-left)/rows.length;
+function lmChartPriceDecimals(symbol,value){
+ if(String(symbol||"").endsWith("JPY"))return 3;
+ if(/^(XAU|XAG|BTC|ETH)/.test(String(symbol||"")))return 2;
+ return 5;
+}
+function lmChartPriceFormat(value,symbol){
+ const n=Number(value);if(!Number.isFinite(n)||n<=0)return "—";
+ return n.toFixed(lmChartPriceDecimals(symbol||state.selectedInstrument,n));
+}
+function lmChartClamp(value,min,max){return Math.max(min,Math.min(max,value))}
+function lmChartViewport(){
+ const candles=Array.isArray(state.lmChartCandles)?state.lmChartCandles:[];
+ const count=lmChartClamp(Math.round(Number(state.lmChartVisibleCount)||72),12,Math.max(12,candles.length||12));
+ const rightSpace=Math.min(18,Math.max(2,Math.floor(count/4)));
+ const maxFirst=Math.max(0,candles.length-count+rightSpace);
+ const defaultFirst=Math.max(0,candles.length-count+rightSpace);
+ const first=lmChartClamp(Math.round(Number(state.lmChartFirstVisible)||defaultFirst),0,maxFirst);
+ const end=Math.min(candles.length,first+count);
+ const visible=candles.slice(first,end);
+ let high=visible.length?Math.max(...visible.map(c=>Number(c.high)||0)):1;
+ let low=visible.length?Math.min(...visible.map(c=>Number(c.low)||0)):0;
+ if(!Number.isFinite(high)||!Number.isFinite(low)||high<=low){high=Math.max(1,high||1);low=Math.max(0,high*.99)}
+ const midpoint=(high+low)/2;
+ const rawRange=Math.max(high-low,Math.abs(midpoint)*.00001,.0000001);
+ const range=rawRange*1.12/lmChartClamp(Number(state.lmChartPriceZoom)||1,.12,18);
+ return {candles,visible,first,count,end,rightSpace,high,low,range,plotHigh:midpoint+range/2,plotLow:midpoint-range/2};
+}
+function lmChartSessionOpen(symbol,nowMs){
+ const s=String(symbol||"").toUpperCase(),d=new Date(nowMs),day=d.getUTCDay(),hour=d.getUTCHours();
+ if(["BTCUSD","ETHUSD","SOLUSD","XRPUSD","LTCUSD","ADAUSD","BTCUSDT","ETHUSDT","SOLUSDT","XRPUSDT","ADAUSDT","DOGEUSDT"].includes(s))return true;
+ const isFx=s.length===6&&/^[A-Z]{6}$/.test(s),isMetal=/^X(AU|AG|PT|PD)(USD|EUR|GBP|JPY)$/.test(s);
+ if(isFx||isMetal){
+  if(day===6)return false;
+  if(day===0)return hour>=22;
+  if(day===5)return hour<22;
+  return true;
+ }
+ if(["US500","NAS100","US100","USTEC","US30","US2000","AAPL","MSFT","NVDA","TSLA","AMZN","GOOGL","META"].includes(s)){
+  const parts=new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",weekday:"short",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).formatToParts(new Date(nowMs));
+  const map=Object.fromEntries(parts.map(p=>[p.type,p.value]));
+  const dayName=map.weekday,minute=Number(map.hour)*60+Number(map.minute);
+  return !["Sat","Sun"].includes(dayName)&&minute>=570&&minute<960;
+ }
+ if(["GER40","DE40","UK100","FRA40","EU50","ESP35","NED25","SWI20"].includes(s)){
+  const zone=(s==="GER40"||s==="DE40")?"Europe/Berlin":s==="UK100"?"Europe/London":"Europe/Paris";
+  const parts=new Intl.DateTimeFormat("en-US",{timeZone:zone,weekday:"short",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).formatToParts(new Date(nowMs));
+  const map=Object.fromEntries(parts.map(p=>[p.type,p.value])),minute=Number(map.hour)*60+Number(map.minute);
+  return !["Sat","Sun"].includes(map.weekday)&&minute>=480&&minute<1050;
+ }
+ return false;
+}
+function lmChartCandleCountdown(){
+ const rows=state.lmChartCandles||[],latest=rows[rows.length-1];if(!latest)return "";
+ if(!lmChartSessionOpen(state.selectedInstrument,state.lmChartClockMs||Date.now()))return "";
+ const start=lmChartUtcMillis(latest.time);if(!Number.isFinite(start))return "";
+ const duration=lmChartIntervalMillis(state.lmChartInterval),remaining=start+duration-(state.lmChartClockMs||Date.now());
+ if(remaining<=0||remaining>duration)return "";
+ const seconds=Math.max(1,Math.floor(remaining/1000)),h=Math.floor(seconds/3600),m=Math.floor((seconds%3600)/60),sec=seconds%60;
+ return duration>=3600000?[h,m,sec].map(v=>String(v).padStart(2,"0")).join(":"):[m,sec].map(v=>String(v).padStart(2,"0")).join(":");
+}
+function lmChartIndicatorSvg(view){
+ const {candles,first,count,plotHigh,range}=view,visible=view.visible;
+ if(!visible.length||!(state.lmChartIndicators||[]).length)return "";
+ const left=0,right=800,top=10,bottom=316;
+ const y=value=>top+(plotHigh-Number(value))/range*(bottom-top);
+ const x=index=>((index-first+.5)/count)*800;
+ const makePath=values=>values.map((v,i)=>v==null?"":x(i+first).toFixed(2)+","+y(v).toFixed(2)).filter(Boolean).join(" ");
+ let out="";
+ const active=state.lmChartIndicators||[];
+ if(active.includes("EMA20")){
+  let ema=null;const values=[];
+  candles.slice(0,view.end).forEach((row,index)=>{const close=Number(row.close),k=2/21;ema=ema==null?close:close*k+ema*(1-k);if(index>=first)values.push(ema)});
+  if(values.length)out+='<polyline points="'+makePath(values)+'" fill="none" stroke="#FFB74D" stroke-width="1.6" stroke-linejoin="round" opacity=".95"/>';
+ }
+ if(active.includes("SMA50")){
+  const values=[];
+  for(let i=first;i<view.end;i++){const sample=candles.slice(Math.max(0,i-49),i+1).map(x=>Number(x.close));values.push(sample.reduce((a,b)=>a+b,0)/sample.length)}
+  if(values.length)out+='<polyline points="'+makePath(values)+'" fill="none" stroke="#64B5F6" stroke-width="1.6" stroke-linejoin="round" opacity=".95"/>';
+ }
+ if(active.includes("BB20")){
+  const upper=[],lower=[];
+  for(let i=first;i<view.end;i++){
+   const sample=candles.slice(Math.max(0,i-19),i+1).map(x=>Number(x.close)),avg=sample.reduce((a,b)=>a+b,0)/sample.length;
+   const sd=Math.sqrt(sample.reduce((a,b)=>a+Math.pow(b-avg,2),0)/sample.length);
+   upper.push(avg+2*sd);lower.push(avg-2*sd);
+  }
+  if(upper.length)out+='<polyline points="'+makePath(upper)+'" fill="none" stroke="#7E9CC8" stroke-width="1.2"/><polyline points="'+makePath(lower)+'" fill="none" stroke="#7E9CC8" stroke-width="1.2"/>';
+ }
+ return out;
+}
+function lmChartAnnotationsSvg(view){
+ const rows=view.candles,first=view.first,count=view.count,high=view.plotHigh,range=view.range;
+ if(!rows.length)return "";
+ const top=10,bottom=316,xForTime=time=>((lmChartIndexForTime(time,rows)-first+.5)/count)*800,yForPrice=price=>top+(high-Number(price))/range*(bottom-top);
  const annotations=[];
  (state.lmChartDrawings||[]).forEach(d=>annotations.push({...d,_source:"USER"}));
  const ai=state.lmChartAnalysis&&state.lmChartAnalysis.annotations;
@@ -1529,78 +1632,73 @@ function lmChartAnnotationsSvg(){
  if(Number(levels.stop_loss)>0)annotations.push({type:"horizontal_line",price:Number(levels.stop_loss),label:"AI STOP",_source:"LEVEL"});
  (Array.isArray(levels.targets)?levels.targets:[]).slice(0,3).forEach((v,i)=>{if(Number(v)>0)annotations.push({type:"horizontal_line",price:Number(v),label:"AI TP"+(i+1),_source:"LEVEL"})});
  let out="";
- annotations.forEach(d=>{
+ annotations.forEach((d,index)=>{
   const src=d._source||"AI",colour=src==="USER"?(d.colorHex||"#F5C76A"):src==="LEVEL"?"#2F8CFF":"#C38BFF";
   const label=safe(String(d.label||src).slice(0,80));
+  const anchors=Array.isArray(d.anchors)?d.anchors:(d.startTime?[{time:d.startTime,price:d.startPrice},{time:d.endTime||d.startTime,price:d.endPrice||d.startPrice}]:[]);
   if(d.type==="horizontal_line"&&Number(d.price)>0){
-   const yy=y(d.price);if(yy<top-4||yy>bottom+4)return;
-   out+='<line x1="'+left+'" y1="'+yy.toFixed(2)+'" x2="'+right+'" y2="'+yy.toFixed(2)+'" stroke="'+colour+'" stroke-width="1.6" stroke-dasharray="'+(src==="USER"?"":"6 4")+'"/><text x="'+(right-4)+'" y="'+(yy-4).toFixed(2)+'" fill="'+colour+'" text-anchor="end" font-size="10" font-weight="800">'+label+' '+safe(lmChartPriceFormat(d.price))+'</text>';
+   const yy=yForPrice(d.price);if(yy>=top-4&&yy<=bottom+4)out+='<line x1="0" y1="'+yy.toFixed(2)+'" x2="800" y2="'+yy.toFixed(2)+'" stroke="'+colour+'" stroke-width="1.5" stroke-dasharray="'+(src==="USER"?"":"6 4")+'"/><text x="792" y="'+(yy-4).toFixed(2)+'" fill="'+colour+'" text-anchor="end" font-size="10" font-weight="800">'+label+" "+safe(lmChartPriceFormat(d.price))+'</text>';
    return;
   }
-  if(!Array.isArray(d.anchors)||!d.anchors.length)return;
-  const p1=d.anchors[0],x1=x(p1.time),y1=y(p1.price);
-  if(d.type==="text"){
-   out+='<text x="'+x1.toFixed(2)+'" y="'+(y1-7).toFixed(2)+'" fill="'+colour+'" font-size="12" font-weight="800">'+label+'</text>';return;
-  }
-  if(d.anchors.length<2)return;
-  const p2=d.anchors[1],x2=x(p2.time),y2=y(p2.price);
-  if(d.type==="rectangle"){
-   out+='<rect x="'+Math.min(x1,x2).toFixed(2)+'" y="'+Math.min(y1,y2).toFixed(2)+'" width="'+Math.max(2,Math.abs(x2-x1)).toFixed(2)+'" height="'+Math.max(2,Math.abs(y2-y1)).toFixed(2)+'" fill="'+colour+'" fill-opacity=".07" stroke="'+colour+'" stroke-width="1.5" stroke-dasharray="5 3"/>';
-  }else if(d.type==="long_position"||d.type==="short_position"){
-   const entry=y1,stop=y2,entryPrice=Number(p1.price),stopPrice=Number(p2.price),rr=Number(d.riskReward||2),targetPrice=Number(d.targetPrice)>0?Number(d.targetPrice):(d.type==="long_position"?entryPrice+Math.abs(entryPrice-stopPrice)*rr:entryPrice-Math.abs(entryPrice-stopPrice)*rr);
-   const upper=Math.min(entry,stop),lower=Math.max(entry,stop),targetY=Math.max(top,Math.min(bottom,y(targetPrice)));
-   out+='<rect x="'+Math.min(x1,x2).toFixed(2)+'" y="'+Math.min(entry,targetY).toFixed(2)+'" width="'+Math.max(3,Math.abs(x2-x1)).toFixed(2)+'" height="'+Math.max(2,Math.abs(targetY-entry)).toFixed(2)+'" fill="#36D399" fill-opacity=".09" stroke="#36D399" stroke-width="1"/>';
-   out+='<rect x="'+Math.min(x1,x2).toFixed(2)+'" y="'+upper.toFixed(2)+'" width="'+Math.max(3,Math.abs(x2-x1)).toFixed(2)+'" height="'+Math.max(2,lower-upper).toFixed(2)+'" fill="#FF6378" fill-opacity=".12" stroke="#FF6378" stroke-width="1"/>';
-   out+='<text x="'+Math.max(x1,x2).toFixed(2)+'" y="'+(targetY-4).toFixed(2)+'" fill="'+colour+'" font-size="10" font-weight="800">'+(d.type==="long_position"?"LONG":"SHORT")+'</text>';
+  if(!anchors.length)return;
+  const p1=anchors[0],x1=xForTime(p1.time),y1=yForPrice(p1.price);
+  if(d.type==="text"){out+='<text x="'+x1.toFixed(2)+'" y="'+(y1-7).toFixed(2)+'" fill="'+colour+'" font-size="12" font-weight="800">'+label+'</text>';return}
+  if(anchors.length<2)return;
+  const p2=anchors[1],x2=xForTime(p2.time),y2=yForPrice(p2.price);
+  if(d.type==="rectangle")out+='<rect x="'+Math.min(x1,x2).toFixed(2)+'" y="'+Math.min(y1,y2).toFixed(2)+'" width="'+Math.max(2,Math.abs(x2-x1)).toFixed(2)+'" height="'+Math.max(2,Math.abs(y2-y1)).toFixed(2)+'" fill="'+colour+'" fill-opacity=".10" stroke="'+colour+'" stroke-width="1.4"/>';
+  else if(d.type==="long_position"||d.type==="short_position"){
+   const entry=Number(p1.price),stop=Number(p2.price),rr=Number(d.riskReward||2),target=Number(d.targetPrice)>0?Number(d.targetPrice):(d.type==="long_position"?entry+Math.abs(entry-stop)*rr:entry-Math.abs(entry-stop)*rr),ty=yForPrice(target);
+   out+='<rect x="'+Math.min(x1,x2).toFixed(2)+'" y="'+Math.min(y1,ty).toFixed(2)+'" width="'+Math.max(3,Math.abs(x2-x1)).toFixed(2)+'" height="'+Math.max(2,Math.abs(ty-y1)).toFixed(2)+'" fill="#089981" fill-opacity=".16"/><rect x="'+Math.min(x1,x2).toFixed(2)+'" y="'+Math.min(y1,y2).toFixed(2)+'" width="'+Math.max(3,Math.abs(x2-x1)).toFixed(2)+'" height="'+Math.max(2,Math.abs(y2-y1)).toFixed(2)+'" fill="#F23645" fill-opacity=".16"/><line x1="'+Math.min(x1,x2).toFixed(2)+'" y1="'+ty.toFixed(2)+'" x2="'+Math.max(x1,x2).toFixed(2)+'" y2="'+ty.toFixed(2)+'" stroke="#089981" stroke-width="1.4"/><line x1="'+Math.min(x1,x2).toFixed(2)+'" y1="'+y1.toFixed(2)+'" x2="'+Math.max(x1,x2).toFixed(2)+'" y2="'+y1.toFixed(2)+'" stroke="#FFC107" stroke-width="1.4"/><line x1="'+Math.min(x1,x2).toFixed(2)+'" y1="'+y2.toFixed(2)+'" x2="'+Math.max(x1,x2).toFixed(2)+'" y2="'+y2.toFixed(2)+'" stroke="#F23645" stroke-width="1.4"/>';
   }else if(d.type==="fibonacci"){
-   const ratios=[0,.236,.382,.5,.618,.786,1,1.272,1.618],delta=Number(p2.price)-Number(p1.price);
-   ratios.forEach(ratio=>{
-    const price=Number(p1.price)+delta*ratio,yy=y(price);
-    if(yy>=top&&yy<=bottom)out+='<line x1="'+left+'" y1="'+yy.toFixed(2)+'" x2="'+right+'" y2="'+yy.toFixed(2)+'" stroke="'+colour+'" stroke-opacity=".72" stroke-width="1" stroke-dasharray="4 4"/><text x="'+(right-4)+'" y="'+(yy-3).toFixed(2)+'" fill="'+colour+'" font-size="8" text-anchor="end">'+ratio.toFixed(3)+' · '+safe(lmChartPriceFormat(price))+'</text>';
-   });
+   const ratios=Array.isArray(d.levels)?d.levels:[0,.236,.382,.5,.618,.786,1,1.618],delta=Number(p2.price)-Number(p1.price);
+   ratios.forEach((r,j)=>{const price=Number(p1.price)+delta*Number(r),yy=yForPrice(price);if(yy>=top&&yy<=bottom)out+='<line x1="'+Math.min(x1,x2).toFixed(2)+'" y1="'+yy.toFixed(2)+'" x2="'+Math.max(x1,x2).toFixed(2)+'" y2="'+yy.toFixed(2)+'" stroke="'+colour+'" stroke-width="1" stroke-dasharray="4 4"/><text x="'+(Math.max(x1,x2)-3).toFixed(2)+'" y="'+(yy-3).toFixed(2)+'" fill="'+colour+'" font-size="8" text-anchor="end">'+Number(r).toFixed(3)+' '+safe(lmChartPriceFormat(price))+'</text>'});
   }else if(d.type==="channel"){
-   const dx=x2-x1,dy=y2-y1,offset=16;
-   out+='<line x1="'+x1.toFixed(2)+'" y1="'+y1.toFixed(2)+'" x2="'+x2.toFixed(2)+'" y2="'+y2.toFixed(2)+'" stroke="'+colour+'" stroke-width="2"/><line x1="'+x1.toFixed(2)+'" y1="'+(y1+offset).toFixed(2)+'" x2="'+x2.toFixed(2)+'" y2="'+(y2+offset).toFixed(2)+'" stroke="'+colour+'" stroke-width="1.3" stroke-dasharray="4 3"/><line x1="'+x1.toFixed(2)+'" y1="'+(y1+offset/2).toFixed(2)+'" x2="'+x2.toFixed(2)+'" y2="'+(y2+offset/2).toFixed(2)+'" stroke="'+colour+'" stroke-width="1" stroke-dasharray="2 4"/>';
-  }else if(d.type==="brush"&&Array.isArray(d.anchors)&&d.anchors.length>2){
-   const pts=d.anchors.map(p=>x(p.time).toFixed(2)+","+y(p.price).toFixed(2)).join(" ");
-   out+='<polyline points="'+pts+'" fill="none" stroke="'+colour+'" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>';
-  }else if(d.type==="measure"){
-   const diff=Number(p2.price)-Number(p1.price);
-   out+='<line x1="'+x1.toFixed(2)+'" y1="'+y1.toFixed(2)+'" x2="'+x2.toFixed(2)+'" y2="'+y2.toFixed(2)+'" stroke="'+colour+'" stroke-width="1.8" stroke-dasharray="3 3"/><text x="'+x2.toFixed(2)+'" y="'+(y2-7).toFixed(2)+'" fill="'+colour+'" font-size="10" font-weight="800">'+safe(lmChartPriceFormat(Math.abs(diff)))+' '+(diff>=0?"UP":"DOWN")+'</text>';
+   const offset=16;out+='<line x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'" stroke="'+colour+'" stroke-width="1.6"/><line x1="'+x1+'" y1="'+(y1+offset)+'" x2="'+x2+'" y2="'+(y2+offset)+'" stroke="'+colour+'" stroke-width="1.2"/>';
+  }else if(d.type==="ray"){
+   const dx=x2-x1,dy=y2-y1,factor=Math.abs(dx)<.001?1:(800-x1)/dx;out+='<line x1="'+x1+'" y1="'+y1+'" x2="'+(x1+dx*Math.max(1,factor))+'" y2="'+(y1+dy*Math.max(1,factor))+'" stroke="'+colour+'" stroke-width="1.8"/>';
+  }else if(d.type==="brush"&&anchors.length>2){
+   const points=anchors.map(a=>xForTime(a.time).toFixed(2)+","+yForPrice(a.price).toFixed(2)).join(" ");out+='<polyline points="'+points+'" fill="none" stroke="'+colour+'" stroke-width="2.5" stroke-linecap="round"/>';
   }else{
-   let xEnd=x2;
-   if(d.type==="ray"&&x2!==x1){const slope=(y2-y1)/(x2-x1);xEnd=right;const yEnd=y1+slope*(xEnd-x1);out+='<line x1="'+x1.toFixed(2)+'" y1="'+y1.toFixed(2)+'" x2="'+xEnd.toFixed(2)+'" y2="'+yEnd.toFixed(2)+'" stroke="'+colour+'" stroke-width="2"/>'}
-   else out+='<line x1="'+x1.toFixed(2)+'" y1="'+y1.toFixed(2)+'" x2="'+x2.toFixed(2)+'" y2="'+y2.toFixed(2)+'" stroke="'+colour+'" stroke-width="2" '+(d.type==="arrow"?'marker-end="url(#lm-chart-arrow)"':'stroke-dasharray="'+(src==="USER"?"":"5 3")+'"')+'/>';
+   out+='<line x1="'+x1.toFixed(2)+'" y1="'+y1.toFixed(2)+'" x2="'+x2.toFixed(2)+'" y2="'+y2.toFixed(2)+'" stroke="'+colour+'" stroke-width="1.8" '+(d.type==="arrow"?'marker-end="url(#lm-chart-arrow)"':'')+'/>';
   }
-  if(label&&d.type!=="fibonacci")out+='<text x="'+x2.toFixed(2)+'" y="'+(y2-7).toFixed(2)+'" fill="'+colour+'" font-size="10" font-weight="800">'+label+'</text>';
+  if(label)out+='<text x="'+x2.toFixed(2)+'" y="'+(y2-6).toFixed(2)+'" fill="'+colour+'" font-size="9" font-weight="800">'+label+'</text>';
+  if(state.lmChartSelectedDrawingIndex===index){
+   out+='<circle cx="'+x1.toFixed(2)+'" cy="'+y1.toFixed(2)+'" r="5.5" fill="#168BFF" stroke="#FFF" stroke-width="1.5"/><circle cx="'+x2.toFixed(2)+'" cy="'+y2.toFixed(2)+'" r="5.5" fill="#168BFF" stroke="#FFF" stroke-width="1.5"/>';
+  }
  });
- if(state.lmChartDraft&&state.lmChartDraft.anchors&&state.lmChartDraft.anchors.length){
-  const points=state.lmChartDraft.anchors,first=points[0];
-  if(points.length>1)out+='<polyline points="'+points.map(p=>x(p.time).toFixed(2)+","+y(p.price).toFixed(2)).join(" ")+'" fill="none" stroke="#F5C76A" stroke-width="2" stroke-dasharray="4 3"/>';
-  out+='<circle cx="'+x(first.time).toFixed(2)+'" cy="'+y(first.price).toFixed(2)+'" r="5" fill="#F5C76A" stroke="#fff" stroke-width="1.5"/>';
- }
  return out;
 }
-function lmChartSvg(){
- const rows=(state.lmChartCandles||[]).slice(-100);
- if(rows.length<2)return '<div class="muted small" style="padding:42px 12px;text-align:center">Candles are not available yet. Refresh the chart to retry.</div>';
- const {high,range}=lmChartRange(),left=58,right=842,top=18,bottom=286,w=right-left,step=w/rows.length,body=Math.max(3,Math.min(10,step*.58));
- const y=v=>top+(high-Number(v))/range*(bottom-top);
+function lmChartSvg(view=lmChartViewport()){
+ const rows=view.candles,visible=view.visible,count=view.count,first=view.first;
+ if(!visible.length)return '<div class="lm-chart-chart-empty"><strong>No chart loaded</strong><span>Choose a pair to load provider candles.</span></div>';
+ const width=800,height=350,left=0,right=800,top=10,bottom=316,step=width/count,body=Math.max(2.4,Math.min(12,step*.58));
+ const y=value=>top+(view.plotHigh-Number(value))/view.range*(bottom-top);
  let grid="";
- for(let i=0;i<5;i++){
-  const yy=top+i*(bottom-top)/4,price=high-i*range/4;
-  grid+='<line x1="'+left+'" y1="'+yy.toFixed(1)+'" x2="'+right+'" y2="'+yy.toFixed(1)+'" stroke="#294768" stroke-opacity=".72" stroke-dasharray="4 5"/><text x="895" y="'+(yy+3).toFixed(1)+'" fill="#AFC0D2" text-anchor="end" font-size="10">'+safe(lmChartPriceFormat(price))+'</text>';
+ for(let i=0;i<=5;i++){
+  const yy=top+(bottom-top)*i/5;
+  grid+='<line x1="0" y1="'+yy.toFixed(2)+'" x2="800" y2="'+yy.toFixed(2)+'" stroke="#263447" stroke-opacity=".52" stroke-width="1"/>';
  }
- const bars=rows.map((c,i)=>{
-  const x=left+(i+.5)*step,up=Number(c.close)>=Number(c.open),colour=up?"#36D399":"#FF6378";
-  const yo=y(c.open),yc=y(c.close),yt=y(c.high),yb=y(c.low),height=Math.max(1.6,Math.abs(yc-yo));
-  return '<line x1="'+x.toFixed(1)+'" y1="'+yt.toFixed(1)+'" x2="'+x.toFixed(1)+'" y2="'+yb.toFixed(1)+'" stroke="'+colour+'" stroke-width="1.5"/><rect x="'+(x-body/2).toFixed(1)+'" y="'+Math.min(yo,yc).toFixed(1)+'" width="'+body.toFixed(1)+'" height="'+height.toFixed(1)+'" rx="1" fill="'+colour+'"/>';
+ const bars=visible.map((c,i)=>{
+  const x=(i+.5)*step,up=Number(c.close)>=Number(c.open),colour=up?"#35B7A8":"#EF626B";
+  const yo=y(c.open),yc=y(c.close),yh=y(c.high),yl=y(c.low),h=Math.max(1.4,Math.abs(yc-yo));
+  return '<line x1="'+x.toFixed(2)+'" y1="'+yh.toFixed(2)+'" x2="'+x.toFixed(2)+'" y2="'+yl.toFixed(2)+'" stroke="'+colour+'" stroke-width="1.8"/><rect x="'+(x-body/2).toFixed(2)+'" y="'+Math.min(yo,yc).toFixed(2)+'" width="'+body.toFixed(2)+'" height="'+h.toFixed(2)+'" rx=".7" fill="'+colour+'"/>';
  }).join("");
- const marks=[0,Math.floor(rows.length/3),Math.floor(rows.length*2/3),rows.length-1].filter((v,i,a)=>a.indexOf(v)===i);
- const times=marks.map(i=>'<text x="'+(left+(i+.5)*step).toFixed(1)+'" y="318" fill="#91A8C2" font-size="10" text-anchor="middle">'+safe(String(rows[i].time||"").replace("T"," ").slice(5,16))+'</text>').join("");
- return '<svg class="lm-chart-svg" data-lmchart-plot="1" viewBox="0 0 900 340" preserveAspectRatio="none" role="img" aria-label="Live LM Chart candlestick chart"><defs><marker id="lm-chart-arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L7,3 z" fill="#F5C76A"/></marker></defs>'+grid+bars+lmChartIndicatorSvg(rows,left,right,top,bottom,high,range)+lmChartAnnotationsSvg()+times+'</svg>';
+ const latest=rows[rows.length-1],lastY=latest?y(latest.close):0;
+ const currentLine=latest?'<line x1="0" y1="'+lastY.toFixed(2)+'" x2="800" y2="'+lastY.toFixed(2)+'" stroke="#39BDA5" stroke-width="1.4" stroke-dasharray="13 8" opacity=".8"/>':"";
+ const marks=[0,Math.floor(count/2),count-1],times=marks.map((barIndex,i)=>{
+  const absolute=first+barIndex,raw=lmChartTimeAtIndex(absolute,rows);
+  return '<text x="'+((barIndex+.5)*step).toFixed(2)+'" y="342" fill="#A7B4C4" font-size="10" text-anchor="'+(i===0?"start":i===2?"end":"middle")+'">'+safe(lmChartFormatTime(raw,state.lmChartInterval))+'</text>';
+ }).join("");
+ let crosshair="";
+ if(state.lmChartSelectedCandleTime){
+  const selectedIndex=rows.findIndex(c=>String(c.time)===String(state.lmChartSelectedCandleTime));
+  if(selectedIndex>=first&&selectedIndex<first+count){
+   const c=rows[selectedIndex],x=(selectedIndex-first+.5)*step,yy=y(c.close);
+   crosshair='<line x1="'+x.toFixed(2)+'" y1="'+top+'" x2="'+x.toFixed(2)+'" y2="'+bottom+'" stroke="rgba(255,255,255,.48)" stroke-width="1" stroke-dasharray="4 4"/><line x1="0" y1="'+yy.toFixed(2)+'" x2="800" y2="'+yy.toFixed(2)+'" stroke="rgba(255,255,255,.35)" stroke-width="1" stroke-dasharray="4 4"/>';
+  }
+ }
+ return '<svg class="lm-chart-svg" data-lmchart-plot="1" viewBox="0 0 800 350" preserveAspectRatio="none" role="img" aria-label="Interactive LM Analyzer candlestick chart"><defs><marker id="lm-chart-arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L7,3 z" fill="#F5C76A"/></marker></defs>'+grid+bars+lmChartIndicatorSvg(view)+currentLine+lmChartAnnotationsSvg(view)+crosshair+times+'</svg>';
 }
-
 function lmChartUserNamespace(){
  const p=profile(),raw=String(p.id||p.user_id||p.email||"anonymous").trim().toLowerCase();
  return raw.replace(/[^a-z0-9._-]/g,"_")||"anonymous";
