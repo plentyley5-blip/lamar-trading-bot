@@ -736,7 +736,7 @@ const state={
  history:[],historyFilter:"ALL",selectedHistoryId:"",analysisExpandedSections:{"TRADE SETUP":true},analysisRiskOpen:false,analysisRiskForm:null,analysisRiskError:"",analysisRiskOutput:null,focusPickerOpen:false,timeframeSelectorOpen:false,quotes:[],marketCategory:"Forex",marketBusy:false,marketError:"",
  news:[],newsBusy:false,newsError:"",selectedEvent:null,selectedNewsInstrument:"",
  newsSignal:null,newsSignalBusy:false,newsSignalError:"",
- selectedInstrument:"EURUSD",instrumentPickerOpen:false,instrumentSearch:"",focus:"DAY TRADE",focusPickerOpen:false,timeframeSelectorOpen:false,optionalTimeframes:[],images:{H4:"",M15:"","1D":"","1H":"","5M":"","1M":""},imageNames:{},imageUploadBusy:{},imageErrors:{},analysisBusy:false,analysisError:"",analysisResult:null,chartSetup:null,chartSetupLoadedFor:"",chartSetupBusy:false,chartSetupError:"",chartSetupMessage:"",chartSetupActionBusy:"",chartSetupRequestId:0,lmChartInterval:"15min",lmChartCandles:[],lmChartBusy:false,lmChartError:"",lmChartUpdatedAt:"",lmChartStale:false,lmChartLoadingSymbol:"",lmChartRequestId:0,lmChartTool:"cursor",lmChartDrawings:[],lmChartDraft:null,lmChartQuestion:"Analyse the current market structure, key levels and the most likely next scenarios.",lmChartAnalysis:null,lmChartAnalysisModel:"",lmChartAnalysisUpdatedAt:"",lmChartAnalysisBusy:false,lmChartAnalysisError:"",lmChartDestination:"CHART",lmChartWatchlist:[],lmChartExploreSearch:"",lmChartFavouriteTools:["TRENDLINE","HORIZONTAL","RECTANGLE","FIBONACCI"],lmChartIndicators:[],lmChartUndoStack:[],lmChartRedoStack:[],lmChartFullscreen:false,lmChartShowIndicatorMenu:false,
+ selectedInstrument:"EURUSD",instrumentPickerOpen:false,instrumentSearch:"",focus:"DAY TRADE",focusPickerOpen:false,timeframeSelectorOpen:false,optionalTimeframes:[],images:{H4:"",M15:"","1D":"","1H":"","5M":"","1M":""},imageNames:{},imageUploadBusy:{},imageErrors:{},analysisBusy:false,analysisError:"",analysisResult:null,chartSetup:null,chartSetupLoadedFor:"",chartSetupBusy:false,chartSetupError:"",chartSetupMessage:"",chartSetupActionBusy:"",chartSetupRequestId:0,lmChartInterval:"15min",lmChartCandles:[],lmChartBusy:false,lmChartError:"",lmChartUpdatedAt:"",lmChartStale:false,lmChartLoadingSymbol:"",lmChartRequestId:0,lmChartTool:"SELECT",lmChartDrawings:[],lmChartDraft:null,lmChartQuestion:"Analyse the current market structure, key levels and the most likely next scenarios.",lmChartAnalysis:null,lmChartAnalysisModel:"",lmChartAnalysisUpdatedAt:"",lmChartAnalysisBusy:false,lmChartAnalysisError:"",lmChartDestination:"CHART",lmChartWatchlist:[],lmChartExploreSearch:"",lmChartFavouriteTools:["TRENDLINE","HORIZONTAL","RECTANGLE","FIBONACCI"],lmChartIndicators:[],lmChartUndoStack:[],lmChartRedoStack:[],lmChartFullscreen:false,lmChartShowIndicatorMenu:false,
  communityPosts:[],communityBusy:false,communityError:"",communityCanPost:false,communityImage:"",communityMeta:null,communityProfile:null,communityProfileError:"",communityCommentDraft:"",communityMembers:[],communityMembersLoading:false,communityMemberDirection:"followers",communityMembersError:"",communityFollowBusyId:"",profileAvatarBusy:false,activeCommentsPostId:"",communityComments:[],
  toolsTab:"TOOLS",selectedPlan:"monthly",relworxBusy:false,relworxChecking:false,relworxPhone:"",relworxMessage:"",relworxPayment:(()=>{try{const ref=sessionStorage.getItem("lm_relworx_pending_ref");return ref?{customer_reference:ref,plan:""}:null}catch(_){return null}})(),lessons:[],lessonProgress:[],selectedLessonId:"",selectedQuizOption:null,quizFeedback:"",journal:[],toolError:"",toolNotice:"",
  autoTrader:null,autoTraderError:"",autoTraderBusy:false,autoTraderVps:null,autoTraderBrokerServers:[],autoTraderBrokerName:"",autoTraderBrokerServer:"",autoTraderAccountLogin:"",autoTraderAccountMode:"demo",marketSelectedSymbol:"",marketInterval:"15min",marketCandles:[],marketChartBusy:false,marketChartError:"",marketChartUpdatedAt:"",marketAlerts:[],marketAlertsError:"",chatMessages:[],chatConversationId:"",chatBusy:false,chatTyping:false,chatError:"",chatLoading:false,chatSupportStatus:"bot",chatAssignedAgent:"",chatConversations:[],chatAgentIsAgent:false,chatAgentDisplayName:"",chatAgentScreen:"customer",chatAgentConversationId:"",chatAgentQueue:[],chatAgentQueueLoading:false,chatAgentQueueError:"",chatAgentActiveCount:0,chatAgentMaxActiveChats:1,chatAgentBusyId:"",chatAgentMessages:[],chatAgentLoading:false,chatAgentReplyDraft:"",chatAgentReplyBusy:false,chatAgentResolved:false,chatBotAvatarDataUrl:"",chatBotIsOwner:false,adminMonitor:null,adminMonitorBusy:false,adminMonitorError:"",adminMonitorConversationId:"",adminMonitorScrollTop:0,googleNonce:"",googleScriptLoading:false,
@@ -1333,8 +1333,8 @@ function lmChartAnnotationsSvg(){
  const x=t=>left+(lmChartIndexForTime(t,rows)+.5)*(right-left)/rows.length;
  const annotations=[];
  (state.lmChartDrawings||[]).forEach(d=>annotations.push({...d,_source:"USER"}));
- const a=state.lmChartAnalysis&&state.lmChartAnalysis.annotations;
- if(Array.isArray(a))a.forEach(d=>annotations.push({...d,_source:"AI"}));
+ const ai=state.lmChartAnalysis&&state.lmChartAnalysis.annotations;
+ if(Array.isArray(ai))ai.forEach(d=>annotations.push({...d,_source:"AI"}));
  const levels=state.lmChartAnalysis&&state.lmChartAnalysis.levels||{};
  if(Number(levels.entry)>0)annotations.push({type:"horizontal_line",price:Number(levels.entry),label:"AI ENTRY",_source:"LEVEL"});
  if(Number(levels.stop_loss)>0)annotations.push({type:"horizontal_line",price:Number(levels.stop_loss),label:"AI STOP",_source:"LEVEL"});
@@ -1346,23 +1346,49 @@ function lmChartAnnotationsSvg(){
   if(d.type==="horizontal_line"&&Number(d.price)>0){
    const yy=y(d.price);if(yy<top-4||yy>bottom+4)return;
    out+='<line x1="'+left+'" y1="'+yy.toFixed(2)+'" x2="'+right+'" y2="'+yy.toFixed(2)+'" stroke="'+colour+'" stroke-width="1.6" stroke-dasharray="'+(src==="USER"?"":"6 4")+'"/><text x="'+(right-4)+'" y="'+(yy-4).toFixed(2)+'" fill="'+colour+'" text-anchor="end" font-size="10" font-weight="800">'+label+' '+safe(lmChartPriceFormat(d.price))+'</text>';
-  }else if(Array.isArray(d.anchors)&&d.anchors.length){
-   const p1=d.anchors[0],x1=x(p1.time),y1=y(p1.price);
-   if(d.type==="text"){
-    out+='<text x="'+x1.toFixed(2)+'" y="'+(y1-7).toFixed(2)+'" fill="'+colour+'" font-size="12" font-weight="800">'+label+'</text>';
-   }else if(d.anchors.length>1){
-    const p2=d.anchors[1],x2=x(p2.time),y2=y(p2.price);
-    if(d.type==="rectangle"){
-     out+='<rect x="'+Math.min(x1,x2).toFixed(2)+'" y="'+Math.min(y1,y2).toFixed(2)+'" width="'+Math.max(2,Math.abs(x2-x1)).toFixed(2)+'" height="'+Math.max(2,Math.abs(y2-y1)).toFixed(2)+'" fill="'+colour+'" fill-opacity=".07" stroke="'+colour+'" stroke-width="1.5" stroke-dasharray="5 3"/>';
-    }else{
-     out+='<line x1="'+x1.toFixed(2)+'" y1="'+y1.toFixed(2)+'" x2="'+x2.toFixed(2)+'" y2="'+y2.toFixed(2)+'" stroke="'+colour+'" stroke-width="2" '+(d.type==="arrow"?'marker-end="url(#lm-chart-arrow)"':'stroke-dasharray="'+(src==="USER"?"":"5 3")+'"')+'/>';
-    }
-    if(label)out+='<text x="'+x2.toFixed(2)+'" y="'+(y2-7).toFixed(2)+'" fill="'+colour+'" font-size="10" font-weight="800">'+label+'</text>';
-   }
+   return;
   }
+  if(!Array.isArray(d.anchors)||!d.anchors.length)return;
+  const p1=d.anchors[0],x1=x(p1.time),y1=y(p1.price);
+  if(d.type==="text"){
+   out+='<text x="'+x1.toFixed(2)+'" y="'+(y1-7).toFixed(2)+'" fill="'+colour+'" font-size="12" font-weight="800">'+label+'</text>';return;
+  }
+  if(d.anchors.length<2)return;
+  const p2=d.anchors[1],x2=x(p2.time),y2=y(p2.price);
+  if(d.type==="rectangle"){
+   out+='<rect x="'+Math.min(x1,x2).toFixed(2)+'" y="'+Math.min(y1,y2).toFixed(2)+'" width="'+Math.max(2,Math.abs(x2-x1)).toFixed(2)+'" height="'+Math.max(2,Math.abs(y2-y1)).toFixed(2)+'" fill="'+colour+'" fill-opacity=".07" stroke="'+colour+'" stroke-width="1.5" stroke-dasharray="5 3"/>';
+  }else if(d.type==="long_position"||d.type==="short_position"){
+   const entry=y1,stop=y2,target=d.type==="long_position"?entry-Math.abs(y2-y1):entry+Math.abs(y2-y1);
+   const upper=Math.min(entry,stop),lower=Math.max(entry,stop),targetY=d.type==="long_position"?Math.max(top,entry-(entry-stop)*2):Math.min(bottom,entry+(stop-entry)*2);
+   out+='<rect x="'+Math.min(x1,x2).toFixed(2)+'" y="'+Math.min(entry,targetY).toFixed(2)+'" width="'+Math.max(3,Math.abs(x2-x1)).toFixed(2)+'" height="'+Math.max(2,Math.abs(targetY-entry)).toFixed(2)+'" fill="#36D399" fill-opacity=".09" stroke="#36D399" stroke-width="1"/>';
+   out+='<rect x="'+Math.min(x1,x2).toFixed(2)+'" y="'+upper.toFixed(2)+'" width="'+Math.max(3,Math.abs(x2-x1)).toFixed(2)+'" height="'+Math.max(2,lower-upper).toFixed(2)+'" fill="#FF6378" fill-opacity=".12" stroke="#FF6378" stroke-width="1"/>';
+   out+='<text x="'+Math.max(x1,x2).toFixed(2)+'" y="'+(targetY-4).toFixed(2)+'" fill="'+colour+'" font-size="10" font-weight="800">'+(d.type==="long_position"?"LONG":"SHORT")+'</text>';
+  }else if(d.type==="fibonacci"){
+   const ratios=[0,.236,.382,.5,.618,.786,1,1.272,1.618],delta=Number(p2.price)-Number(p1.price);
+   ratios.forEach(ratio=>{
+    const price=Number(p1.price)+delta*ratio,yy=y(price);
+    if(yy>=top&&yy<=bottom)out+='<line x1="'+left+'" y1="'+yy.toFixed(2)+'" x2="'+right+'" y2="'+yy.toFixed(2)+'" stroke="'+colour+'" stroke-opacity=".72" stroke-width="1" stroke-dasharray="4 4"/><text x="'+(right-4)+'" y="'+(yy-3).toFixed(2)+'" fill="'+colour+'" font-size="8" text-anchor="end">'+ratio.toFixed(3)+' · '+safe(lmChartPriceFormat(price))+'</text>';
+   });
+  }else if(d.type==="channel"){
+   const dx=x2-x1,dy=y2-y1,offset=16;
+   out+='<line x1="'+x1.toFixed(2)+'" y1="'+y1.toFixed(2)+'" x2="'+x2.toFixed(2)+'" y2="'+y2.toFixed(2)+'" stroke="'+colour+'" stroke-width="2"/><line x1="'+x1.toFixed(2)+'" y1="'+(y1+offset).toFixed(2)+'" x2="'+x2.toFixed(2)+'" y2="'+(y2+offset).toFixed(2)+'" stroke="'+colour+'" stroke-width="1.3" stroke-dasharray="4 3"/><line x1="'+x1.toFixed(2)+'" y1="'+(y1+offset/2).toFixed(2)+'" x2="'+x2.toFixed(2)+'" y2="'+(y2+offset/2).toFixed(2)+'" stroke="'+colour+'" stroke-width="1" stroke-dasharray="2 4"/>';
+  }else if(d.type==="brush"&&Array.isArray(d.anchors)&&d.anchors.length>2){
+   const pts=d.anchors.map(p=>x(p.time).toFixed(2)+","+y(p.price).toFixed(2)).join(" ");
+   out+='<polyline points="'+pts+'" fill="none" stroke="'+colour+'" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>';
+  }else if(d.type==="measure"){
+   const diff=Number(p2.price)-Number(p1.price);
+   out+='<line x1="'+x1.toFixed(2)+'" y1="'+y1.toFixed(2)+'" x2="'+x2.toFixed(2)+'" y2="'+y2.toFixed(2)+'" stroke="'+colour+'" stroke-width="1.8" stroke-dasharray="3 3"/><text x="'+x2.toFixed(2)+'" y="'+(y2-7).toFixed(2)+'" fill="'+colour+'" font-size="10" font-weight="800">'+safe(lmChartPriceFormat(Math.abs(diff)))+' '+(diff>=0?"UP":"DOWN")+'</text>';
+  }else{
+   let xEnd=x2;
+   if(d.type==="ray"&&x2!==x1){const slope=(y2-y1)/(x2-x1);xEnd=right;const yEnd=y1+slope*(xEnd-x1);out+='<line x1="'+x1.toFixed(2)+'" y1="'+y1.toFixed(2)+'" x2="'+xEnd.toFixed(2)+'" y2="'+yEnd.toFixed(2)+'" stroke="'+colour+'" stroke-width="2"/>'}
+   else out+='<line x1="'+x1.toFixed(2)+'" y1="'+y1.toFixed(2)+'" x2="'+x2.toFixed(2)+'" y2="'+y2.toFixed(2)+'" stroke="'+colour+'" stroke-width="2" '+(d.type==="arrow"?'marker-end="url(#lm-chart-arrow)"':'stroke-dasharray="'+(src==="USER"?"":"5 3")+'"')+'/>';
+  }
+  if(label&&d.type!=="fibonacci")out+='<text x="'+x2.toFixed(2)+'" y="'+(y2-7).toFixed(2)+'" fill="'+colour+'" font-size="10" font-weight="800">'+label+'</text>';
  });
  if(state.lmChartDraft&&state.lmChartDraft.anchors&&state.lmChartDraft.anchors.length){
-  const p=state.lmChartDraft.anchors[0];out+='<circle cx="'+x(p.time).toFixed(2)+'" cy="'+y(p.price).toFixed(2)+'" r="5" fill="#F5C76A" stroke="#fff" stroke-width="1.5"/>';
+  const points=state.lmChartDraft.anchors,first=points[0];
+  if(points.length>1)out+='<polyline points="'+points.map(p=>x(p.time).toFixed(2)+","+y(p.price).toFixed(2)).join(" ")+'" fill="none" stroke="#F5C76A" stroke-width="2" stroke-dasharray="4 3"/>';
+  out+='<circle cx="'+x(first.time).toFixed(2)+'" cy="'+y(first.price).toFixed(2)+'" r="5" fill="#F5C76A" stroke="#fff" stroke-width="1.5"/>';
  }
  return out;
 }
@@ -1383,7 +1409,7 @@ function lmChartSvg(){
  }).join("");
  const marks=[0,Math.floor(rows.length/3),Math.floor(rows.length*2/3),rows.length-1].filter((v,i,a)=>a.indexOf(v)===i);
  const times=marks.map(i=>'<text x="'+(left+(i+.5)*step).toFixed(1)+'" y="318" fill="#91A8C2" font-size="10" text-anchor="middle">'+safe(String(rows[i].time||"").replace("T"," ").slice(5,16))+'</text>').join("");
- return '<svg class="lm-chart-svg" data-lmchart-plot="1" viewBox="0 0 900 340" preserveAspectRatio="none" role="img" aria-label="Live LM Chart candlestick chart"><defs><marker id="lm-chart-arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L7,3 z" fill="#F5C76A"/></marker></defs>'+grid+bars+lmChartAnnotationsSvg()+times+'</svg>';
+ return '<svg class="lm-chart-svg" data-lmchart-plot="1" viewBox="0 0 900 340" preserveAspectRatio="none" role="img" aria-label="Live LM Chart candlestick chart"><defs><marker id="lm-chart-arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L7,3 z" fill="#F5C76A"/></marker></defs>'+grid+bars+lmChartIndicatorSvg(rows,left,right,top,bottom,high,range)+lmChartAnnotationsSvg()+times+'</svg>';
 }
 
 function lmChartUserNamespace(){
@@ -1544,21 +1570,34 @@ async function loadLMChartCandles(force){
 }
 function handleLMChartPlotClick(event,svg){
  const rows=(state.lmChartCandles||[]).slice(-100);if(rows.length<20)return;
- const tool=state.lmChartTool;if(tool==="cursor")return;
+ const tool=String(state.lmChartTool||"").toUpperCase();if(!tool||tool==="SELECT")return;
  const rect=svg.getBoundingClientRect(),px=(event.clientX-rect.left)/Math.max(1,rect.width)*900,py=(event.clientY-rect.top)/Math.max(1,rect.height)*340;
  const left=58,right=842,top=18,bottom=286;if(px<left||px>right||py<top||py>bottom)return;
  const idx=Math.max(0,Math.min(rows.length-1,Math.floor((px-left)/(right-left)*rows.length)));
  const {high,low}=lmChartRange(),price=high-(py-top)/(bottom-top)*(high-low);
  const point={time:String(rows[idx].time),price:Number(price.toPrecision(10))};
- if(tool==="horizontal_line"){
-  state.lmChartDrawings.push({type:tool,label:"Manual level",price:point.price});state.lmChartTool="cursor";
- }else if(tool==="text"){
-  const label=window.prompt("Enter a chart note:","Watch this level");if(label&&label.trim())state.lmChartDrawings.push({type:"text",label:label.trim().slice(0,80),anchors:[point]});state.lmChartTool="cursor";
- }else if(["trendline","rectangle","arrow"].includes(tool)){
-  if(!state.lmChartDraft||state.lmChartDraft.type!==tool){state.lmChartDraft={type:tool,anchors:[point]}}
-  else{
-   state.lmChartDrawings.push({type:tool,label:tool==="rectangle"?"Marked zone":tool==="arrow"?"Direction arrow":"Trendline",anchors:[state.lmChartDraft.anchors[0],point]});
-   state.lmChartDraft=null;state.lmChartTool="cursor";
+ if(tool==="HORIZONTAL"){
+  lmChartCommitDrawings((state.lmChartDrawings||[]).concat([{type:"horizontal_line",label:"Manual level",price:point.price}]));
+  state.lmChartTool="SELECT";
+ }else if(tool==="TEXT"){
+  const label=window.prompt("Enter a chart note:","Watch this level");
+  if(label&&label.trim())lmChartCommitDrawings((state.lmChartDrawings||[]).concat([{type:"text",label:label.trim().slice(0,80),anchors:[point]}]));
+  state.lmChartTool="SELECT";
+ }else if(tool==="BRUSH"){
+  const draft=state.lmChartDraft&&state.lmChartDraft.type==="brush"?state.lmChartDraft:null;
+  const anchors=(draft?draft.anchors:[]).concat([point]).slice(-40);
+  state.lmChartDraft={type:"brush",anchors};
+  if(anchors.length>=12){lmChartCommitDrawings((state.lmChartDrawings||[]).concat([{type:"brush",label:"Brush",anchors}]));state.lmChartDraft=null;state.lmChartTool="SELECT"}
+ }else{
+  const typeMap={TRENDLINE:"trendline",RAY:"ray",RECTANGLE:"rectangle",FIBONACCI:"fibonacci",LONG_POSITION:"long_position",SHORT_POSITION:"short_position",CHANNEL:"channel",MEASURE:"measure"};
+  const type=typeMap[tool];if(!type)return;
+  if(!state.lmChartDraft||state.lmChartDraft.type!==type){
+   state.lmChartDraft={type,anchors:[point]};
+  }else{
+   const anchors=state.lmChartDraft.anchors.concat([point]).slice(0,2);
+   const labels={trendline:"Trendline",ray:"Ray",rectangle:"Marked zone",fibonacci:"Fibonacci retracement",long_position:"Long position",short_position:"Short position",channel:"Parallel channel",measure:"Price / date measure"};
+   lmChartCommitDrawings((state.lmChartDrawings||[]).concat([{type,label:labels[type],anchors}]));
+   state.lmChartDraft=null;state.lmChartTool="SELECT";
   }
  }
  render();
