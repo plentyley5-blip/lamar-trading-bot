@@ -22,14 +22,20 @@ SYMBOLS = {
  "GER40":os.environ.get("TWELVE_DATA_GER40_SYMBOL","").strip(),
  "UK100":os.environ.get("TWELVE_DATA_UK100_SYMBOL","").strip(),
 }
-INTERVALS={"1min":"1min","5min":"5min","15min":"15min","1h":"1h","4h":"4h","1day":"1day"}
+INTERVALS={"1min":"1min","5min":"5min","15min":"15min","30min":"30min","1h":"1h","4h":"4h","1day":"1day"}
 
-def _candles(symbol, interval, api_key):
+def _candles(symbol, interval, api_key, history=False, end_date=""):
     provider_symbol=SYMBOLS.get(symbol)
     if not provider_symbol:
         raise ValueError("No verified provider symbol is configured for this market.")
     if not api_key: raise RuntimeError("Live market data is not configured.")
-    query=urllib.parse.urlencode({"symbol":provider_symbol,"interval":interval,"outputsize":"100","timezone":"UTC","apikey":api_key},safe="/")
+    # The live tail stays deliberately small; a history request loads 500 bars so
+    # the chart can pan backwards without repeatedly fetching a single candle.
+    outputsize = 500 if history else 100
+    query_params = {"symbol":provider_symbol,"interval":interval,"outputsize":str(outputsize),"timezone":"UTC","apikey":api_key}
+    if end_date:
+        query_params["end_date"] = str(end_date).strip()[:32]
+    query=urllib.parse.urlencode(query_params,safe="/")
     req=urllib.request.Request("https://api.twelvedata.com/time_series?"+query,headers={"Accept":"application/json","User-Agent":"LMAnalyzer/1.0"})
     try:
         with urllib.request.urlopen(req,timeout=12) as response: data=json.loads(response.read().decode("utf-8",errors="replace"))
@@ -46,7 +52,7 @@ def _candles(symbol, interval, api_key):
             values.append({"time":row["datetime"],"open":float(row["open"]),"high":float(row["high"]),"low":float(row["low"]),"close":float(row["close"])})
         except (KeyError,TypeError,ValueError): continue
     if not values: raise RuntimeError("The provider returned no valid candles.")
-    return {"symbol":symbol,"interval":interval,"candles":values,"provider":"Twelve Data","updated_at":__import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat().replace("+00:00","Z")}
+    return {"symbol":symbol,"interval":interval,"candles":values,"provider":"Twelve Data","has_more":len(values)>=outputsize,"updated_at":__import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat().replace("+00:00","Z")}
 
 class handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self): json_response(self,204,{})
@@ -58,9 +64,14 @@ class handler(BaseHTTPRequestHandler):
         params=parse_qs(urlsplit(self.path).query)
         symbol=(params.get("symbol") or [""])[0].upper()
         interval=(params.get("interval") or ["15min"])[0].lower()
+        history=(params.get("history") or ["0"])[0].strip().lower() in ("1","true","yes")
+        end_date=(params.get("end_date") or [""])[0].strip()
+        if end_date:
+            history=True
         if symbol not in SYMBOLS or interval not in INTERVALS:
             json_response(self,400,{"error":"Unsupported instrument or timeframe."}); return
-        cache_key="market_candles_"+symbol+"_"+interval
+        history_suffix=("_history_"+end_date.replace(" ","T").replace(":","") if end_date else "_history") if history else ""
+        cache_key="market_candles_"+symbol+"_"+interval+history_suffix
         try:
             cached=read_shared_cache(cache_key)
             payload=cached.get("payload") if isinstance(cached,dict) else None
@@ -89,7 +100,7 @@ class handler(BaseHTTPRequestHandler):
                             "retry_after_seconds": 60,
                         })
                     return
-                result=_candles(symbol,INTERVALS[interval],os.environ.get("TWELVE_DATA_API_KEY","").strip())
+                result=_candles(symbol,INTERVALS[interval],os.environ.get("TWELVE_DATA_API_KEY","").strip(),history=history,end_date=end_date)
                 write_shared_cache(cache_key,result)
                 json_response(self,200,result)
             except Exception:
