@@ -134,8 +134,21 @@ class WorkerHandle:
         with self.lock:
             try:
                 if self.process.is_alive():
-                    self.process.terminate()
-                    self.process.join(timeout=5)
+                    request_id = uuid.uuid4().hex
+                    try:
+                        self.connection.send({"id": request_id, "action": "shutdown", "payload": {}})
+                        deadline = time.monotonic() + 5.0
+                        while time.monotonic() < deadline and self.process.is_alive():
+                            if self.connection.poll(0.2):
+                                response = self.connection.recv()
+                                if response.get("id") == request_id:
+                                    break
+                    except (BrokenPipeError, EOFError, OSError):
+                        pass
+                    self.process.join(timeout=8)
+                    if self.process.is_alive():
+                        self.process.terminate()
+                        self.process.join(timeout=5)
             finally:
                 try:
                     self.connection.close()
