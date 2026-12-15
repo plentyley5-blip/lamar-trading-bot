@@ -1563,6 +1563,7 @@ function lmChartViewport(){
 }
 function lmChartSessionOpen(symbol,nowMs){
  const s=String(symbol||"").toUpperCase(),d=new Date(nowMs),day=d.getUTCDay(),hour=d.getUTCHours();
+ if(/^(VOLATILITY|BOOM|CRASH|STEP|JUMP)_/.test(s))return true;
  if(["BTCUSD","ETHUSD","SOLUSD","XRPUSD","LTCUSD","ADAUSD","BTCUSDT","ETHUSDT","SOLUSDT","XRPUSDT","ADAUSDT","DOGEUSDT"].includes(s))return true;
  const isFx=s.length===6&&/^[A-Z]{6}$/.test(s),isMetal=/^X(AU|AG|PT|PD)(USD|EUR|GBP|JPY)$/.test(s);
  if(isFx||isMetal){
@@ -3453,7 +3454,7 @@ document.addEventListener("keydown",e=>{
  if(e.target.id==="agent-chat-draft"&&e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendSupportAgentReplyWeb()}
 });
 startup();
-setInterval(()=>{if(state.token&&state.page==="CHART"&&!state.sub){state.lmChartClockMs=Date.now();const countdown=document.getElementById("lm-chart-countdown"),value=lmChartCandleCountdown();if(countdown)countdown.textContent=value||""}},1000);
+setInterval(()=>{if(state.token&&state.page==="CHART"&&!state.sub){state.lmChartClockMs=Date.now();const countdown=document.getElementById("lm-chart-countdown"),value=lmChartCandleCountdown();if(countdown){countdown.textContent=value||"";countdown.style.display=value?"block":"none"}}},1000);
 setInterval(()=>{if(state.token&&state.page==="CHART"&&!state.sub&&!state.lmChartBusy&&!state.lmChartAnalysisBusy&&state.lmChartCandles.length>=20)loadLMChartCandles(true,false)},15000);
 setInterval(()=>{if(state.token&&state.page==="CHART"&&!state.sub&&state.lmChartDestination==="CHART"&&!state.lmChartQuoteBusy&&Date.now()-(state.lmChartLastQuotePollMs||0)>=60000)lmChartLoadSelectedQuote()},5000);
 setInterval(()=>{if(state.token&&state.profile&&state.page==="HOME"&&!state.sub){state.toolIndex=(state.toolIndex+1)%3;render()}},10000);
