@@ -233,16 +233,19 @@ class ManagedVps:
 
     def _worker(self, user_id: str) -> WorkerHandle:
         user_id = _safe_user_id(user_id)
-        worker = self.workers.get(user_id)
-        if worker is None or not worker.process.is_alive():
-            if worker is not None:
-                worker.stop()
-                self.workers.pop(user_id, None)
-            record = self.store.load(user_id)
-            if not record:
-                raise RuntimeError("No MT5 account is connected to this LM Analyzer user.")
-            worker = self._start_worker(user_id, record)
-        return worker
+        # Prevent simultaneous dashboard/start requests from spawning two
+        # MT5 terminals for the same LM Analyzer user.
+        with self.lock:
+            worker = self.workers.get(user_id)
+            if worker is None or not worker.process.is_alive():
+                if worker is not None:
+                    worker.stop()
+                    self.workers.pop(user_id, None)
+                record = self.store.load(user_id)
+                if not record:
+                    raise RuntimeError("No MT5 account is connected to this LM Analyzer user.")
+                worker = self._start_worker(user_id, record)
+            return worker
 
     def _connect(self, user_id: str, payload: dict) -> dict:
         broker = str(payload.get("broker_name", "")).strip()[:100]
