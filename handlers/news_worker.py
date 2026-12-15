@@ -16,15 +16,16 @@ from api.lm_push import notify_user_ids
 from api.user_security import get_supabase_service_key, get_supabase_url, get_owner_email
 from handlers.news import fetch as fetch_calendar
 from handlers.news_signal import (
-    RELATED, TZ, parse_event_dt, verify_event, validate_candles,
+    RELATED, TZ, NEWS_MONITOR_BEFORE_HOURS, NEWS_MONITOR_AFTER_HOURS,
+    parse_event_dt, verify_event, validate_candles,
     ai_assess, assess_news_lifecycle, get_news_candles,
     _event_key as setup_event_key
 )
 from handlers.geopolitical_context import get_geopolitical_context
 
 LOCAL = ZoneInfo("Africa/Kampala")
-MONITOR_BEFORE_HOURS = 12
-MONITOR_AFTER_HOURS = 3
+MONITOR_BEFORE_HOURS = NEWS_MONITOR_BEFORE_HOURS
+MONITOR_AFTER_HOURS = NEWS_MONITOR_AFTER_HOURS
 RESCAN_SECONDS = 20 * 60
 # New structural evidence is based on completed 15-minute candles. Rechecking
 # every 90 seconds only repeats the same M15 bar and wastes provider quota.
@@ -76,17 +77,17 @@ def _enqueue_upcoming_events():
         if str(event.get("impact", "")).strip().lower() != "high":
             continue
         event_dt = parse_event_dt(event)
-        # Keep the complete event cycle in one queue. The calendar feed may
-        # publish an event well before the scheduled release; begin monitoring
-        # in advance and stop after its market-reaction window ends.
+        # The same event cycle is scheduled from 12 hours before release until
+        # 24 hours after. It is deliberately not limited to the release spike.
         if event_dt < now - timedelta(hours=MONITOR_AFTER_HOURS):
             continue
         if event_dt > now + timedelta(hours=MONITOR_BEFORE_HOURS):
             continue
         key = _event_key(event)
-        expires_at = event_dt + timedelta(hours=MONITOR_AFTER_HOURS)
-        if expires_at <= now:
+        expires_at = (event_dt + timedelta(hours=MONITOR_AFTER_HOURS)).astimezone(timezone.utc)
+        if expires_at <= now.astimezone(timezone.utc):
             continue
+        expires_iso = expires_at.isoformat()
         for symbol in _instruments(currency):
             jobs.append({
                 "event_key": key,
@@ -94,9 +95,9 @@ def _enqueue_upcoming_events():
                 "instrument": symbol,
                 "stage": "CONTINUOUS",
                 "due_at": now.astimezone(timezone.utc).isoformat(),
-                "expires_at": expires_at.astimezone(timezone.utc).isoformat(),
+                "expires_at": expires_iso,
             })
-        event_updates[key] = event
+        event_updates[key] = (event, expires_iso, expires_at)
 
     if jobs:
         conflict_query = urllib.parse.urlencode({
@@ -109,22 +110,44 @@ def _enqueue_upcoming_events():
             prefer="resolution=ignore-duplicates,return=minimal",
         )
 
-    # Refresh the calendar values on existing in-flight jobs without resetting
-    # their retry counters, lock, or scheduled rescan time.
-    for event_key, event in event_updates.items():
+    # Extend jobs created by the previous 3-hour monitor without resetting
+    # active retry/lock state. A previously completed old-window job is
+    # reactivated exactly once when its expiry is extended into the new window.
+    for event_key, (event, expires_iso, expires_at) in event_updates.items():
         lookup = urllib.parse.urlencode({
-            "select": "id,status,event_data",
+            "select": "id,status,event_data,expires_at",
             "event_key": "eq." + event_key,
             "stage": "eq.CONTINUOUS",
-            "status": "in.(pending,processing)",
+            "status": "in.(pending,processing,completed,failed)",
         })
         existing = _request("GET", "/rest/v1/lm_news_signal_jobs?" + lookup)
         for row in existing or []:
+            if not isinstance(row, dict) or not row.get("id"):
+                continue
+            patch = {}
             if row.get("event_data") != event:
-                _patch_job(row["id"], {
-                    "event_data": event,
-                    "updated_at": now.astimezone(timezone.utc).isoformat(),
-                })
+                patch["event_data"] = event
+            try:
+                old_expiry = datetime.fromisoformat(
+                    str(row.get("expires_at", "")).replace("Z", "+00:00")
+                )
+                if old_expiry.tzinfo is None:
+                    old_expiry = old_expiry.replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError):
+                old_expiry = datetime.min.replace(tzinfo=timezone.utc)
+            if old_expiry < expires_at:
+                patch["expires_at"] = expires_iso
+                if str(row.get("status", "")).lower() == "completed":
+                    patch.update({
+                        "status": "pending",
+                        "due_at": now.astimezone(timezone.utc).isoformat(),
+                        "attempt_count": 0,
+                        "error": None,
+                        "locked_at": None,
+                    })
+            if patch:
+                patch["updated_at"] = now.astimezone(timezone.utc).isoformat()
+                _patch_job(row["id"], patch)
     return len(jobs)
 
 def _claim_job():
@@ -512,8 +535,11 @@ class handler(BaseHTTPRequestHandler):
             json_response(self, 403, {"error": "Worker authentication failed."})
             return
         try:
-            recovered_jobs = _recover_daily_quota_jobs()
+            # Enqueue/extend active windows first, then recover daily-quota
+            # failures using the extended expiry. This preserves eligible jobs
+            # when the monitor window is lengthened for deployments in progress.
             queued = _enqueue_upcoming_events()
+            recovered_jobs = _recover_daily_quota_jobs()
             processed_jobs = []
             for _ in range(MAX_JOBS_PER_RUN):
                 processed = _process_one()
