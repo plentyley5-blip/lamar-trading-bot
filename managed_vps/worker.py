@@ -154,6 +154,10 @@ class GoldScalperWorker:
         payload = payload if isinstance(payload, dict) else {}
         if action == "dashboard":
             return {"ok": True, "data": self.dashboard()}
+        if action == "shutdown":
+            self.session_active = False
+            self.close()
+            return {"ok": True, "data": {"shutdown": True}, "shutdown": True}
         if action == "configure":
             self.risk = self._validate_risk({**self.risk, **payload})
             return {"ok": True, "data": {"saved": True, "risk_config": dict(self.risk),
