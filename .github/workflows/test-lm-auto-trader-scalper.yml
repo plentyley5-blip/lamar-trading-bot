@@ -2,7 +2,7 @@ name: LM AUTO TRADER autonomous Gold scalper checks
 
 on:
   push:
-    branches: [feature/lm-auto-trader-gold-scalper]
+    branches: [main, feature/lm-auto-trader-gold-scalper]
   pull_request:
     branches: [main]
 
