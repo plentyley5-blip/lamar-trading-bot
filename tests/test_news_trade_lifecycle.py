@@ -406,7 +406,7 @@ class NewsTradeLifecycleTests(unittest.TestCase):
                 precomputed_assessment=None,
             )
         self.assertEqual(result["setup_status"], "EXPIRED")
-        self.assertIn("monitoring window has ended", result["warning"].lower())
+        self.assertEqual(result["headline"], "EVENT MONITORING WINDOW ENDED")
         ai.assert_not_called()
 
     def test_tp2_touch_retires_old_conditional_setup_and_clears_levels(self):
