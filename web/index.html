@@ -3183,7 +3183,7 @@ function render(force=false){
   });
  }
 }
-function go(page){state.sub="";state.page=page;state.message="";if(page==="TRADE")loadHistory().then(render);if(page==="PROFILE"){loadCommunityProfileWeb();loadHistory().then(render)}if(page==="COMMUNITY")loadCommunity();if(page==="MARKETS")loadMarkets();if(page==="CHART"){state.lmChartDestination="CHART";lmChartLoadUserPreferences();state.lmChartVisibleCount=72;state.lmChartFollowLatest=true;render();if(!state.lmChartCandles.length||state.lmChartLoadingSymbol!==state.selectedInstrument)loadLMChartCandles(true,true);lmChartLoadSelectedQuote();if(state.lmChartWatchlist.length)lmChartLoadWatchlistQuotes();return}render()}
+function go(page){state.sub="";state.page=page;state.message="";if(page==="TRADE")loadHistory().then(render);if(page==="PROFILE"){loadCommunityProfileWeb();loadHistory().then(render)}if(page==="COMMUNITY"){state.page="CHART";state.lmChartDestination="COMMUNITY";lmChartLoadUserPreferences();loadCommunity();render();return}if(page==="MARKETS")loadMarkets();if(page==="CHART"){state.lmChartDestination="CHART";lmChartLoadUserPreferences();state.lmChartVisibleCount=72;state.lmChartFollowLatest=true;render();if(lmChartSymbol()&&(!state.lmChartCandles.length||state.lmChartLoadingSymbol!==lmChartSymbol()))loadLMChartCandles(true,true);if(lmChartSymbol())lmChartLoadSelectedQuote();else{state.lmChartCandles=[];state.lmChartSelectedQuote=null}if(state.lmChartWatchlist.length)lmChartLoadWatchlistQuotes();return}render()}
 function openSub(s){if(s==="COMMUNITY"){go("COMMUNITY");return}if(s==="ANALYZER"&&!canAnalyze()){state.sub="PLANS";state.message=quotaType()==="free_lifetime"?"You have used all 4 free analyses. View plans to continue.":"Your analysis access is unavailable. View plans to continue.";state.msgType="notice";render();return}state.sub=s;state.message="";if(s==="ANALYZER"){loadChartSetup(state.selectedInstrument,true);loadLMChartCandles(true)}if(s==="HIGH_IMPACT_NEWS"){if(!canNews()){state.sub="PLANS"}else loadNews()}if(s==="LIVE_CHAT")loadSupportChat();if(s==="ADMIN_MONITORING")loadAdminMonitorWeb();if(s==="FOLLOWERS"||s==="FOLLOWING"){state.communityMemberDirection=s.toLowerCase();loadCommunityMembersWeb()}if(s==="LEARNING")loadLessons();if(s==="JOURNAL")loadJournal();if(s==="MT5_AUTO_TRADER")loadAutoTrader();render()}
 function back(){if(state.sub==="NEWS_SIGNAL"){state.sub="NEWS_INSTRUMENTS"}else if(state.sub==="NEWS_INSTRUMENTS"){state.sub="HIGH_IMPACT_NEWS"}else{state.sub=""}render()}
 lmChartAttachGestures();
@@ -3241,16 +3241,7 @@ document.addEventListener("click",async e=>{
   const destination=chartDestination.dataset.lmchartDestination;
   if(destination==="COMMUNITY"){state.lmChartDestination="COMMUNITY";state.lmChartFullscreen=false;loadCommunity();render();return}
   state.lmChartDestination=destination;state.lmChartDraft=null;render();
-  if(destination==="CHART"&&(!state.lmChartCandles.length||state.lmChartLoadingSymbol!==state.selectedInstrument)){loadLMChartCandles(true,true);lmChartLoadSelectedQuote()}
-  if(destination==="WATCHLIST")lmChartLoadWatchlistQuotes();
-  return;
- }
- if(chartDestination){
-  const destination=chartDestination.dataset.lmchartDestination;
-  if(destination==="COMMUNITY"){go("COMMUNITY");return}
-  state.lmChartDestination=destination;state.lmChartDraft=null;
-  render();
-  if(destination==="CHART"&&(!state.lmChartCandles.length||state.lmChartLoadingSymbol!==state.selectedInstrument))loadLMChartCandles(true);
+  if(destination==="CHART"&&lmChartSymbol()&&(!state.lmChartCandles.length||state.lmChartLoadingSymbol!==lmChartSymbol())){loadLMChartCandles(true,true);lmChartLoadSelectedQuote()}
   if(destination==="WATCHLIST")lmChartLoadWatchlistQuotes();
   return;
  }
@@ -3331,7 +3322,7 @@ document.addEventListener("click",async e=>{
  if(a==="open-lm-chart-appearance")openSub("APPEARANCE");
  if(a==="open-lm-chart-preferences"){state.lmChartDestination="CHART";render()}
  if(a==="lm-chart-alerts-unavailable")showMsg("Price alerts are not enabled in this build yet.","notice");
- if(a==="toggle-lm-chart-watchlist")lmChartToggleWatchlist(state.selectedInstrument);
+ if(a==="toggle-lm-chart-watchlist")lmChartToggleWatchlist(lmChartSymbol());
  if(a==="refresh-lm-chart-watchlist")await lmChartLoadWatchlistQuotes();
  if(a==="toggle-lm-chart-objects"){state.lmChartAddMenuOpen=false;state.lmChartObjectManagerOpen=!state.lmChartObjectManagerOpen;state.lmChartObjectEditDraft=null;render()}
  if(a==="save-lm-chart-object")lmChartSaveObjectEditor();
