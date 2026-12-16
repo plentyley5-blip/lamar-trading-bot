@@ -5,8 +5,8 @@ import math
 
 
 RISK_DEFAULTS = {
-    "risk_per_trade": 0.25,
-    "max_daily_loss_percent": 2.0,
+    "risk_per_trade": 5.0,
+    "max_daily_loss_percent": 5.0,
     "max_open_positions": 7,
     "max_trades_per_day": 20,
     "max_lot": 0.20,
@@ -14,7 +14,7 @@ RISK_DEFAULTS = {
 }
 
 RISK_LIMITS = {
-    "risk_per_trade": (0.1, 1.0, float),
+    "risk_per_trade": (0.1, 5.0, float),
     "max_daily_loss_percent": (0.5, 5.0, float),
     "max_open_positions": (1, 10, int),
     "max_trades_per_day": (1, 50, int),
