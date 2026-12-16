@@ -1156,17 +1156,18 @@ def _vps_connect_payload(body):
         raise RequestError("Enter a valid MT5 account login number.")
     if not isinstance(password, str) or not password or len(password) > 256:
         raise RequestError("Enter your MT5 trading password.")
-    mode = str(body.get("account_mode", "demo")).strip().lower()
-    if mode not in ("demo", "real"):
-        raise RequestError("Choose Demo or Real account type.")
-    if mode == "real" and body.get("confirm_real_account") is not True:
-        raise RequestError("Confirm that this is your own real trading account before connecting.")
+    # Do not trust a client-side Demo/Real selector as account truth.
+    # The VPS detects the actual mode from MT5 account_info() after login.
+    supplied_mode = str(body.get("account_mode", "auto")).strip().lower()
+    if supplied_mode not in ("demo", "real", "auto"):
+        raise RequestError("Account type must be Demo, Real, or automatic detection.")
     return {
         "broker_name": broker,
         "broker_server": server,
         "account_login": login,
         "password": password,
-        "account_mode": mode,
+        "account_mode": "auto",
+        "confirm_real_account": body.get("confirm_real_account") is True,
     }
 
 
