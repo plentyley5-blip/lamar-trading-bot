@@ -386,7 +386,7 @@ def _configure_device(device, body):
     values = {
         "auto_trade_enabled": enabled,
         "risk_per_trade": _number(body.get("risk_per_trade", 5.0), "risk_per_trade", 0.1, 5.0),
-        "max_daily_loss_percent": _number(body.get("max_daily_loss_percent", 2.0), "max_daily_loss_percent", 0.5, 5.0),
+        "max_daily_loss_percent": _number(body.get("max_daily_loss_percent", 5.0), "max_daily_loss_percent", 0.5, 5.0),
         "max_open_positions": _number(body.get("max_open_positions", 1), "max_open_positions", 1, 3, integer=True),
         "max_trades_per_day": _number(body.get("max_trades_per_day", 3), "max_trades_per_day", 1, 300, integer=True),
         "max_lot": _number(body.get("max_lot", 0.1), "max_lot", 0.01, 5.0),
