@@ -334,26 +334,6 @@ Get-CimInstance Win32_Process -Filter "Name='terminal64.exe'" |
             try:
                 record = self.store.load(user_id)
                 if record:
-                    # Migrate an untouched pre-starter-account default only.
-                    # Older default values were 0.25% per trade / 2% daily;
-                    # the agreed $5-account model is 5% / 5% (about $0.25
-                    # planned risk per trade on $5 equity, with the worker's
-                    # 15% execution-cost buffer applied).
-                    risk = dict(record.get("risk_config") or {})
-                    old_risk = float(risk.get("risk_per_trade", -1))
-                    old_daily = float(risk.get("max_daily_loss_percent", -1))
-                    if abs(old_risk - 0.25) < 1e-9 and abs(old_daily - 2.0) < 1e-9:
-                        risk["risk_per_trade"] = 5.0
-                        risk["max_daily_loss_percent"] = 5.0
-                        risk = validate_risk_settings(risk)
-                        record["risk_config"] = risk
-                        self.store.save(
-                            user_id, record["account"], record["password"], risk
-                        )
-                        print(
-                            "LM VPS RISK MIGRATION: starter-account settings set to 5% per trade / 5% daily",
-                            flush=True,
-                        )
                     self._start_worker(user_id, record)
             except Exception as exc:
                 print("LM VPS restore failed for {}: {}".format(user_id[:8], str(exc)[:220]), flush=True)
