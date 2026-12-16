@@ -515,18 +515,59 @@ class GoldScalperWorker:
                     )
                 )
                 return 0.0, stop
-            final_stop = round(
-                entry - adjusted_distance if is_buy else entry + adjusted_distance,
-                int(info.digits),
-            )
+            # Round the SL toward entry, never away from it. Normal round()
+            # can widen the stop by half a quote increment and push the
+            # projected loss above the configured budget on small accounts.
+            price_scale = 10 ** int(info.digits)
+            raw_stop = entry - adjusted_distance if is_buy else entry + adjusted_distance
+            if is_buy:
+                final_stop = math.ceil(raw_stop * price_scale - 1e-10) / price_scale
+            else:
+                final_stop = math.floor(raw_stop * price_scale + 1e-10) / price_scale
 
         projected_loss = mt5.order_calc_profit(order_type, self.symbol, volume, entry, final_stop)
+        projected_loss_value = (
+            float(projected_loss) if projected_loss is not None else None
+        )
         if (
-            projected_loss is None
-            or float(projected_loss) >= 0
-            or abs(float(projected_loss)) > float(risk_cash) * 1.002
+            projected_loss_value is None
+            or not math.isfinite(projected_loss_value)
+            or projected_loss_value >= 0
+            or abs(projected_loss_value) > float(risk_cash) * 1.002
         ):
-            self.last_error = "Entry paused: minimum-lot protective stop would exceed the saved risk budget."
+            loss_account = (
+                abs(projected_loss_value)
+                if projected_loss_value is not None and math.isfinite(projected_loss_value)
+                else None
+            )
+            loss_usd = self._money_to_usd(loss_account) if loss_account is not None else None
+            loss_text = (
+                "{:.4f} {}".format(loss_account, account.currency)
+                if loss_account is not None else "unavailable"
+            )
+            loss_usd_text = (
+                " (${:.4f} USD)".format(loss_usd)
+                if loss_usd is not None else ""
+            )
+            budget_text = "{:.4f} {}".format(float(risk_cash), account.currency)
+            self.last_market_scan.update({
+                "risk_budget_account": round(float(risk_cash), 6),
+                "risk_budget_usd": round(float(risk_cash_usd), 6),
+                "projected_stop_loss_account": round(loss_account, 6) if loss_account is not None else None,
+                "projected_stop_loss_usd": round(loss_usd, 6) if loss_usd is not None else None,
+                "entry_price": round(float(entry), int(info.digits)),
+                "stop_loss_price": round(float(final_stop), int(info.digits)),
+                "volume_checked": float(volume),
+            })
+            self.last_error = (
+                "ENTRY BLOCKED BY RISK CALCULATION: volume={} {}, entry={:.{digits}f}, "
+                "SL={:.{digits}f}; MT5 projected stop loss={}{}; saved risk budget={}. "
+                "No order was sent. Check broker contract size, quote precision and "
+                "the saved Risk Per Trade setting.".format(
+                    volume, self.symbol, entry, final_stop, loss_text, loss_usd_text,
+                    budget_text, digits=int(info.digits)
+                )
+            )
             return 0.0, stop
 
         # OrderCalcMargin has returned None with an unhelpful IPC status on
