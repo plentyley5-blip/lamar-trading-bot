@@ -580,9 +580,21 @@ class GoldScalperWorker:
                 float(getattr(info, "trade_freeze_level", 0) or 0) * point,
                 point * 2.0,
             )
-            adjusted_distance = min(abs(entry - stop), allowed_distance)
-            if point <= 0 or adjusted_distance < broker_min_distance:
-                minimum_stop = entry - broker_min_distance if is_buy else entry + broker_min_distance
+            planned_distance = abs(entry - stop)
+            # Never compress the planned ATR protection into a tiny stop just
+            # to force the broker minimum lot through. The minimum-lot fallback
+            # must retain at least 75% of the planned distance and clear the
+            # live spread plus the broker's stop/freeze constraints.
+            minimum_quality_distance = max(
+                broker_min_distance,
+                planned_distance * 0.75,
+            )
+            adjusted_distance = min(planned_distance, allowed_distance)
+            if point <= 0 or adjusted_distance < minimum_quality_distance:
+                minimum_stop = (
+                    entry - minimum_quality_distance
+                    if is_buy else entry + minimum_quality_distance
+                )
                 minimum_loss = mt5.order_calc_profit(
                     order_type, self.symbol, minimum, entry, minimum_stop
                 )
@@ -595,8 +607,9 @@ class GoldScalperWorker:
                     if minimum_loss_usd is not None else "unavailable"
                 )
                 self.last_error = (
-                    "ENTRY BLOCKED BY RISK: broker minimum {} lot with its minimum "
-                    "valid stop requires about {}; your saved per-trade budget is "
+                    "ENTRY BLOCKED BY RISK: broker minimum {} lot with a protective "
+                    "stop retaining at least 75% of planned ATR distance requires about {}; "
+                    "your saved per-trade budget is "
                     "${:.2f}. No order was sent. Change Risk Per Trade only if "
                     "that potential loss is acceptable for this account.".format(
                         minimum, required_text, risk_cash_usd
