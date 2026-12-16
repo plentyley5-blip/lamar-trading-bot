@@ -53,6 +53,7 @@ class GoldScalperWorker:
         self.session_started = None
         self.session_target_hit = False
         self.daily_loss_hit = False
+        self.session_stop_reason = ""
         self.day_start = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
         self.last_entry = 0.0
         self.last_exit = 0.0
@@ -281,15 +282,42 @@ class GoldScalperWorker:
                 raise RuntimeError("The broker account does not permit trading.")
             if not bool(getattr(info, "trade_expert", True)):
                 raise RuntimeError("The broker account has disabled automated trading.")
+
+            # Check the daily loss lock BEFORE acknowledging a successful start.
+            # Previously the start command could return "started", then step()
+            # immediately stopped the session in _apply_limits().
+            self._refresh_day()
+            daily_net, day_start_balance = self._daily_pnl()
+            max_loss = day_start_balance * float(self.risk["max_daily_loss_percent"]) / 100.0
+            if self.daily_loss_hit or (day_start_balance > 0 and daily_net <= -max_loss):
+                self.daily_loss_hit = True
+                self.session_active = False
+                self.session_stop_reason = (
+                    "Daily loss protection is active: today's LM AUTO TRADER loss is "
+                    "{:.2f} against a {:.2f} daily limit. New entries are locked until "
+                    "the next broker day.".format(abs(min(0.0, daily_net)), max_loss)
+                )
+                self.last_error = self.session_stop_reason
+                raise RuntimeError(self.session_stop_reason)
+
+            target_amount = self._usd_to_account(float(self.risk["profit_target_usd"]))
+            if target_amount is None or not math.isfinite(float(target_amount)) or target_amount <= 0:
+                raise RuntimeError(
+                    "Cannot start scalping: the session profit target cannot be converted "
+                    "to the MT5 account currency."
+                )
+
             self.session_active = True
             self.session_started = datetime.now(timezone.utc)
             self.session_target_hit = False
+            self.session_stop_reason = ""
             self.last_error = ""
-            return {"ok": True, "data": {"session": {"status": "active"},
-                                          "message": "LM AUTO TRADER Gold scalping session started."}}
+            return {"ok": True, "data": {"session": {"status": "active", "active": True},
+                                          "message": "LM AUTO TRADER Gold scalping session started and verified."}}
         if action == "stop":
             self.session_active = False
-            return {"ok": True, "data": {"session": {"status": "stopped"},
+            self.session_stop_reason = "Stopped by user."
+            return {"ok": True, "data": {"session": {"status": "stopped", "active": False},
                                           "message": "New entries stopped. Existing LM Gold positions remain under active profit and risk management."}}
         if action == "disconnect":
             self.session_active = False
@@ -972,6 +1000,7 @@ class GoldScalperWorker:
         if current_day.date() != self.day_start.date():
             self.day_start = current_day
             self.daily_loss_hit = False
+            self.session_stop_reason = ""
 
     def _apply_limits(self):
         daily_net, day_start_balance = self._daily_pnl()
@@ -979,6 +1008,14 @@ class GoldScalperWorker:
         if day_start_balance > 0 and daily_net <= -max_loss:
             self.daily_loss_hit = True
             self.session_active = False
+            self.session_stop_reason = (
+                "Daily loss protection stopped new entries: today's LM AUTO TRADER "
+                "loss is {:.2f}; configured daily loss limit is {:.2f}. "
+                "The lock remains until the next broker day.".format(
+                    abs(min(0.0, daily_net)), max_loss
+                )
+            )
+            self.last_error = self.session_stop_reason
         if self.daily_loss_hit:
             # Retry failed broker closes on subsequent ticks; do not leave a
             # position unmanaged merely because one close request was rejected.
@@ -986,12 +1023,15 @@ class GoldScalperWorker:
 
         if self.session_target_hit:
             self.session_active = False
+            self.session_stop_reason = "Session profit target reached; new entries are stopped."
+            self.last_error = self.session_stop_reason
             self._close_all("session profit target reached")
         elif self.session_active and self.session_started is not None:
             session_net = self._session_pnl()
             target = self._usd_to_account(float(self.risk["profit_target_usd"]))
             if target is None:
-                self.last_error = "Account-currency conversion for the USD session target is unavailable. New entries paused."
+                self.session_stop_reason = "Account-currency conversion for the USD session target is unavailable. New entries paused."
+                self.last_error = self.session_stop_reason
                 self.session_active = False
             elif session_net >= target:
                 self.session_target_hit = True
@@ -1152,15 +1192,20 @@ class GoldScalperWorker:
                 "account_mode": "real" if int(account.trade_mode) == int(mt5.ACCOUNT_TRADE_MODE_REAL) else "demo",
                 "positions": account_positions,
             },
-            "session": {"status": "active" if self.session_active else "stopped",
-                        "target_hit": self.session_target_hit, "daily_loss_hit": self.daily_loss_hit},
+            "session": {
+                "status": "active" if self.session_active else "locked" if self.daily_loss_hit else "stopped",
+                "active": bool(self.session_active),
+                "target_hit": self.session_target_hit,
+                "daily_loss_hit": self.daily_loss_hit,
+                "stop_reason": self.session_stop_reason,
+            },
             "risk_config": dict(self.risk),
             "open_positions": account_positions,
             "recent_deals": recent,
             "executions": [],
             "ai_decisions": [],
             "market_scan": dict(self.last_market_scan),
-            "message": self.last_error or "Managed XAUUSD multi-scalper is connected and scanning live M1/M5 price movement.",
+            "message": self.last_error or self.session_stop_reason or "Managed XAUUSD multi-scalper is connected and scanning live M1/M5 price movement.",
         }
 
     def close(self):
