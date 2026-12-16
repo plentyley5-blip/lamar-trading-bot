@@ -14,7 +14,7 @@ The Android UI remains the existing broker picker → exact MT5 server → login
 
 ## Runtime behaviour
 
-Each LM Analyzer user receives an isolated worker process and a separate portable MT5 terminal directory. That prevents one user's terminal login from taking over another user's connection.
+Each LM Analyzer user receives an isolated worker process. The worker attaches to the broker MT5 terminal already opened and authenticated in the dedicated Windows desktop session. Keep that terminal open while the connector runs. The connector does not create a fresh portable terminal copy, avoiding first-login Python IPC initialization failures.
 
 The worker scans only Gold (XAUUSD and broker suffixes such as XAUUSDm/XAUUSDc). It calculates M1/M5 EMA, RSI, MACD, momentum, ATR and tick acceleration scores, then continuously evaluates BUY/SELL/WAIT. It manages its own positions using positive-net-profit reversal exits, profit-lock trailing, an account-level session target, daily loss guard, broker contract/margin calculations and an emergency broker-side stop. It does not set a fixed take-profit order.
 
