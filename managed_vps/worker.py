@@ -99,7 +99,7 @@ class GoldScalperWorker:
             login=login,
             password=self.password,
             server=server,
-            timeout=60000,
+            timeout=40000,
             portable=True,
         )
         if not ok:
