@@ -1129,7 +1129,45 @@ def _vps_request(action, user, payload=None, allow_unconfigured=False):
             raise RuntimeError("The Windows MT5 VPS rejected the request: " + detail) from exc
         raise RuntimeError("The Windows MT5 VPS could not complete the request (HTTP {}).".format(exc.code)) from exc
     except (urllib.error.URLError, TimeoutError) as exc:
-        raise RuntimeError("The Windows MT5 VPS is unreachable. Check its service and HTTPS address.") from exc
+        # A public /health request can succeed while the authenticated POST
+        # fails from the Vercel runtime. Probe health only on failure so we
+        # can distinguish VPS/network reachability from the connector POST.
+        reason = getattr(exc, "reason", exc)
+        reason_text = str(reason).replace("\\r", " ").replace("\\n", " ")[:180]
+        host = parsed.hostname or "configured VPS"
+        health_status = None
+        health_detail = ""
+        try:
+            health_request = urllib.request.Request(
+                base + "/health",
+                headers={"Accept": "application/json", "Cache-Control": "no-cache"},
+                method="GET",
+            )
+            with urllib.request.urlopen(health_request, timeout=8) as health_response:
+                health_status = int(health_response.status)
+                health_detail = health_response.read(2048).decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as health_exc:
+            health_status = int(health_exc.code)
+        except Exception as health_exc:
+            health_detail = str(getattr(health_exc, "reason", health_exc)).replace("\\r", " ").replace("\\n", " ")[:140]
+
+        if health_status == 200:
+            message = (
+                "VPS HTTPS health check succeeded (HTTP 200), but the authenticated "
+                "LM AUTO TRADER request failed. Host: {}. POST error: {}."
+            ).format(host, reason_text)
+        else:
+            message = (
+                "VPS HTTPS request failed. Host: {}. POST error: {}. "
+                "Health probe status: {}{}."
+            ).format(
+                host,
+                reason_text,
+                health_status if health_status is not None else "unreachable",
+                ("; " + health_detail[:140]) if health_detail else "",
+            )
+        print("LM VPS NETWORK DIAGNOSTIC: " + message, flush=True)
+        raise RuntimeError(message) from exc
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RuntimeError("The Windows MT5 VPS returned an invalid response.") from exc
     if not isinstance(result, dict):
