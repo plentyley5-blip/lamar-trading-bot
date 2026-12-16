@@ -13,7 +13,7 @@ from typing import Any
 
 import MetaTrader5 as mt5
 
-from .strategy import direction_from_scores, market_scores, position_exit_reason
+from .strategy import basket_exit_reason, direction_from_scores, market_scores
 
 MAGIC = 26112701
 DECISION_INTERVAL = 0.25
@@ -67,6 +67,7 @@ class GoldScalperWorker:
         self.previous_bid = 0.0
         self.previous_delta = 0.0
         self.peak_profit = {}
+        self.peak_basket_profit = {}
         self.disconnect_pending = False
         self.disconnected = False
         self.last_error = ""
@@ -926,58 +927,107 @@ class GoldScalperWorker:
         return False
 
     def _manage_positions(self, buy_score: int, sell_score: int, atr: float):
-        for position in self._managed_positions():
-            side = "BUY" if int(position.type) == int(mt5.POSITION_TYPE_BUY) else "SELL"
-            net = self._position_net(position)
-            ticket = int(position.ticket)
-            peak = max(float(self.peak_profit.get(ticket, net)), net)
-            self.peak_profit[ticket] = peak
+        positions = self._managed_positions()
+        grouped = {"BUY": [], "SELL": []}
+        for position in positions:
+            side = (
+                "BUY" if int(position.type) == int(mt5.POSITION_TYPE_BUY)
+                else "SELL"
+            )
+            grouped[side].append(position)
 
-            opened_epoch = float(getattr(position, "time", time.time()) or time.time())
-            age_seconds = max(0.0, time.time() - opened_epoch)
-            tick = mt5.symbol_info_tick(self.symbol)
-            entry = float(position.price_open)
+        tick = mt5.symbol_info_tick(self.symbol)
+        now_epoch = time.time()
+        for side, basket in grouped.items():
+            if not basket:
+                self.peak_basket_profit.pop(side, None)
+                continue
+
+            # Treat positions in the same direction as one basket. Include
+            # commissions and swap in every position's net P/L.
+            basket_net = sum(self._position_net(item) for item in basket)
+            peak = max(
+                float(self.peak_basket_profit.get(side, basket_net)),
+                basket_net,
+            )
+            self.peak_basket_profit[side] = peak
+
+            # A basket exit waits until its newest position has also had time
+            # to develop, so a later add-on is not immediately closed with
+            # older positions.
+            ages = [
+                max(0.0, now_epoch - float(getattr(item, "time", now_epoch)))
+                for item in basket
+            ]
+            youngest_age = min(ages) if ages else 0.0
+
+            adverse_move_atr = 0.0
             if tick is not None and atr > 0:
-                executable = float(tick.bid if side == "BUY" else tick.ask)
-                adverse_distance = (
-                    max(0.0, entry - executable)
-                    if side == "BUY" else max(0.0, executable - entry)
-                )
-                adverse_move_atr = adverse_distance / atr
-            else:
-                adverse_move_atr = 0.0
+                for item in basket:
+                    entry = float(item.price_open)
+                    executable = float(
+                        tick.bid if side == "BUY" else tick.ask
+                    )
+                    adverse_distance = (
+                        max(0.0, entry - executable)
+                        if side == "BUY"
+                        else max(0.0, executable - entry)
+                    )
+                    adverse_move_atr = max(
+                        adverse_move_atr,
+                        adverse_distance / atr,
+                    )
 
-            arm = self._usd_to_account(TRAIL_ARM_USD)
-            if arm is None:
-                arm = TRAIL_ARM_USD
-
-            # No software-driven exit or stop tightening during the first
-            # eight seconds. Broker-side SL/TP remain live as hard protection.
-            exit_reason = position_exit_reason(
+            # The basket target is a small USD amount converted to the
+            # account currency. It is evaluated on aggregate net P/L, not
+            # by closing one green position while the rest of the basket
+            # remains red.
+            target = self._usd_to_account(0.10)
+            profit_target = float(target) if target is not None else 0.0
+            exit_reason = basket_exit_reason(
                 side=side,
-                age_seconds=age_seconds,
-                net_profit=net,
+                age_seconds=youngest_age,
+                net_profit=basket_net,
                 peak_profit=peak,
                 buy_score=buy_score,
                 sell_score=sell_score,
                 adverse_move_atr=adverse_move_atr,
-                profit_arm=arm,
+                profit_target=profit_target,
             )
+
             if exit_reason:
-                reasons = {
-                    "secure_profit_on_confirmed_reversal":
-                        "confirmed opposing signal; secure any positive net profit",
-                    "secure_profit_after_giveback":
-                        "profit protection; secure positive net after giveback",
-                    "close_invalidated_position":
-                        "position invalidated after ten seconds by confirmed opposing momentum",
+                labels = {
+                    "close_profitable_basket":
+                        "basket reached positive net profit target",
+                    "secure_basket_profit_on_reversal":
+                        "confirmed opposing signal; secure positive basket profit",
+                    "secure_basket_profit_after_giveback":
+                        "basket profit protection after giveback",
+                    "close_invalidated_losing_basket":
+                        "basket invalidated after ten seconds by confirmed adverse momentum",
                 }
-                self._close_position(position, reasons.get(exit_reason, exit_reason))
+                reason = labels.get(exit_reason, exit_reason)
+                for position in basket:
+                    self._close_position(position, reason)
+
+                remaining = self._managed_positions()
+                side_type = (
+                    int(mt5.POSITION_TYPE_BUY)
+                    if side == "BUY" else int(mt5.POSITION_TYPE_SELL)
+                )
+                if not any(int(item.type) == side_type for item in remaining):
+                    self.peak_basket_profit.pop(side, None)
                 continue
 
-            if age_seconds >= 8.0:
-                # Move the broker-side SL before relying on software exits.
-                # A successful BE change is not followed by a stale-snapshot trail.
+            # Preserve the existing break-even and trailing protection, but
+            # never tighten stops during the basket's eight-second grace.
+            arm = self._usd_to_account(TRAIL_ARM_USD)
+            if arm is None:
+                arm = TRAIL_ARM_USD
+            for position, age_seconds in zip(basket, ages):
+                if age_seconds < 8.0:
+                    continue
+                net = self._position_net(position)
                 moved_to_be = self._move_to_break_even(position, net)
                 if not moved_to_be:
                     self._trail_position(position, atr, net)
