@@ -17,7 +17,7 @@ from .strategy import direction_from_scores, market_scores, reversal_from_scores
 
 MAGIC = 26112701
 DECISION_INTERVAL = 0.50
-REENTRY_COOLDOWN = 2.0
+REENTRY_COOLDOWN = 1.0
 MAX_SPREAD_POINTS = 120
 MAX_SLIPPAGE_POINTS = 25
 EMERGENCY_STOP_ATR = 1.60
@@ -63,6 +63,11 @@ class GoldScalperWorker:
         self.disconnect_pending = False
         self.disconnected = False
         self.last_error = ""
+        self.last_market_scan = {
+            "buy_score": 0, "sell_score": 0, "atr": 0.0,
+            "spread_points": 0.0, "signal": "WAIT",
+            "entry_block": "Waiting for first market data sample",
+        }
         self._connect()
 
     @staticmethod
@@ -680,14 +685,29 @@ class GoldScalperWorker:
         account = mt5.account_info()
         info = mt5.symbol_info(self.symbol)
         tick = mt5.symbol_info_tick(self.symbol)
-        if account is None or info is None or tick is None or not self._spread_ok(tick, info):
+        if account is None or info is None or tick is None:
+            self.last_error = "Entry blocked: MT5 account, Gold contract or live tick is unavailable."
+            return False
+        if not self._spread_ok(tick, info):
+            spread_points = (float(tick.ask) - float(tick.bid)) / max(float(info.point or 0), 1e-12)
+            self.last_error = "Entry blocked: Gold spread {:.1f} points exceeds the {}-point limit.".format(
+                spread_points, MAX_SPREAD_POINTS
+            )
             return False
         managed = self._managed_positions()
         if len(managed) >= int(self.risk["max_open_positions"]):
+            self.last_error = "Entry blocked: Maximum Open Positions limit ({}) reached.".format(self.risk["max_open_positions"])
             return False
-        if self._daily_entries() >= int(self.risk["max_trades_per_day"]):
+        entries_today = self._daily_entries()
+        if entries_today >= int(self.risk["max_trades_per_day"]):
+            self.last_error = "Entry blocked: Maximum Trades Per Day limit ({}) reached.".format(self.risk["max_trades_per_day"])
             return False
-        if time.monotonic() - self.last_entry < REENTRY_COOLDOWN or time.monotonic() - self.last_exit < REENTRY_COOLDOWN:
+        cooldown_left = max(
+            REENTRY_COOLDOWN - (time.monotonic() - self.last_entry),
+            REENTRY_COOLDOWN - (time.monotonic() - self.last_exit),
+        )
+        if cooldown_left > 0:
+            self.last_error = "Entry pacing: {:.1f}s re-entry cooldown.".format(cooldown_left)
             return False
         is_buy = direction > 0
         # On netting accounts, an opposite order would reduce/reverse the same
@@ -699,6 +719,7 @@ class GoldScalperWorker:
             or (not is_buy and int(p.type) == int(mt5.POSITION_TYPE_BUY))
             for p in managed
         ):
+            self.last_error = "Entry blocked: netting account must flatten the opposite Gold position first."
             return False
 
         entry = float(tick.ask if is_buy else tick.bid)
@@ -722,6 +743,7 @@ class GoldScalperWorker:
         if same_side:
             last = max(same_side, key=lambda item: int(item.time))
             if abs(entry - float(last.price_open)) < atr * ENTRY_SPACING_ATR:
+                self.last_error = "Entry pacing: price has not moved far enough from the latest same-side entry."
                 return False
 
         volume, stop = self._calculate_volume(is_buy, entry, stop)
@@ -802,8 +824,25 @@ class GoldScalperWorker:
         score = market_scores(m1, m5, float(tick.bid), float(tick.ask),
                               self.previous_bid, self.previous_delta)
         if score is None:
+            self.last_market_scan = {
+                **self.last_market_scan,
+                "entry_block": "Waiting for at least 40 M1 and 40 M5 candles plus valid ATR/price data",
+            }
             return
         buy, sell, atr, self.previous_bid, self.previous_delta = score
+        info = mt5.symbol_info(self.symbol)
+        spread_points = (
+            (float(tick.ask) - float(tick.bid)) / float(info.point)
+            if info is not None and float(info.point or 0) > 0 else 0.0
+        )
+        direction = direction_from_scores(buy, sell)
+        self.last_market_scan = {
+            "buy_score": int(buy), "sell_score": int(sell),
+            "atr": float(atr), "spread_points": round(spread_points, 1),
+            "signal": "BUY" if direction > 0 else "SELL" if direction < 0 else "WAIT",
+            "entry_block": "Signal found; evaluating broker, risk and position limits" if direction else
+                "No directional edge yet; continuously scanning developing price movement",
+        }
         self._manage_positions(buy, sell, atr)
         self._apply_limits()
         if self.disconnect_pending and not self._managed_positions():
@@ -813,7 +852,12 @@ class GoldScalperWorker:
         if self.session_active and not self.session_target_hit and not self.daily_loss_hit:
             direction = direction_from_scores(buy, sell)
             if direction:
-                self._open_position(direction, atr)
+                opened = self._open_position(direction, atr)
+                if not opened:
+                    self.last_market_scan["entry_block"] = self.last_error or "Entry conditions not satisfied"
+            else:
+                self.last_error = "Scanning: BUY {} / SELL {}. No developing directional edge yet.".format(buy, sell)
+                self.last_market_scan["entry_block"] = self.last_error
 
     def dashboard(self) -> dict:
         if self.disconnected:
@@ -902,7 +946,8 @@ class GoldScalperWorker:
             "recent_deals": recent,
             "executions": [],
             "ai_decisions": [],
-            "message": self.last_error or "Managed XAUUSD scalper is connected and monitoring its account.",
+            "market_scan": dict(self.last_market_scan),
+            "message": self.last_error or "Managed XAUUSD multi-scalper is connected and scanning live M1/M5 price movement.",
         }
 
     def close(self):
