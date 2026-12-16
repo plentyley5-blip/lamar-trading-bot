@@ -5,6 +5,7 @@ by the Vercel serverless functions.
 """
 from __future__ import annotations
 
+import faulthandler
 import math
 import time
 from datetime import datetime, timezone
@@ -92,6 +93,7 @@ class GoldScalperWorker:
     def _connect(self):
         login = int(self.account["account_login"])
         server = str(self.account["broker_server"])
+        print("LM MT5 WORKER STARTUP: launching isolated MT5 terminal", flush=True)
         ok = mt5.initialize(
             path=self.terminal_path,
             login=login,
@@ -102,13 +104,16 @@ class GoldScalperWorker:
         )
         if not ok:
             code, detail = mt5.last_error()
+            print("LM MT5 WORKER STARTUP: initialize failed: {} {}".format(code, detail), flush=True)
             raise RuntimeError("MT5 initialize failed ({}): {}".format(code, detail))
 
+        print("LM MT5 WORKER STARTUP: terminal initialize returned success; reading authenticated account", flush=True)
         info = mt5.account_info()
         if info is None:
             code, detail = mt5.last_error()
             mt5.shutdown()
             raise RuntimeError("MT5 account information unavailable ({}): {}".format(code, detail))
+        print("LM MT5 WORKER STARTUP: account information received; verifying login and server", flush=True)
         actual_login = int(info.login)
         actual_server = str(info.server)
         if actual_login != login or actual_server.casefold() != server.casefold():
@@ -121,9 +126,12 @@ class GoldScalperWorker:
             raise RuntimeError("Account type mismatch: selected {} but MT5 reports {}.".format(requested_mode, actual_mode))
         # In auto mode the authenticated broker account_info() is the source
         # of truth; the dashboard reports the detected account mode.
-        if not mt5.terminal_info() or not mt5.terminal_info().connected:
+        print("LM MT5 WORKER STARTUP: account verified; checking broker connection", flush=True)
+        terminal = mt5.terminal_info()
+        if not terminal or not terminal.connected:
             mt5.shutdown()
             raise RuntimeError("MT5 terminal is not connected to the broker.")
+        print("LM MT5 WORKER STARTUP: broker connected; resolving Gold symbol", flush=True)
         self.symbol = self._resolve_gold_symbol()
         if not self.symbol:
             mt5.shutdown()
@@ -131,7 +139,9 @@ class GoldScalperWorker:
         return True
 
     def _resolve_gold_symbol(self) -> str:
+        print("LM MT5 WORKER STARTUP: requesting broker symbol list", flush=True)
         symbols = mt5.symbols_get() or []
+        print("LM MT5 WORKER STARTUP: broker returned {} symbols".format(len(symbols)), flush=True)
         names = [str(item.name) for item in symbols]
         exact = [name for name in names if name.upper() == "XAUUSD"]
         if exact:
@@ -645,8 +655,12 @@ class GoldScalperWorker:
 
 def account_worker(connection, account, password, terminal_path, live_authorized, risk_config):
     engine = None
+    faulthandler.dump_traceback_later(15, repeat=True)
+    print("LM MT5 WORKER STARTUP: child process started", flush=True)
     try:
         engine = GoldScalperWorker(account, password, terminal_path, live_authorized, risk_config)
+        faulthandler.cancel_dump_traceback_later()
+        print("LM MT5 WORKER STARTUP: initialization complete; worker is ready", flush=True)
         connection.send({"kind": "ready", "ok": True, "data": engine.dashboard()})
         running = True
         while running:
@@ -672,11 +686,14 @@ def account_worker(connection, account, password, terminal_path, live_authorized
                 running = False
             time.sleep(DECISION_INTERVAL)
     except Exception as exc:
+        faulthandler.cancel_dump_traceback_later()
+        print("LM MT5 WORKER STARTUP FAILED: {}".format(str(exc)[:400]), flush=True)
         try:
             connection.send({"kind": "ready", "ok": False, "error": str(exc)[:500]})
         except Exception:
             pass
     finally:
+        faulthandler.cancel_dump_traceback_later()
         if engine is not None:
             try:
                 engine.close()
