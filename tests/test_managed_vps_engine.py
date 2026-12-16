@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from managed_vps.settings import RISK_DEFAULTS, validate_risk_settings
-from managed_vps.strategy import direction_from_scores, market_scores, position_exit_reason, reversal_from_scores
+from managed_vps.strategy import basket_exit_reason, direction_from_scores, market_scores, reversal_from_scores
 
 
 def rates(direction: int, count: int = 100):
@@ -135,6 +135,55 @@ class ManagedGoldPositionLifecycleTests(unittest.TestCase):
             "BUY", 8.0, 0.08, 0.20, 80, 55, 0.0
         )
         self.assertEqual(result, "secure_profit_after_giveback")
+
+
+
+class ManagedGoldBasketLifecycleTests(unittest.TestCase):
+    def test_basket_waits_through_initial_small_floating_loss(self):
+        result = basket_exit_reason(
+            "SELL", 8.0, -4.56, 0.0, 50, 80, 0.05, 0.10
+        )
+        self.assertEqual(result, "")
+
+    def test_basket_waits_until_newest_position_has_held_eight_seconds(self):
+        result = basket_exit_reason(
+            "SELL", 7.99, 10.0, 10.0, 50, 80, 0.0, 0.10
+        )
+        self.assertEqual(result, "")
+
+    def test_small_positive_combined_net_profit_closes_the_whole_basket(self):
+        result = basket_exit_reason(
+            "SELL", 8.0, 0.11, 0.20, 55, 60, 0.0, 0.10
+        )
+        self.assertEqual(result, "close_profitable_basket")
+
+    def test_positive_basket_closes_on_confirmed_reversal_even_below_target(self):
+        result = basket_exit_reason(
+            "SELL", 8.0, 0.02, 0.04, 80, 50, 0.0, 0.10
+        )
+        self.assertEqual(result, "secure_basket_profit_on_reversal")
+
+    def test_losing_basket_waits_for_ten_seconds_and_adverse_confirmation(self):
+        early = basket_exit_reason(
+            "SELL", 9.99, -1.0, 0.0, 80, 50, 0.50, 0.10
+        )
+        small_adverse_move = basket_exit_reason(
+            "SELL", 12.0, -1.0, 0.0, 80, 50, 0.19, 0.10
+        )
+        self.assertEqual(early, "")
+        self.assertEqual(small_adverse_move, "")
+
+    def test_invalidated_losing_basket_closes_after_ten_seconds(self):
+        result = basket_exit_reason(
+            "SELL", 10.0, -1.0, 0.0, 80, 50, 0.20, 0.10
+        )
+        self.assertEqual(result, "close_invalidated_losing_basket")
+
+    def test_basket_protects_positive_profit_after_giveback(self):
+        result = basket_exit_reason(
+            "SELL", 8.0, 0.05, 0.20, 55, 60, 0.0, 0.10
+        )
+        self.assertEqual(result, "secure_basket_profit_after_giveback")
 
 
 if __name__ == "__main__":
