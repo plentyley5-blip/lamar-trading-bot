@@ -16,14 +16,14 @@ import MetaTrader5 as mt5
 from .strategy import direction_from_scores, market_scores, reversal_from_scores
 
 MAGIC = 26112701
-DECISION_INTERVAL = 0.50
-REENTRY_COOLDOWN = 1.0
+DECISION_INTERVAL = 0.25
+REENTRY_COOLDOWN = 0.50
 MAX_SPREAD_POINTS = 120
 MAX_SLIPPAGE_POINTS = 25
 EMERGENCY_STOP_ATR = 1.60
 SCALP_TARGET_ATR = 0.85
 TRAIL_DISTANCE_ATR = 0.65
-ENTRY_SPACING_ATR = 0.25
+ENTRY_SPACING_ATR = 0.08
 TRAIL_ARM_USD = 0.10
 TRAIL_GIVEBACK_PERCENT = 40.0
 
@@ -810,6 +810,8 @@ class GoldScalperWorker:
         m1_raw = mt5.copy_rates_from_pos(self.symbol, mt5.TIMEFRAME_M1, 0, 120)
         m5_raw = mt5.copy_rates_from_pos(self.symbol, mt5.TIMEFRAME_M5, 0, 120)
         if m1_raw is None or m5_raw is None:
+            self.last_error = "Market data unavailable: MT5 did not return both M1 and M5 Gold candles."
+            self.last_market_scan["entry_block"] = self.last_error
             return
         m1 = [
             {"open": float(row["open"]), "high": float(row["high"]),
@@ -826,7 +828,7 @@ class GoldScalperWorker:
         if score is None:
             self.last_market_scan = {
                 **self.last_market_scan,
-                "entry_block": "Waiting for at least 40 M1 and 40 M5 candles plus valid ATR/price data",
+                "entry_block": "Waiting for at least 40 M1 and 40 M5 candles plus valid M1 ATR/price data",
             }
             return
         buy, sell, atr, self.previous_bid, self.previous_delta = score
