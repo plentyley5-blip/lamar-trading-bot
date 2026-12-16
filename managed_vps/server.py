@@ -184,12 +184,25 @@ class ManagedVps:
         self.context = mp.get_context("spawn")
         self._restore_accounts()
 
-    @staticmethod
-    def _stop_isolated_terminal(terminal_path: Path):
-        """Stop only the account's isolated terminal, never the user's main MT5."""
+    def _stop_isolated_terminal(self, terminal_path: Path):
+        """Stop only a connector-owned isolated terminal; never the broker installation."""
         if os.name != "nt":
             return
-        expected = str(terminal_path.resolve()).replace("'", "''")
+        expected_path = terminal_path.resolve()
+        managed_root = (self.root / "terminals").resolve()
+        try:
+            expected_key = os.path.normcase(str(expected_path))
+            managed_key = os.path.normcase(str(managed_root))
+            if os.path.commonpath([expected_key, managed_key]) != managed_key:
+                print(
+                    "LM MT5 CLEANUP: leaving the broker's installed terminal running",
+                    flush=True,
+                )
+                return
+        except (OSError, ValueError):
+            print("LM MT5 CLEANUP: refusing to stop a terminal outside the managed folder", flush=True)
+            return
+        expected = str(expected_path).replace("'", "''")
         script = """
 $expected = [System.IO.Path]::GetFullPath('__EXPECTED__')
 Get-CimInstance Win32_Process -Filter "Name='terminal64.exe'" |
@@ -266,19 +279,15 @@ Get-CimInstance Win32_Process -Filter "Name='terminal64.exe'" |
         print("LM MT5 TERMINAL CONFIG: broker server list and terminal options seeded", flush=True)
 
     def _prepare_terminal(self, user_id: str) -> Path:
-        destination = self.root / "terminals" / user_id
-        executable_name = self.base_terminal.name
-        target_exe = destination / executable_name
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        if not target_exe.exists():
-            shutil.copytree(self.base_terminal.parent, destination, dirs_exist_ok=True)
-        if not target_exe.exists():
-            raise RuntimeError("The isolated MT5 terminal copy could not be prepared.")
-        # A previous timed-out worker can leave its terminal process orphaned.
-        # Stop only this dedicated per-user copy; preserve the normal MT5 terminal.
-        self._stop_isolated_terminal(target_exe)
-        self._seed_terminal_config(destination)
-        return target_exe
+        # Reuse the broker terminal that has already been opened and authenticated
+        # in this Windows desktop session. Fresh portable copies can launch but
+        # fail the MT5 Python IPC handshake until a broker account is initialized
+        # interactively. Reusing the established installation avoids that failure.
+        print(
+            "LM MT5 TERMINAL: reusing authenticated broker installation at {}".format(self.base_terminal),
+            flush=True,
+        )
+        return self.base_terminal
 
     def _start_worker(self, user_id: str, record: dict) -> WorkerHandle:
         terminal_path = self._prepare_terminal(user_id)
