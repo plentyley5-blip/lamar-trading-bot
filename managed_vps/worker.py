@@ -46,6 +46,7 @@ class GoldScalperWorker:
         self.live_authorized = bool(live_authorized)
         self.risk = self._validate_risk(risk_config)
         self.symbol = ""
+        self.gold_symbol_error = ""
         self.session_active = False
         self.session_started = None
         self.session_target_hit = False
@@ -138,31 +139,107 @@ class GoldScalperWorker:
         self.symbol = self._resolve_gold_symbol()
         if not self.symbol:
             mt5.shutdown()
-            raise RuntimeError("This broker terminal does not expose an unambiguous XAUUSD/Gold symbol.")
+            raise RuntimeError(
+                self.gold_symbol_error
+                or "This broker terminal does not expose a tradable XAUUSD/Gold symbol."
+            )
         return True
 
     def _resolve_gold_symbol(self) -> str:
-        print("LM MT5 WORKER STARTUP: requesting broker symbol list", flush=True)
+        """Resolve the broker's real Gold contract without guessing across CFDs."""
+        self.gold_symbol_error = ""
         symbols = mt5.symbols_get() or []
-        print("LM MT5 WORKER STARTUP: broker returned {} symbols".format(len(symbols)), flush=True)
-        names = [str(item.name) for item in symbols]
-        exact = [name for name in names if name.upper() == "XAUUSD"]
+        print(
+            "LM MT5 WORKER STARTUP: broker returned {} symbols".format(len(symbols)),
+            flush=True,
+        )
+        if not symbols:
+            # Some terminals have not populated the full catalogue yet. Ask
+            # MT5 for the two common Gold naming patterns before failing.
+            symbols = mt5.symbols_get("*XAU*") or mt5.symbols_get("*GOLD*") or []
+
+        names = [str(getattr(item, "name", "")) for item in symbols]
+        gold_names = [
+            name for name in names
+            if name and (name.upper().startswith("XAUUSD") or "GOLD" in name.upper())
+        ]
+        candidates = []
+        disabled_mode = int(getattr(mt5, "SYMBOL_TRADE_MODE_DISABLED", 0))
+
+        for name in gold_names:
+            info = mt5.symbol_info(name)
+            if info is None:
+                continue
+            try:
+                tick_size = float(info.trade_tick_size or 0)
+                trade_mode = int(info.trade_mode)
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if tick_size <= 0 or trade_mode == disabled_mode:
+                continue
+            candidates.append({
+                "name": name,
+                "visible": bool(getattr(info, "visible", False)),
+            })
+
+        if not candidates:
+            found = ", ".join(gold_names[:12]) if gold_names else "none"
+            self.gold_symbol_error = (
+                "MT5 returned no tradable XAUUSD/Gold contract. "
+                "Gold-like symbols found: {}. Check that the broker has enabled "
+                "Gold trading and loaded its symbol catalogue.".format(found)
+            )
+            print("LM MT5 SYMBOL RESOLUTION: " + self.gold_symbol_error, flush=True)
+            return ""
+
+        # Exact broker names take precedence. XAUUSDm is the known symbol
+        # used by this installation when the broker appends its suffix.
+        candidate_names = [item["name"] for item in candidates]
+        exact = [name for name in candidate_names if name.upper() == "XAUUSD"]
+        preferred_suffix = [name for name in candidate_names if name.upper() == "XAUUSDM"]
+
         if exact:
             candidate = exact[0]
+        elif preferred_suffix:
+            candidate = preferred_suffix[0]
         else:
-            matches = [name for name in names if name.upper().startswith("XAUUSD")]
-            if not matches:
-                matches = [name for name in names if "GOLD" in name.upper()]
-            if len(matches) != 1:
-                # Never guess between multiple Gold contracts/aliases: suffixes
-                # can have different contract sizes and margin requirements.
+            visible = [item["name"] for item in candidates if item["visible"]]
+            pool = visible if visible else candidate_names
+            if len(pool) == 1:
+                candidate = pool[0]
+            else:
+                self.gold_symbol_error = (
+                    "MT5 found multiple tradable Gold symbols and could not safely "
+                    "choose one: {}. The connector needs the exact broker Gold "
+                    "symbol because contract sizes and margin rules can differ.".format(
+                        ", ".join(pool[:12])
+                    )
+                )
+                print("LM MT5 SYMBOL RESOLUTION: " + self.gold_symbol_error, flush=True)
                 return ""
-            candidate = matches[0]
+
         if not mt5.symbol_select(candidate, True):
+            self.gold_symbol_error = (
+                "MT5 found Gold symbol {} but could not add it to Market Watch "
+                "(MT5 error {}).".format(candidate, mt5.last_error())
+            )
+            print("LM MT5 SYMBOL RESOLUTION: " + self.gold_symbol_error, flush=True)
             return ""
+
         info = mt5.symbol_info(candidate)
-        if info is None or not info.visible or float(info.trade_tick_size or 0) <= 0:
+        if (
+            info is None
+            or not bool(getattr(info, "visible", False))
+            or float(getattr(info, "trade_tick_size", 0) or 0) <= 0
+        ):
+            self.gold_symbol_error = (
+                "MT5 selected Gold symbol {} but its pricing/trading details "
+                "are unavailable.".format(candidate)
+            )
+            print("LM MT5 SYMBOL RESOLUTION: " + self.gold_symbol_error, flush=True)
             return ""
+
+        print("LM MT5 SYMBOL RESOLUTION: using broker Gold symbol " + candidate, flush=True)
         return candidate
 
     def command(self, action: str, payload: dict | None = None) -> dict:
