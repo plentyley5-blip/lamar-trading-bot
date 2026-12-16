@@ -68,8 +68,8 @@ class GoldScalperWorker:
         if not isinstance(value, dict):
             value = {}
         limits = {
-            "risk_per_trade": (0.1, 5.0, 5.0, float),
-            "max_daily_loss_percent": (0.5, 5.0, 5.0, float),
+            "risk_per_trade": (0.1, 1.0, 0.25, float),
+            "max_daily_loss_percent": (0.5, 5.0, 2.0, float),
             "max_open_positions": (1, 10, 7, int),
             "max_trades_per_day": (1, 50, 20, int),
             "max_lot": (0.01, 0.50, 0.20, float),
