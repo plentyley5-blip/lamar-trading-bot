@@ -6,12 +6,14 @@ broker passwords encrypted with LM_MT5_VPS_ENCRYPTION_KEY.
 """
 from __future__ import annotations
 
+import base64
 import hmac
 import json
 import multiprocessing as mp
 import os
 import re
 import shutil
+import subprocess
 import threading
 import time
 import uuid
@@ -182,16 +184,100 @@ class ManagedVps:
         self.context = mp.get_context("spawn")
         self._restore_accounts()
 
+    @staticmethod
+    def _stop_isolated_terminal(terminal_path: Path):
+        """Stop only the account's isolated terminal, never the user's main MT5."""
+        if os.name != "nt":
+            return
+        expected = str(terminal_path.resolve()).replace("'", "''")
+        script = """
+$expected = [System.IO.Path]::GetFullPath('__EXPECTED__')
+Get-CimInstance Win32_Process -Filter "Name='terminal64.exe'" |
+    Where-Object {
+        $_.ExecutablePath -and
+        [System.String]::Equals(
+            [System.IO.Path]::GetFullPath($_.ExecutablePath),
+            $expected,
+            [System.StringComparison]::OrdinalIgnoreCase
+        )
+    } |
+    ForEach-Object {
+        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+""".replace("__EXPECTED__", expected)
+        encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+        try:
+            subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+                check=False,
+            )
+        except Exception as exc:
+            print("LM MT5 isolated-terminal cleanup warning: {}".format(str(exc)[:180]), flush=True)
+
+    @staticmethod
+    def _path_key(value: str) -> str:
+        return os.path.normcase(os.path.normpath(str(value).strip())).rstrip("\\/")
+
+    def _seed_terminal_config(self, destination: Path):
+        """Copy broker server definitions and terminal permissions into portable data."""
+        expected_origin = self._path_key(str(self.base_terminal.parent))
+        appdata = os.environ.get("APPDATA", "")
+        source_configs = []
+        if appdata:
+            data_root = Path(appdata) / "MetaQuotes" / "Terminal"
+            if data_root.is_dir():
+                for origin_file in data_root.glob("*/origin.txt"):
+                    try:
+                        origin = origin_file.read_text(encoding="utf-8-sig", errors="ignore").strip()
+                        if self._path_key(origin) == expected_origin:
+                            config_dir = origin_file.parent / "Config"
+                            servers_file = config_dir / "servers.dat"
+                            if servers_file.is_file() and servers_file.stat().st_size > 0:
+                                source_configs.append(config_dir)
+                    except OSError:
+                        continue
+
+        if source_configs:
+            source_config = max(
+                source_configs,
+                key=lambda item: (item / "servers.dat").stat().st_mtime,
+            )
+        else:
+            install_config = self.base_terminal.parent / "Config"
+            if (install_config / "servers.dat").is_file():
+                source_config = install_config
+            else:
+                raise RuntimeError(
+                    "The isolated MT5 terminal has no broker server list. "
+                    "The normal MT5 installation must first discover and connect to your broker server."
+                )
+
+        destination_config = destination / "Config"
+        destination_config.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source_config / "servers.dat", destination_config / "servers.dat")
+        # Carry over the working terminal's external-Python permission and other
+        # platform options, without copying saved account credentials.
+        common_ini = source_config / "common.ini"
+        if common_ini.is_file():
+            shutil.copy2(common_ini, destination_config / "common.ini")
+        print("LM MT5 TERMINAL CONFIG: broker server list and terminal options seeded", flush=True)
+
     def _prepare_terminal(self, user_id: str) -> Path:
         destination = self.root / "terminals" / user_id
         executable_name = self.base_terminal.name
         target_exe = destination / executable_name
-        if target_exe.exists():
-            return target_exe
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(self.base_terminal.parent, destination, dirs_exist_ok=True)
+        if not target_exe.exists():
+            shutil.copytree(self.base_terminal.parent, destination, dirs_exist_ok=True)
         if not target_exe.exists():
             raise RuntimeError("The isolated MT5 terminal copy could not be prepared.")
+        # A previous timed-out worker can leave its terminal process orphaned.
+        # Stop only this dedicated per-user copy; preserve the normal MT5 terminal.
+        self._stop_isolated_terminal(target_exe)
+        self._seed_terminal_config(destination)
         return target_exe
 
     def _start_worker(self, user_id: str, record: dict) -> WorkerHandle:
@@ -211,16 +297,22 @@ class ManagedVps:
         if not parent.poll(75):
             process.terminate()
             process.join(timeout=5)
+            self._stop_isolated_terminal(terminal_path)
             parent.close()
-            raise TimeoutError("The broker terminal did not finish initializing within 75 seconds.")
+            raise TimeoutError(
+                "MT5 initialization timed out. The isolated terminal was cleaned up; "
+                "the normal MT5 installation was left running."
+            )
         try:
             ready = parent.recv()
         except EOFError as exc:
             process.join(timeout=2)
+            self._stop_isolated_terminal(terminal_path)
             parent.close()
             raise RuntimeError("The MT5 worker exited during account initialization.") from exc
         if ready.get("kind") != "ready" or not ready.get("ok"):
             process.join(timeout=2)
+            self._stop_isolated_terminal(terminal_path)
             parent.close()
             raise RuntimeError(str(ready.get("error") or "The broker account could not be initialized."))
         handle = WorkerHandle(process, parent)
