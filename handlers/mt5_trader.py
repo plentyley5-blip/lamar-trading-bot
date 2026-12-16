@@ -385,7 +385,7 @@ def _configure_device(device, body):
     enabled = (bool(device.get("auto_trade_enabled", False)) if "auto_trade_enabled" not in body else body.get("auto_trade_enabled") is True)
     values = {
         "auto_trade_enabled": enabled,
-        "risk_per_trade": _number(body.get("risk_per_trade", 0.25), "risk_per_trade", 0.1, 1.0),
+        "risk_per_trade": _number(body.get("risk_per_trade", 5.0), "risk_per_trade", 0.1, 5.0),
         "max_daily_loss_percent": _number(body.get("max_daily_loss_percent", 2.0), "max_daily_loss_percent", 0.5, 5.0),
         "max_open_positions": _number(body.get("max_open_positions", 1), "max_open_positions", 1, 3, integer=True),
         "max_trades_per_day": _number(body.get("max_trades_per_day", 3), "max_trades_per_day", 1, 300, integer=True),
@@ -1045,7 +1045,7 @@ def _configure_user_device(user, body):
 def _vps_risk_settings(body):
     """Validate the exact six controls exposed by the LM AUTO TRADER mini-app."""
     ranges = {
-        "risk_per_trade": (0.1, 1.0, False),
+        "risk_per_trade": (0.1, 5.0, False),
         "max_daily_loss_percent": (0.5, 5.0, False),
         "max_open_positions": (1, 10, True),
         "max_trades_per_day": (1, 50, True),
