@@ -93,7 +93,7 @@ class GoldScalperWorker:
     def _connect(self):
         login = int(self.account["account_login"])
         server = str(self.account["broker_server"])
-        print("LM MT5 WORKER STARTUP: launching isolated MT5 terminal", flush=True)
+        print("LM MT5 WORKER STARTUP: connecting through the authenticated MT5 installation", flush=True)
         # Attach to the already authenticated broker terminal in the desktop session.
         # The connector deliberately does not launch a fresh portable terminal copy.
         terminal_path = self.terminal_path.replace(chr(92), "/")
