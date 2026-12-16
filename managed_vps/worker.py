@@ -13,15 +13,17 @@ from typing import Any
 
 import MetaTrader5 as mt5
 
-from .strategy import direction_from_scores, market_scores, reversal_from_scores
+from .strategy import direction_from_scores, market_scores, position_exit_reason
 
 MAGIC = 26112701
 DECISION_INTERVAL = 0.25
-REENTRY_COOLDOWN = 0.50
+REENTRY_COOLDOWN = 8.0
+STOP_OUT_REENTRY_COOLDOWN = 15.0
 MAX_SPREAD_PRICE = 0.40
+MAX_SPREAD_ATR_RATIO = 0.40
 MAX_SLIPPAGE_POINTS = 25
-EMERGENCY_STOP_ATR = 1.60
-SCALP_TARGET_ATR = 0.85
+EMERGENCY_STOP_ATR = 2.00
+SCALP_TARGET_ATR = 1.20
 TRAIL_DISTANCE_ATR = 0.65
 ENTRY_SPACING_ATR = 0.08
 TRAIL_ARM_USD = 0.10
@@ -57,6 +59,9 @@ class GoldScalperWorker:
         self.day_start = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
         self.last_entry = 0.0
         self.last_exit = 0.0
+        self.last_exit_history_check = 0.0
+        self.last_seen_exit_deal_epoch = 0
+        self.stopout_cooldown_until = 0.0
         self.last_decision = 0.0
         self.last_heartbeat = 0.0
         self.previous_bid = 0.0
@@ -565,8 +570,14 @@ class GoldScalperWorker:
             loss_per_price = abs(float(probe_loss))
             allowed_distance = float(risk_cash) / loss_per_price if loss_per_price > 0 else 0.0
             point = float(info.point or 0)
-            broker_min_distance = max(
+            risk_tick = mt5.symbol_info_tick(self.symbol)
+            market_spread = (
+                max(0.0, float(risk_tick.ask) - float(risk_tick.bid))
+                if risk_tick is not None else 0.0
+            )
+            broker_min_distance = market_spread + max(
                 float(info.trade_stops_level or 0) * point * 1.5,
+                float(getattr(info, "trade_freeze_level", 0) or 0) * point,
                 point * 2.0,
             )
             adjusted_distance = min(abs(entry - stop), allowed_distance)
@@ -909,26 +920,54 @@ class GoldScalperWorker:
             peak = max(float(self.peak_profit.get(ticket, net)), net)
             self.peak_profit[ticket] = peak
 
-            # Move the real broker-side stop before relying on software exits.
-            # If break-even was just changed, trail from the refreshed position on
-            # the next tick so this stale position snapshot cannot loosen that stop.
-            moved_to_be = self._move_to_break_even(position, net)
-            if not moved_to_be:
-                self._trail_position(position, atr, net)
+            opened_epoch = float(getattr(position, "time", time.time()) or time.time())
+            age_seconds = max(0.0, time.time() - opened_epoch)
+            tick = mt5.symbol_info_tick(self.symbol)
+            entry = float(position.price_open)
+            if tick is not None and atr > 0:
+                executable = float(tick.bid if side == "BUY" else tick.ask)
+                adverse_distance = (
+                    max(0.0, entry - executable)
+                    if side == "BUY" else max(0.0, executable - entry)
+                )
+                adverse_move_atr = adverse_distance / atr
+            else:
+                adverse_move_atr = 0.0
 
-            reversal = reversal_from_scores(side, buy_score, sell_score)
-            arm = self._usd_to_account(TRAIL_ARM_USD) or TRAIL_ARM_USD
-            trail_exit = (
-                peak >= arm and net > 0
-                and net <= peak * (1.0 - TRAIL_GIVEBACK_PERCENT / 100.0)
+            arm = self._usd_to_account(TRAIL_ARM_USD)
+            if arm is None:
+                arm = TRAIL_ARM_USD
+
+            # No software-driven exit or stop tightening during the first
+            # eight seconds. Broker-side SL/TP remain live as hard protection.
+            exit_reason = position_exit_reason(
+                side=side,
+                age_seconds=age_seconds,
+                net_profit=net,
+                peak_profit=peak,
+                buy_score=buy_score,
+                sell_score=sell_score,
+                adverse_move_atr=adverse_move_atr,
+                profit_arm=arm,
             )
-            # A confirmed opposing signal secures any positive net profit,
-            # including a small profit. Losing positions are not closed just
-            # because of a reversal; their broker-side SL remains active.
-            if reversal and net > 0:
-                self._close_position(position, "opposing market signal; secure positive net profit")
-            elif trail_exit:
-                self._close_position(position, "dynamic profit-lock giveback")
+            if exit_reason:
+                reasons = {
+                    "secure_profit_on_confirmed_reversal":
+                        "confirmed opposing signal; secure any positive net profit",
+                    "secure_profit_after_giveback":
+                        "profit protection; secure positive net after giveback",
+                    "close_invalidated_position":
+                        "position invalidated after ten seconds by confirmed opposing momentum",
+                }
+                self._close_position(position, reasons.get(exit_reason, exit_reason))
+                continue
+
+            if age_seconds >= 8.0:
+                # Move the broker-side SL before relying on software exits.
+                # A successful BE change is not followed by a stale-snapshot trail.
+                moved_to_be = self._move_to_break_even(position, net)
+                if not moved_to_be:
+                    self._trail_position(position, atr, net)
 
     def _open_position(self, direction: int, atr: float) -> bool:
         if not self.session_active or self.session_target_hit or self.daily_loss_hit:
@@ -974,6 +1013,12 @@ class GoldScalperWorker:
                 "${:.2f} price limit.".format(spread_price, spread_points, MAX_SPREAD_PRICE)
             )
             return False
+        if atr <= 0 or spread_price > atr * MAX_SPREAD_ATR_RATIO:
+            self.last_error = (
+                "Entry blocked: live Gold spread {:.5f} is too large relative to "
+                "the current M1 ATR {:.5f}; waiting for a cleaner, lower-cost entry."
+            ).format(spread_price, atr)
+            return False
         managed = self._managed_positions()
         if len(managed) >= int(self.risk["max_open_positions"]):
             self.last_error = "Entry blocked: Maximum Open Positions limit ({}) reached.".format(self.risk["max_open_positions"])
@@ -986,8 +1031,15 @@ class GoldScalperWorker:
             REENTRY_COOLDOWN - (time.monotonic() - self.last_entry),
             REENTRY_COOLDOWN - (time.monotonic() - self.last_exit),
         )
+        cooldown_left = max(
+            cooldown_left,
+            self.stopout_cooldown_until - time.monotonic(),
+        )
         if cooldown_left > 0:
-            self.last_error = "Entry pacing: {:.1f}s re-entry cooldown.".format(cooldown_left)
+            self.last_error = (
+                "Entry pacing: {:.1f}s cooldown after the previous entry/exit "
+                "or broker stop-out.".format(cooldown_left)
+            )
             return False
         is_buy = direction > 0
         # On netting accounts, an opposite order would reduce/reverse the same
@@ -1008,9 +1060,21 @@ class GoldScalperWorker:
         broker_gap = max(
             float(info.trade_stops_level or 0) * point * 1.5,
             float(getattr(info, "trade_freeze_level", 0) or 0) * point,
+            point * 2.0,
         )
-        stop_distance = max(atr * EMERGENCY_STOP_ATR, broker_gap)
-        target_distance = max(atr * SCALP_TARGET_ATR, broker_gap)
+        # The stop is measured from the entry fill (Ask for BUY, Bid for SELL).
+        # Include the spread so the initial SL cannot sit inside the opposite
+        # executable quote and become an almost-immediate stop-out.
+        minimum_executable_stop_distance = spread_price + broker_gap
+        stop_distance = max(
+            atr * EMERGENCY_STOP_ATR,
+            minimum_executable_stop_distance,
+        )
+        target_distance = max(
+            atr * SCALP_TARGET_ATR,
+            spread_price * 2.0,
+            broker_gap,
+        )
         stop = round(entry - stop_distance if is_buy else entry + stop_distance, digits)
         take_profit = round(entry + target_distance if is_buy else entry - target_distance, digits)
         if stop <= 0:
@@ -1042,6 +1106,56 @@ class GoldScalperWorker:
         self.last_entry = time.monotonic()
         self.last_error = ""
         return True
+
+    def _sync_broker_exit_history(self):
+        """Apply a cooldown when MT5 closes a managed position broker-side.
+
+        A broker SL does not pass through _close_position(), so the old
+        software-only last_exit timestamp missed it and allowed immediate
+        re-entry after a stop-out.
+        """
+        now_mono = time.monotonic()
+        if now_mono - self.last_exit_history_check < 1.0:
+            return
+        self.last_exit_history_check = now_mono
+
+        now_epoch = time.time()
+        now_local = datetime.now()
+        history_start = datetime.fromtimestamp(max(0.0, now_epoch - 180.0))
+        deals = mt5.history_deals_get(history_start, now_local) or []
+        closing_entries = {
+            int(mt5.DEAL_ENTRY_OUT),
+            int(getattr(mt5, "DEAL_ENTRY_OUT_BY", mt5.DEAL_ENTRY_OUT)),
+            int(getattr(mt5, "DEAL_ENTRY_INOUT", -999)),
+        }
+        closing_deals = [
+            deal for deal in deals
+            if int(getattr(deal, "magic", -1)) == MAGIC
+            and str(getattr(deal, "symbol", "")) == self.symbol
+            and int(getattr(deal, "entry", -1)) in closing_entries
+        ]
+        if not closing_deals:
+            return
+
+        latest = max(closing_deals, key=lambda item: int(getattr(item, "time", 0)))
+        exit_epoch = int(getattr(latest, "time", 0))
+        if exit_epoch <= self.last_seen_exit_deal_epoch:
+            return
+
+        self.last_seen_exit_deal_epoch = exit_epoch
+        seconds_since_exit = max(0.0, now_epoch - float(exit_epoch))
+        self.last_exit = now_mono - seconds_since_exit
+        stop_loss_reason = int(getattr(mt5, "DEAL_REASON_SL", -1001))
+        if int(getattr(latest, "reason", -1)) == stop_loss_reason:
+            remaining = max(0.0, STOP_OUT_REENTRY_COOLDOWN - seconds_since_exit)
+            self.stopout_cooldown_until = max(
+                self.stopout_cooldown_until,
+                now_mono + remaining,
+            )
+            self.last_error = (
+                "Broker stop-loss recorded. Re-entry is cooling down for {:.0f}s "
+                "to prevent immediate repeat entries.".format(remaining)
+            )
 
     def _refresh_day(self):
         now = datetime.now().astimezone()
@@ -1093,6 +1207,7 @@ class GoldScalperWorker:
             self.last_error = "MT5 terminal connection lost; new entries paused."
             return
         self._refresh_day()
+        self._sync_broker_exit_history()
         now = time.monotonic()
         if now - self.last_decision < DECISION_INTERVAL:
             return
