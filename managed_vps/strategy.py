@@ -138,8 +138,8 @@ def market_scores(
 def direction_from_scores(
     buy_score: int,
     sell_score: int,
-    minimum_entry_score: int = 56,
-    minimum_advantage: int = 6,
+    minimum_entry_score: int = 62,
+    minimum_advantage: int = 10,
 ) -> int:
     """Return 1 for BUY, -1 for SELL, or 0 when M1 has no clear impulse."""
     if buy_score >= minimum_entry_score and buy_score - sell_score >= minimum_advantage:
@@ -149,12 +149,73 @@ def direction_from_scores(
     return 0
 
 
+POSITION_MIN_HOLD_SECONDS = 8.0
+POSITION_INVALIDATION_SECONDS = 10.0
+POSITION_INVALIDATION_ATR = 0.20
+PROFIT_GIVEBACK_FRACTION = 0.40
+
+
+def position_exit_reason(
+    side: str,
+    age_seconds: float,
+    net_profit: float,
+    peak_profit: float,
+    buy_score: int,
+    sell_score: int,
+    adverse_move_atr: float,
+    profit_arm: float = 0.10,
+) -> str:
+    """Choose a software exit only after the entry has had time to develop.
+
+    Broker-side SL/TP remain active throughout as hard protection. After the
+    eight-second grace period, positive net profit is secured on a confirmed
+    reversal or a meaningful giveback. A losing position is cut only after
+    ten seconds when a strong opposite signal is accompanied by adverse
+    movement, not merely because a fast score briefly changes.
+    """
+    age = max(0.0, float(age_seconds))
+    net = float(net_profit)
+    peak = max(0.0, float(peak_profit))
+    adverse = max(0.0, float(adverse_move_atr))
+
+    if age < POSITION_MIN_HOLD_SECONDS:
+        return ""
+
+    reversed_signal = reversal_from_scores(
+        side,
+        buy_score,
+        sell_score,
+        minimum_reversal_score=64,
+        minimum_advantage=10,
+    )
+
+    if reversed_signal and net > 0.0:
+        return "secure_profit_on_confirmed_reversal"
+
+    if (
+        peak >= max(0.0, float(profit_arm))
+        and net > 0.0
+        and net <= peak * (1.0 - PROFIT_GIVEBACK_FRACTION)
+    ):
+        return "secure_profit_after_giveback"
+
+    if (
+        age >= POSITION_INVALIDATION_SECONDS
+        and reversed_signal
+        and net <= 0.0
+        and adverse >= POSITION_INVALIDATION_ATR
+    ):
+        return "close_invalidated_position"
+
+    return ""
+
+
 def reversal_from_scores(
     side: str,
     buy_score: int,
     sell_score: int,
-    minimum_reversal_score: int = 56,
-    minimum_advantage: int = 4,
+    minimum_reversal_score: int = 64,
+    minimum_advantage: int = 10,
 ) -> bool:
     side = side.upper()
     if side == "BUY":
