@@ -68,8 +68,8 @@ class GoldScalperWorker:
         if not isinstance(value, dict):
             value = {}
         limits = {
-            "risk_per_trade": (0.1, 1.0, 0.25, float),
-            "max_daily_loss_percent": (0.5, 5.0, 2.0, float),
+            "risk_per_trade": (0.1, 5.0, 5.0, float),
+            "max_daily_loss_percent": (0.5, 5.0, 5.0, float),
             "max_open_positions": (1, 10, 7, int),
             "max_trades_per_day": (1, 50, 20, int),
             "max_lot": (0.01, 0.50, 0.20, float),
@@ -396,7 +396,13 @@ class GoldScalperWorker:
         equity_usd = self._money_to_usd(float(account.equity))
         if equity_usd is None or equity_usd < 5.0:
             return 0.0
-        risk_cash = float(account.equity) * float(self.risk["risk_per_trade"]) / 100.0 * 0.85
+        # Size against USD equity, then convert the USD risk budget back to
+        # the broker account currency (also handles cent-denominated accounts).
+        risk_cash_usd = equity_usd * float(self.risk["risk_per_trade"]) / 100.0 * 0.85
+        risk_cash = self._usd_to_account(risk_cash_usd)
+        if risk_cash is None or not math.isfinite(float(risk_cash)) or risk_cash <= 0:
+            self.last_error = "Entry paused: USD/account-currency risk conversion is unavailable."
+            return 0.0
         order_type = mt5.ORDER_TYPE_BUY if is_buy else mt5.ORDER_TYPE_SELL
         one_lot_loss = mt5.order_calc_profit(order_type, self.symbol, 1.0, entry, stop)
         if one_lot_loss is None or not math.isfinite(float(one_lot_loss)) or float(one_lot_loss) >= 0:
