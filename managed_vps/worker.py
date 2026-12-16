@@ -529,51 +529,94 @@ class GoldScalperWorker:
             self.last_error = "Entry paused: minimum-lot protective stop would exceed the saved risk budget."
             return 0.0, stop
 
-        margin = mt5.order_calc_margin(order_type, self.symbol, volume, entry)
-        free_margin = float(account.margin_free)
-        equity = float(account.equity)
-        if margin is None or not math.isfinite(float(margin)) or float(margin) <= 0:
+        # OrderCalcMargin has returned None with an unhelpful IPC status on
+        # this broker's XAUUSDm contract. OrderCheck evaluates the complete
+        # market request against the authenticated account and returns the
+        # projected post-trade margin and remaining free margin.
+        check_request = {
+            "action": mt5.TRADE_ACTION_DEAL,
+            "symbol": self.symbol,
+            "volume": float(volume),
+            "type": order_type,
+            "price": float(entry),
+            "deviation": MAX_SLIPPAGE_POINTS,
+            "magic": MAGIC,
+            "comment": "LM-AUTO-GOLD-SCALPER-CHECK",
+            "type_time": mt5.ORDER_TIME_GTC,
+            "type_filling": self._type_filling(info),
+            "sl": float(final_stop),
+        }
+        check_result = mt5.order_check(check_request)
+        if check_result is None:
             self.last_error = (
-                "ENTRY BLOCKED: MT5 could not calculate margin for {} lot on {} "
-                "(MT5 error {}).".format(volume, self.symbol, mt5.last_error())
-            )
-            return 0.0, stop
-
-        margin_required = float(margin)
-        reserve_ratio = 0.30
-        permitted_margin = free_margin * (1.0 - reserve_ratio)
-        if margin_required > permitted_margin:
-            shortfall = margin_required - permitted_margin
-            required_free_margin = margin_required / (1.0 - reserve_ratio)
-            leverage = int(getattr(account, "leverage", 0) or 0)
-            self.last_market_scan.update({
-                "margin_required": round(margin_required, 2),
-                "free_margin": round(free_margin, 2),
-                "permitted_margin": round(permitted_margin, 2),
-                "margin_shortfall": round(shortfall, 2),
-                "minimum_lot": float(minimum),
-                "leverage": leverage,
-            })
-            self.last_error = (
-                "ENTRY BLOCKED BY BROKER MARGIN: {} lot {} needs {:.2f} {} margin; "
-                "free margin is {:.2f} {}, and this engine reserves 30% "
-                "(maximum permitted use {:.2f} {}). Short by {:.2f} {}. "
-                "Leverage={}x; broker minimum lot={}. No order was sent.".format(
-                    volume, self.symbol, margin_required, account.currency,
-                    free_margin, account.currency, permitted_margin, account.currency,
-                    shortfall, account.currency, leverage, minimum
+                "ENTRY BLOCKED: MT5 order_check returned no result for {} lot on {}. "
+                "MT5 last_error={} contract_size={} trade_calc_mode={} leverage={} "
+                "equity={} free_margin={}. No order was sent.".format(
+                    volume, self.symbol, mt5.last_error(),
+                    getattr(info, "trade_contract_size", "unknown"),
+                    getattr(info, "trade_calc_mode", "unknown"),
+                    getattr(account, "leverage", "unknown"),
+                    account.equity, account.margin_free
                 )
             )
             return 0.0, stop
 
+        check = _as_dict(check_result)
+        check_retcode = int(check.get("retcode", -1))
+        check_comment = str(check.get("comment", ""))[:180]
+        total_margin_after = float(check.get("margin", 0.0) or 0.0)
+        free_margin_after = float(check.get("margin_free", 0.0) or 0.0)
+        current_margin = float(account.margin)
+        free_margin_before = float(account.margin_free)
+        additional_margin = max(0.0, total_margin_after - current_margin)
+        reserved_free_margin = free_margin_before * 0.30
+
         self.last_market_scan.update({
-            "margin_required": round(margin_required, 2),
-            "free_margin": round(free_margin, 2),
-            "permitted_margin": round(permitted_margin, 2),
-            "margin_shortfall": 0.0,
+            "margin_required": round(additional_margin, 2),
+            "margin_total_after": round(total_margin_after, 2),
+            "free_margin": round(free_margin_before, 2),
+            "free_margin_after": round(free_margin_after, 2),
+            "minimum_free_margin_reserve": round(reserved_free_margin, 2),
             "minimum_lot": float(minimum),
             "leverage": int(getattr(account, "leverage", 0) or 0),
+            "margin_check_retcode": check_retcode,
+            "margin_check_comment": check_comment,
         })
+
+        if check_retcode != 0:
+            self.last_error = (
+                "BROKER ORDER CHECK REJECTED: retcode={} comment='{}'. "
+                "Projected margin after request={:.2f} {}, projected free margin={:.2f} {}. "
+                "Gold={} volume={} leverage={}x. MT5 did not receive an order.".format(
+                    check_retcode, check_comment, total_margin_after, account.currency,
+                    free_margin_after, account.currency, self.symbol, volume,
+                    int(getattr(account, "leverage", 0) or 0)
+                )
+            )
+            return 0.0, stop
+
+        if not math.isfinite(total_margin_after) or not math.isfinite(free_margin_after):
+            self.last_error = (
+                "ENTRY BLOCKED: MT5 order_check returned invalid margin figures "
+                "(margin={}, free_margin_after={}). No order was sent.".format(
+                    total_margin_after, free_margin_after
+                )
+            )
+            return 0.0, stop
+
+        if free_margin_after < reserved_free_margin:
+            shortfall = reserved_free_margin - free_margin_after
+            self.last_error = (
+                "ENTRY BLOCKED BY MARGIN RESERVE: {} lot {} leaves {:.2f} {} free margin; "
+                "the 30% reserve requires {:.2f} {}. Reserve shortfall={:.2f} {}. "
+                "Total margin after order={:.2f} {}; broker check='{}'. No order was sent.".format(
+                    volume, self.symbol, free_margin_after, account.currency,
+                    reserved_free_margin, account.currency, shortfall, account.currency,
+                    total_margin_after, account.currency, check_comment
+                )
+            )
+            return 0.0, stop
+        self.last_market_scan["margin_shortfall"] = 0.0
         return volume, final_stop
 
     def _type_filling(self, info):
