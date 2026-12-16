@@ -43,7 +43,13 @@ def _json_response(handler, status: int, payload: dict):
     handler.send_header("X-Content-Type-Options", "nosniff")
     handler.send_header("Content-Length", str(len(body)))
     handler.end_headers()
-    handler.wfile.write(body)
+    try:
+        handler.wfile.write(body)
+    except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, OSError):
+        # The app or upstream proxy may close a slow connect request. The
+        # worker-startup diagnostic remains in the VPS console; do not emit a
+        # second traceback for the already-aborted HTTP response.
+        return
 
 
 class AccountStore:
