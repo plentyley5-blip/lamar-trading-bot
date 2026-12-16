@@ -210,6 +210,72 @@ def position_exit_reason(
     return ""
 
 
+
+BASKET_MIN_HOLD_SECONDS = 8.0
+BASKET_LOSS_INVALIDATION_SECONDS = 10.0
+BASKET_LOSS_INVALIDATION_ATR = 0.20
+BASKET_PROFIT_GIVEBACK_FRACTION = 0.40
+
+
+def basket_exit_reason(
+    side: str,
+    age_seconds: float,
+    net_profit: float,
+    peak_profit: float,
+    buy_score: int,
+    sell_score: int,
+    adverse_move_atr: float,
+    profit_target: float = 0.10,
+) -> str:
+    """Evaluate all same-direction Gold positions as one profit-managed basket.
+
+    A basket must have no newly-added position younger than eight seconds
+    before software exits are considered. Once eligible, a small positive
+    aggregate net P/L is enough to close the whole basket. A losing basket is
+    only cut after ten seconds when an opposite signal is confirmed and price
+    has moved materially against the basket. Broker SL/TP remain active.
+    """
+    age = max(0.0, float(age_seconds))
+    net = float(net_profit)
+    peak = max(0.0, float(peak_profit))
+    adverse = max(0.0, float(adverse_move_atr))
+    target = max(0.0, float(profit_target))
+
+    if age < BASKET_MIN_HOLD_SECONDS:
+        return ""
+
+    reversed_signal = reversal_from_scores(
+        side,
+        buy_score,
+        sell_score,
+        minimum_reversal_score=64,
+        minimum_advantage=10,
+    )
+
+    # Close the group together once the combined P/L is positive after costs.
+    if net >= target and target > 0.0:
+        return "close_profitable_basket"
+
+    if reversed_signal and net > 0.0:
+        return "secure_basket_profit_on_reversal"
+
+    if (
+        peak >= target
+        and net > 0.0
+        and net <= peak * (1.0 - BASKET_PROFIT_GIVEBACK_FRACTION)
+    ):
+        return "secure_basket_profit_after_giveback"
+
+    if (
+        age >= BASKET_LOSS_INVALIDATION_SECONDS
+        and reversed_signal
+        and net <= 0.0
+        and adverse >= BASKET_LOSS_INVALIDATION_ATR
+    ):
+        return "close_invalidated_losing_basket"
+
+    return ""
+
 def reversal_from_scores(
     side: str,
     buy_score: int,
