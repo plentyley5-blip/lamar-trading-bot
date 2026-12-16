@@ -18,8 +18,8 @@ input string InpGoldSymbol = "";                 // Blank = attached XAUUSD char
 input bool   InpEnableAutoTrading = true;        // Server Start Bot control is still required.
 input bool   InpAllowLiveTrading = true;         // Server-side live authorization is also required.
 input double InpMinimumBalance = 5.00;           // In account currency; broker margin rules still apply.
-input double InpRiskPercent = 5.0;
-input double InpMaxDailyLossPercent = 5.0;
+input double InpRiskPercent = 0.25;
+input double InpMaxDailyLossPercent = 2.0;
 input double InpMaximumLot = 0.03;
 input int    InpMaxOpenPositions = 3;
 input int    InpMaxTradesPerDay = 80;
@@ -887,7 +887,7 @@ void SyncAccountSnapshot()
 
 int OnInit()
 {
-   if(InpRiskPercent < 0.1 || InpRiskPercent > 5.0 ||
+   if(InpRiskPercent < 0.1 || InpRiskPercent > 1.0 ||
       InpMaxDailyLossPercent < 0.5 || InpMaxDailyLossPercent > 5.0 ||
       InpMaximumLot < 0.01 || InpMaximumLot > 5.0 ||
       InpMaxOpenPositions < 1 || InpMaxOpenPositions > 3 ||
