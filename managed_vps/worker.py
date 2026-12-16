@@ -270,8 +270,17 @@ class GoldScalperWorker:
                 raise RuntimeError("The MT5 account feed is unavailable.")
             if int(info.trade_mode) == int(mt5.ACCOUNT_TRADE_MODE_REAL) and not self.live_authorized:
                 raise RuntimeError("Real-account execution is still disabled by the LM Analyzer server.")
-            if not mt5.terminal_info() or not mt5.terminal_info().connected:
+            terminal = mt5.terminal_info()
+            if terminal is None or not terminal.connected:
                 raise RuntimeError("The MT5 terminal has lost its broker connection.")
+            if not bool(getattr(terminal, "trade_allowed", False)):
+                raise RuntimeError("MT5 Algo Trading permission is OFF. Enable it in the MT5 terminal.")
+            if bool(getattr(terminal, "tradeapi_disabled", False)):
+                raise RuntimeError("MT5 external Python trading permission is OFF. Check Tools > Options > Expert Advisors.")
+            if not bool(getattr(info, "trade_allowed", False)):
+                raise RuntimeError("The broker account does not permit trading.")
+            if not bool(getattr(info, "trade_expert", True)):
+                raise RuntimeError("The broker account has disabled automated trading.")
             self.session_active = True
             self.session_started = datetime.now(timezone.utc)
             self.session_target_hit = False
