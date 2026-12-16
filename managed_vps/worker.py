@@ -1117,58 +1117,217 @@ class GoldScalperWorker:
             self.last_error = "Entry blocked: netting account must flatten the opposite Gold position first."
             return False
 
-        entry = float(tick.ask if is_buy else tick.bid)
-        point = float(info.point or 0)
-        digits = int(info.digits)
-        broker_gap = max(
-            float(info.trade_stops_level or 0) * point * 1.5,
-            float(getattr(info, "trade_freeze_level", 0) or 0) * point,
-            point * 2.0,
-        )
-        # The stop is measured from the entry fill (Ask for BUY, Bid for SELL).
-        # Include the spread so the initial SL cannot sit inside the opposite
-        # executable quote and become an almost-immediate stop-out.
-        minimum_executable_stop_distance = spread_price + broker_gap
-        stop_distance = max(
-            atr * EMERGENCY_STOP_ATR,
-            minimum_executable_stop_distance,
-        )
-        target_distance = max(
-            atr * SCALP_TARGET_ATR,
-            spread_price * 2.0,
-            broker_gap,
-        )
-        stop = round(entry - stop_distance if is_buy else entry + stop_distance, digits)
-        take_profit = round(entry + target_distance if is_buy else entry - target_distance, digits)
-        if stop <= 0:
-            return False
-
+        # Respect the existing max-position and max-trades controls, but on
+        # a hedging account place a same-direction batch from one confirmed
+        # signal. This reproduces the basket-style execution visible in the
+        # supplied video without bypassing per-order or aggregate daily risk.
         same_side = [
             p for p in managed
-            if int(p.type) == (int(mt5.POSITION_TYPE_BUY) if is_buy else int(mt5.POSITION_TYPE_SELL))
+            if int(p.type) == (
+                int(mt5.POSITION_TYPE_BUY)
+                if is_buy else int(mt5.POSITION_TYPE_SELL)
+            )
         ]
         if same_side:
             last = max(same_side, key=lambda item: int(item.time))
-            if abs(entry - float(last.price_open)) < atr * ENTRY_SPACING_ATR:
-                self.last_error = "Entry pacing: price has not moved far enough from the latest same-side entry."
+            if abs(
+                (float(tick.ask if is_buy else tick.bid))
+                - float(last.price_open)
+            ) < atr * ENTRY_SPACING_ATR:
+                self.last_error = (
+                    "Entry pacing: price has not moved far enough from "
+                    "the latest same-side basket entry."
+                )
                 return False
 
-        volume, stop = self._calculate_volume(is_buy, entry, stop)
-        if volume <= 0:
-            if not self.last_error:
-                self.last_error = "Entry waiting: no broker-valid minimum-lot size fits the saved risk and margin settings."
+        position_slots = max(
+            0,
+            int(self.risk["max_open_positions"]) - len(managed),
+        )
+        trade_slots = max(
+            0,
+            int(self.risk["max_trades_per_day"]) - entries_today,
+        )
+        batch_limit = min(position_slots, trade_slots)
+        if not hedging:
+            # A netting account holds one symbol position, not separate
+            # position tickets, so keep its execution to one order.
+            batch_limit = min(batch_limit, 1)
+        if batch_limit <= 0:
+            self.last_error = "Entry blocked: no remaining position or daily trade slots."
             return False
-        result = self._send_market_order(is_buy, volume, stop, take_profit)
-        if result is None or int(result.retcode) not in (
-            int(mt5.TRADE_RETCODE_DONE), int(mt5.TRADE_RETCODE_DONE_PARTIAL)
-        ):
-            code = getattr(result, "retcode", "NO_RESULT") if result else "NO_RESULT"
-            comment = str(getattr(result, "comment", ""))[:160] if result else str(mt5.last_error())
-            self.last_error = "MT5 rejected entry: retcode={} comment={}".format(code, comment)
-            return False
-        self.last_entry = time.monotonic()
-        self.last_error = ""
-        return True
+
+        # Calculate remaining daily loss capacity in the account currency.
+        # Include current floating/realized P/L and the worst-case loss to
+        # each existing broker stop before allowing another basket order.
+        daily_net, day_start_balance = self._daily_pnl()
+        daily_loss_limit = (
+            day_start_balance
+            * float(self.risk["max_daily_loss_percent"]) / 100.0
+        )
+        remaining_daily_risk = max(0.0, daily_loss_limit + daily_net)
+        for position in managed:
+            if float(getattr(position, "sl", 0.0) or 0.0) <= 0:
+                remaining_daily_risk = 0.0
+                break
+            close_type = (
+                mt5.ORDER_TYPE_SELL
+                if int(position.type) == int(mt5.POSITION_TYPE_BUY)
+                else mt5.ORDER_TYPE_BUY
+            )
+            stop_loss = mt5.order_calc_profit(
+                close_type,
+                self.symbol,
+                float(position.volume),
+                float(position.price_open),
+                float(position.sl),
+            )
+            if stop_loss is None:
+                remaining_daily_risk = 0.0
+                break
+            if float(stop_loss) < 0:
+                remaining_daily_risk -= abs(float(stop_loss))
+        remaining_daily_risk = max(0.0, remaining_daily_risk)
+
+        order_type = mt5.ORDER_TYPE_BUY if is_buy else mt5.ORDER_TYPE_SELL
+        opened = 0
+        total_projected_risk = 0.0
+        for batch_index in range(batch_limit):
+            live_tick = mt5.symbol_info_tick(self.symbol)
+            live_info = mt5.symbol_info(self.symbol)
+            if live_tick is None or live_info is None:
+                self.last_error = "Basket paused: live Gold pricing became unavailable."
+                break
+
+            live_spread = float(live_tick.ask) - float(live_tick.bid)
+            if (
+                not self._spread_ok(live_tick, live_info)
+                or atr <= 0
+                or live_spread > atr * MAX_SPREAD_ATR_RATIO
+            ):
+                self.last_error = (
+                    "Basket paused: Gold spread widened beyond the "
+                    "price/ATR entry filter."
+                )
+                break
+
+            entry = float(live_tick.ask if is_buy else live_tick.bid)
+            point = float(live_info.point or 0)
+            digits = int(live_info.digits)
+            broker_gap = max(
+                float(live_info.trade_stops_level or 0) * point * 1.5,
+                float(getattr(live_info, "trade_freeze_level", 0) or 0) * point,
+                point * 2.0,
+            )
+            # SL is measured from the entry fill (Ask for BUY, Bid for SELL).
+            # Include the spread so the opposite executable quote cannot
+            # sit immediately on the initial protective stop.
+            minimum_executable_stop_distance = live_spread + broker_gap
+            stop_distance = max(
+                atr * EMERGENCY_STOP_ATR,
+                minimum_executable_stop_distance,
+            )
+            target_distance = max(
+                atr * SCALP_TARGET_ATR,
+                live_spread * 2.0,
+                broker_gap,
+            )
+            stop = round(
+                entry - stop_distance if is_buy else entry + stop_distance,
+                digits,
+            )
+            take_profit = round(
+                entry + target_distance if is_buy else entry - target_distance,
+                digits,
+            )
+            if stop <= 0:
+                self.last_error = "Basket entry blocked: calculated protective stop is invalid."
+                break
+
+            volume, stop = self._calculate_volume(is_buy, entry, stop)
+            if volume <= 0:
+                if not self.last_error:
+                    self.last_error = (
+                        "Basket entry blocked: no broker-valid minimum-lot size "
+                        "fits the saved per-trade risk and margin settings."
+                    )
+                break
+
+            projected = mt5.order_calc_profit(
+                order_type, self.symbol, float(volume), entry, float(stop)
+            )
+            if (
+                projected is None
+                or not math.isfinite(float(projected))
+                or float(projected) >= 0
+            ):
+                self.last_error = (
+                    "Basket entry blocked: broker could not verify the "
+                    "projected stop-loss amount."
+                )
+                break
+
+            projected_risk = abs(float(projected))
+            if total_projected_risk + projected_risk > remaining_daily_risk:
+                self.last_error = (
+                    "BASKET BLOCKED BY DAILY RISK: adding order {} would require "
+                    "{:.2f} {} of projected stop risk; only {:.2f} {} remains "
+                    "under the configured Max Daily Loss limit. No additional "
+                    "order was sent.".format(
+                        batch_index + 1,
+                        total_projected_risk + projected_risk,
+                        account.currency,
+                        remaining_daily_risk,
+                        account.currency,
+                    )
+                )
+                break
+
+            result = self._send_market_order(
+                is_buy, volume, stop, take_profit
+            )
+            if result is None or int(result.retcode) not in (
+                int(mt5.TRADE_RETCODE_DONE),
+                int(mt5.TRADE_RETCODE_DONE_PARTIAL),
+            ):
+                code = getattr(result, "retcode", "NO_RESULT") if result else "NO_RESULT"
+                comment = (
+                    str(getattr(result, "comment", ""))[:160]
+                    if result else str(mt5.last_error())
+                )
+                self.last_error = (
+                    "MT5 rejected basket order {}: retcode={} comment={}".format(
+                        batch_index + 1, code, comment
+                    )
+                )
+                break
+
+            opened += 1
+            total_projected_risk += projected_risk
+            self.last_entry = time.monotonic()
+            self.last_market_scan["basket_entries_opened"] = opened
+            self.last_market_scan["basket_entries_limit"] = batch_limit
+            self.last_market_scan["basket_projected_risk"] = round(
+                total_projected_risk, 4
+            )
+
+        if opened:
+            if opened < batch_limit and self.last_error:
+                self.last_error = (
+                    "Basket partially opened: {} of {} orders sent. {}".format(
+                        opened, batch_limit, self.last_error
+                    )
+                )
+            else:
+                self.last_error = (
+                    "Same-direction Gold basket opened: {} order(s); "
+                    "aggregate basket profit/risk management is active.".format(
+                        opened
+                    )
+                )
+            return True
+
+        return False
 
     def _sync_broker_exit_history(self):
         """Apply a cooldown when MT5 closes a managed position broker-side.
