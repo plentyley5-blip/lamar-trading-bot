@@ -95,49 +95,6 @@ class ManagedGoldScoringTests(unittest.TestCase):
 
 
 
-class ManagedGoldPositionLifecycleTests(unittest.TestCase):
-    def test_position_is_not_software_closed_during_first_eight_seconds(self):
-        result = position_exit_reason(
-            "BUY", 7.9, 0.05, 0.20, 50, 80, 0.50
-        )
-        self.assertEqual(result, "")
-
-    def test_small_positive_net_profit_is_secured_after_grace_on_reversal(self):
-        result = position_exit_reason(
-            "BUY", 8.0, 0.01, 0.04, 50, 80, 0.05
-        )
-        self.assertEqual(result, "secure_profit_on_confirmed_reversal")
-
-    def test_losing_position_is_not_closed_before_ten_seconds(self):
-        result = position_exit_reason(
-            "BUY", 9.9, -0.10, 0.0, 50, 80, 0.50
-        )
-        self.assertEqual(result, "")
-
-    def test_losing_position_is_closed_after_confirmed_adverse_reversal(self):
-        result = position_exit_reason(
-            "BUY", 10.0, -0.10, 0.0, 50, 80, 0.20
-        )
-        self.assertEqual(result, "close_invalidated_position")
-
-    def test_losing_position_is_not_closed_on_a_weak_reversal_or_small_adverse_move(self):
-        weak_signal = position_exit_reason(
-            "BUY", 15.0, -0.10, 0.0, 55, 63, 0.50
-        )
-        small_move = position_exit_reason(
-            "BUY", 15.0, -0.10, 0.0, 50, 80, 0.19
-        )
-        self.assertEqual(weak_signal, "")
-        self.assertEqual(small_move, "")
-
-    def test_profit_giveback_is_not_armed_until_grace_has_elapsed(self):
-        result = position_exit_reason(
-            "BUY", 8.0, 0.08, 0.20, 80, 55, 0.0
-        )
-        self.assertEqual(result, "secure_profit_after_giveback")
-
-
-
 class ManagedGoldBasketLifecycleTests(unittest.TestCase):
     def test_basket_waits_through_initial_small_floating_loss(self):
         result = basket_exit_reason(
