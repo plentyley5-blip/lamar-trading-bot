@@ -130,8 +130,8 @@ def market_scores(
 def direction_from_scores(
     buy_score: int,
     sell_score: int,
-    minimum_entry_score: int = 68,
-    minimum_advantage: int = 10,
+    minimum_entry_score: int = 58,
+    minimum_advantage: int = 5,
 ) -> int:
     """Return 1 for BUY, -1 for SELL, or 0 for WAIT."""
     if buy_score >= minimum_entry_score and buy_score - sell_score >= minimum_advantage:
@@ -145,8 +145,8 @@ def reversal_from_scores(
     side: str,
     buy_score: int,
     sell_score: int,
-    minimum_reversal_score: int = 64,
-    minimum_advantage: int = 10,
+    minimum_reversal_score: int = 58,
+    minimum_advantage: int = 5,
 ) -> bool:
     side = side.upper()
     if side == "BUY":
