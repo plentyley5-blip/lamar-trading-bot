@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from managed_vps.settings import RISK_DEFAULTS, validate_risk_settings
-from managed_vps.strategy import direction_from_scores, market_scores, reversal_from_scores
+from managed_vps.strategy import direction_from_scores, market_scores, position_exit_reason, reversal_from_scores
 
 
 def rates(direction: int, count: int = 100):
@@ -83,10 +83,58 @@ class ManagedGoldScoringTests(unittest.TestCase):
     def test_direction_waits_when_scores_are_close(self):
         self.assertEqual(direction_from_scores(75, 70), 0)
 
+    def test_entry_requires_a_stronger_edge_than_noise_level(self):
+        self.assertEqual(direction_from_scores(61, 50), 0)
+        self.assertEqual(direction_from_scores(70, 62), 0)
+        self.assertEqual(direction_from_scores(70, 60), 1)
+
     def test_confirmed_opposing_score_is_a_reversal(self):
         self.assertTrue(reversal_from_scores("BUY", 55, 75))
         self.assertTrue(reversal_from_scores("SELL", 76, 55))
         self.assertFalse(reversal_from_scores("BUY", 70, 72))
+
+
+
+class ManagedGoldPositionLifecycleTests(unittest.TestCase):
+    def test_position_is_not_software_closed_during_first_eight_seconds(self):
+        result = position_exit_reason(
+            "BUY", 7.9, 0.05, 0.20, 50, 80, 0.50
+        )
+        self.assertEqual(result, "")
+
+    def test_small_positive_net_profit_is_secured_after_grace_on_reversal(self):
+        result = position_exit_reason(
+            "BUY", 8.0, 0.01, 0.04, 50, 80, 0.05
+        )
+        self.assertEqual(result, "secure_profit_on_confirmed_reversal")
+
+    def test_losing_position_is_not_closed_before_ten_seconds(self):
+        result = position_exit_reason(
+            "BUY", 9.9, -0.10, 0.0, 50, 80, 0.50
+        )
+        self.assertEqual(result, "")
+
+    def test_losing_position_is_closed_after_confirmed_adverse_reversal(self):
+        result = position_exit_reason(
+            "BUY", 10.0, -0.10, 0.0, 50, 80, 0.20
+        )
+        self.assertEqual(result, "close_invalidated_position")
+
+    def test_losing_position_is_not_closed_on_a_weak_reversal_or_small_adverse_move(self):
+        weak_signal = position_exit_reason(
+            "BUY", 15.0, -0.10, 0.0, 55, 63, 0.50
+        )
+        small_move = position_exit_reason(
+            "BUY", 15.0, -0.10, 0.0, 50, 80, 0.19
+        )
+        self.assertEqual(weak_signal, "")
+        self.assertEqual(small_move, "")
+
+    def test_profit_giveback_is_not_armed_until_grace_has_elapsed(self):
+        result = position_exit_reason(
+            "BUY", 8.0, 0.08, 0.20, 80, 55, 0.0
+        )
+        self.assertEqual(result, "secure_profit_after_giveback")
 
 
 if __name__ == "__main__":
