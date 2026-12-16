@@ -261,8 +261,57 @@ class GoldScalperWorker:
             return {"ok": True, "data": {"shutdown": True}, "shutdown": True}
         if action == "configure":
             self.risk = self._validate_risk({**self.risk, **payload})
-            return {"ok": True, "data": {"saved": True, "risk_config": dict(self.risk),
-                                          "message": "All six risk controls were applied to the managed Gold engine."}}
+
+            # The daily-loss latch is intentionally sticky after a breach.
+            # When the owner explicitly changes the existing Max Daily Loss
+            # control, re-evaluate today's realized + floating LM P/L against
+            # that new limit. Clear the latch only when the new limit genuinely
+            # permits the current day's loss; otherwise keep entries locked.
+            daily_lock_cleared = False
+            if "max_daily_loss_percent" in payload and self.daily_loss_hit:
+                self._refresh_day()
+                daily_net, day_start_balance = self._daily_pnl()
+                revised_limit = (
+                    day_start_balance * float(self.risk["max_daily_loss_percent"]) / 100.0
+                    if day_start_balance > 0 else 0.0
+                )
+                if day_start_balance > 0 and daily_net > -revised_limit:
+                    self.daily_loss_hit = False
+                    daily_lock_cleared = True
+                    if self.session_stop_reason.startswith("Daily loss protection"):
+                        self.session_stop_reason = ""
+                    if self.last_error.startswith("Daily loss protection"):
+                        self.last_error = ""
+                else:
+                    self.session_active = False
+                    self.daily_loss_hit = True
+                    self.session_stop_reason = (
+                        "Daily loss lock remains active: today's LM AUTO TRADER net P/L "
+                        "is {:.2f}; revised daily loss allowance is {:.2f}. "
+                        "No new entries are allowed today.".format(
+                            daily_net, revised_limit
+                        )
+                    )
+                    self.last_error = self.session_stop_reason
+
+            return {"ok": True, "data": {
+                "saved": True,
+                "risk_config": dict(self.risk),
+                "daily_loss_hit": self.daily_loss_hit,
+                "daily_lock_cleared": daily_lock_cleared,
+                "session": {
+                    "status": "locked" if self.daily_loss_hit else "active" if self.session_active else "stopped",
+                    "active": bool(self.session_active),
+                    "stop_reason": self.session_stop_reason,
+                },
+                "message": (
+                    "Risk controls saved. Today's loss is now within the revised daily limit; "
+                    "press START to begin a new session."
+                    if daily_lock_cleared else
+                    self.session_stop_reason if self.daily_loss_hit else
+                    "All six risk controls were applied to the managed Gold engine."
+                ),
+            }}
         if action == "start":
             if "live_authorized" in payload:
                 self.live_authorized = bool(payload.get("live_authorized"))
