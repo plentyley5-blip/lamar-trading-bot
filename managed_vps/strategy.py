@@ -139,7 +139,7 @@ def direction_from_scores(
     buy_score: int,
     sell_score: int,
     minimum_entry_score: int = 56,
-    minimum_advantage: int = 4,
+    minimum_advantage: int = 6,
 ) -> int:
     """Return 1 for BUY, -1 for SELL, or 0 when M1 has no clear impulse."""
     if buy_score >= minimum_entry_score and buy_score - sell_score >= minimum_advantage:
