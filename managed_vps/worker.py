@@ -18,7 +18,7 @@ from .strategy import direction_from_scores, market_scores, reversal_from_scores
 MAGIC = 26112701
 DECISION_INTERVAL = 0.25
 REENTRY_COOLDOWN = 0.50
-MAX_SPREAD_POINTS = 120
+MAX_SPREAD_PRICE = 0.40
 MAX_SLIPPAGE_POINTS = 25
 EMERGENCY_STOP_ATR = 1.60
 SCALP_TARGET_ATR = 0.85
@@ -57,6 +57,7 @@ class GoldScalperWorker:
         self.last_entry = 0.0
         self.last_exit = 0.0
         self.last_decision = 0.0
+        self.last_heartbeat = 0.0
         self.previous_bid = 0.0
         self.previous_delta = 0.0
         self.peak_profit = {}
@@ -390,10 +391,34 @@ class GoldScalperWorker:
         )
 
     def _spread_ok(self, tick, info) -> bool:
+        # Gold brokers use different quote precision (2 or 3 decimals).
+        # A point-count ceiling incorrectly rejects the same $0.24 spread
+        # on a 3-digit symbol while accepting it on a 2-digit symbol.
         point = float(info.point or 0)
-        if point <= 0:
-            return False
-        return (float(tick.ask) - float(tick.bid)) / point <= MAX_SPREAD_POINTS
+        spread_price = float(tick.ask) - float(tick.bid)
+        return point > 0 and 0 < spread_price <= MAX_SPREAD_PRICE
+
+    def _heartbeat(self):
+        now = time.monotonic()
+        if now - self.last_heartbeat < 5.0:
+            return
+        self.last_heartbeat = now
+        scan = self.last_market_scan
+        print(
+            "LM SCALPER HEARTBEAT: session={} symbol={} BUY={} SELL={} signal={} "
+            "spread_points={} spread_price={} entry_block={} error={}".format(
+                "ACTIVE" if self.session_active else "STOPPED",
+                self.symbol,
+                scan.get("buy_score", 0),
+                scan.get("sell_score", 0),
+                scan.get("signal", "WAIT"),
+                scan.get("spread_points", 0),
+                scan.get("spread_price", 0),
+                str(scan.get("entry_block", ""))[:220],
+                str(self.last_error)[:220],
+            ),
+            flush=True,
+        )
 
     def _calculate_volume(self, is_buy: bool, entry: float, stop: float) -> tuple[float, float]:
         """Size from the user's saved risk setting; use broker minimum volume only
@@ -460,10 +485,25 @@ class GoldScalperWorker:
             )
             adjusted_distance = min(abs(entry - stop), allowed_distance)
             if point <= 0 or adjusted_distance < broker_min_distance:
+                minimum_stop = entry - broker_min_distance if is_buy else entry + broker_min_distance
+                minimum_loss = mt5.order_calc_profit(
+                    order_type, self.symbol, minimum, entry, minimum_stop
+                )
+                minimum_loss_usd = (
+                    self._money_to_usd(abs(float(minimum_loss)))
+                    if minimum_loss is not None else None
+                )
+                required_text = (
+                    "${:.2f}".format(minimum_loss_usd)
+                    if minimum_loss_usd is not None else "unavailable"
+                )
                 self.last_error = (
-                    "Entry waiting: broker minimum Gold lot needs a wider stop than "
-                    "the saved risk budget permits. Increase Risk Per Trade in app settings "
-                    "or wait for a setup with a wider valid stop."
+                    "ENTRY BLOCKED BY RISK: broker minimum {} lot with its minimum "
+                    "valid stop requires about {}; your saved per-trade budget is "
+                    "${:.2f}. No order was sent. Change Risk Per Trade only if "
+                    "that potential loss is acceptable for this account.".format(
+                        minimum, required_text, risk_cash_usd
+                    )
                 )
                 return 0.0, stop
             final_stop = round(
@@ -688,10 +728,39 @@ class GoldScalperWorker:
         if account is None or info is None or tick is None:
             self.last_error = "Entry blocked: MT5 account, Gold contract or live tick is unavailable."
             return False
+        terminal = mt5.terminal_info()
+        if terminal is None or not terminal.connected:
+            self.last_error = "Entry blocked: MT5 terminal is not connected to the broker."
+            return False
+        if not bool(getattr(terminal, "trade_allowed", False)):
+            self.last_error = "Entry blocked: MT5 terminal Algo Trading / external Python trading permission is OFF."
+            return False
+        if not bool(getattr(account, "trade_allowed", False)):
+            self.last_error = "Entry blocked: broker account does not currently permit trading."
+            return False
+        if not bool(getattr(account, "trade_expert", True)):
+            self.last_error = "Entry blocked: broker account has disabled expert/automated trading."
+            return False
+        trade_mode = int(getattr(info, "trade_mode", 0))
+        disabled = int(getattr(mt5, "SYMBOL_TRADE_MODE_DISABLED", 0))
+        close_only = int(getattr(mt5, "SYMBOL_TRADE_MODE_CLOSEONLY", 3))
+        long_only = int(getattr(mt5, "SYMBOL_TRADE_MODE_LONGONLY", 1))
+        short_only = int(getattr(mt5, "SYMBOL_TRADE_MODE_SHORTONLY", 2))
+        if trade_mode in (disabled, close_only):
+            self.last_error = "Entry blocked: broker currently disables new Gold entries for {}.".format(self.symbol)
+            return False
+        if direction > 0 and trade_mode == short_only:
+            self.last_error = "Entry blocked: broker currently allows SELL only on {}.".format(self.symbol)
+            return False
+        if direction < 0 and trade_mode == long_only:
+            self.last_error = "Entry blocked: broker currently allows BUY only on {}.".format(self.symbol)
+            return False
+        spread_price = float(tick.ask) - float(tick.bid)
         if not self._spread_ok(tick, info):
-            spread_points = (float(tick.ask) - float(tick.bid)) / max(float(info.point or 0), 1e-12)
-            self.last_error = "Entry blocked: Gold spread {:.1f} points exceeds the {}-point limit.".format(
-                spread_points, MAX_SPREAD_POINTS
+            spread_points = spread_price / max(float(info.point or 0), 1e-12)
+            self.last_error = (
+                "Entry blocked: Gold spread {:.5f} ({:.1f} points) exceeds the "
+                "${:.2f} price limit.".format(spread_price, spread_points, MAX_SPREAD_PRICE)
             )
             return False
         managed = self._managed_positions()
@@ -756,7 +825,8 @@ class GoldScalperWorker:
             int(mt5.TRADE_RETCODE_DONE), int(mt5.TRADE_RETCODE_DONE_PARTIAL)
         ):
             code = getattr(result, "retcode", "NO_RESULT") if result else "NO_RESULT"
-            self.last_error = "MT5 rejected entry: {}".format(code)
+            comment = str(getattr(result, "comment", ""))[:160] if result else str(mt5.last_error())
+            self.last_error = "MT5 rejected entry: retcode={} comment={}".format(code, comment)
             return False
         self.last_entry = time.monotonic()
         self.last_error = ""
@@ -806,12 +876,16 @@ class GoldScalperWorker:
         self.last_decision = now
         tick = mt5.symbol_info_tick(self.symbol)
         if tick is None:
+            self.last_error = "Market data unavailable: MT5 has not supplied a live XAUUSD tick."
+            self.last_market_scan["entry_block"] = self.last_error
+            self._heartbeat()
             return
         m1_raw = mt5.copy_rates_from_pos(self.symbol, mt5.TIMEFRAME_M1, 0, 120)
         m5_raw = mt5.copy_rates_from_pos(self.symbol, mt5.TIMEFRAME_M5, 0, 120)
         if m1_raw is None or m5_raw is None:
             self.last_error = "Market data unavailable: MT5 did not return both M1 and M5 Gold candles."
             self.last_market_scan["entry_block"] = self.last_error
+            self._heartbeat()
             return
         m1 = [
             {"open": float(row["open"]), "high": float(row["high"]),
@@ -830,6 +904,7 @@ class GoldScalperWorker:
                 **self.last_market_scan,
                 "entry_block": "Waiting for at least 40 M1 and 40 M5 candles plus valid M1 ATR/price data",
             }
+            self._heartbeat()
             return
         buy, sell, atr, self.previous_bid, self.previous_delta = score
         info = mt5.symbol_info(self.symbol)
@@ -841,6 +916,7 @@ class GoldScalperWorker:
         self.last_market_scan = {
             "buy_score": int(buy), "sell_score": int(sell),
             "atr": float(atr), "spread_points": round(spread_points, 1),
+            "spread_price": round(float(tick.ask) - float(tick.bid), 5),
             "signal": "BUY" if direction > 0 else "SELL" if direction < 0 else "WAIT",
             "entry_block": "Signal found; evaluating broker, risk and position limits" if direction else
                 "No directional edge yet; continuously scanning developing price movement",
@@ -860,6 +936,7 @@ class GoldScalperWorker:
             else:
                 self.last_error = "Scanning: BUY {} / SELL {}. No developing directional edge yet.".format(buy, sell)
                 self.last_market_scan["entry_block"] = self.last_error
+        self._heartbeat()
 
     def dashboard(self) -> dict:
         if self.disconnected:
