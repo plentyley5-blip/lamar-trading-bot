@@ -251,7 +251,9 @@ class ManagedVps:
         broker = str(payload.get("broker_name", "")).strip()[:100]
         server = str(payload.get("broker_server", "")).strip()[:160]
         password = payload.get("password")
-        mode = str(payload.get("account_mode", "real")).strip().lower()
+        # Account type is authoritative only after MT5 authenticates and
+        # returns account_info(). Never infer demo/real from a UI default.
+        mode = "auto"
         try:
             login_float = float(payload.get("account_login"))
             if not login_float.is_integer():
@@ -263,10 +265,6 @@ class ManagedVps:
             raise ValueError("Broker, exact MT5 server and account login are required.")
         if not isinstance(password, str) or not password or len(password) > 256:
             raise ValueError("Enter a valid MT5 trading password.")
-        if mode not in ("demo", "real"):
-            raise ValueError("Account mode must be Real or Demo.")
-        if mode == "real" and payload.get("confirm_real_account") is not True:
-            raise ValueError("Confirm that this is your own real MT5 account before connecting.")
         account = {
             "broker_name": broker,
             "broker_server": server,
@@ -290,15 +288,30 @@ class ManagedVps:
                 old.stop()
                 self.workers.pop(user_id, None)
             handle = self._start_worker(user_id, record)
-            self.store.save(user_id, account, password, risk)
         dashboard = handle.request("dashboard", timeout=12)
+        live_account = dashboard.get("account") if isinstance(dashboard.get("account"), dict) else {}
+        detected_mode = str(live_account.get("account_mode") or "").strip().lower()
+        if detected_mode not in ("demo", "real"):
+            handle.stop()
+            self.workers.pop(user_id, None)
+            self.records.pop(user_id, None)
+            raise RuntimeError("MT5 connected but did not return a verifiable demo/real account type.")
+        if detected_mode == "real" and payload.get("confirm_real_account") is not True:
+            handle.stop()
+            self.workers.pop(user_id, None)
+            self.records.pop(user_id, None)
+            raise ValueError("MT5 detected a REAL account. Confirm that this is your own real MT5 account, then connect again.")
+        account["account_mode"] = detected_mode
+        record["account"] = account
+        self.records[user_id] = record
+        self.store.save(user_id, account, password, risk)
         return {
             "connected": True,
             "configured": True,
-            "account_mode": mode,
+            "account_mode": detected_mode,
             "account": dashboard.get("account"),
             "device": dashboard.get("device"),
-            "message": "MT5 real account connected to the isolated managed VPS terminal." if mode == "real"
+            "message": "MT5 real account connected to the isolated managed VPS terminal." if detected_mode == "real"
                        else "MT5 demo account connected to the isolated managed VPS terminal.",
         }
 
