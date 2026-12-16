@@ -20,9 +20,11 @@ DECISION_INTERVAL = 0.50
 REENTRY_COOLDOWN = 2.0
 MAX_SPREAD_POINTS = 120
 MAX_SLIPPAGE_POINTS = 25
-EMERGENCY_STOP_ATR = 3.0
-ENTRY_SPACING_ATR = 0.35
-TRAIL_ARM_USD = 0.20
+EMERGENCY_STOP_ATR = 1.60
+SCALP_TARGET_ATR = 0.85
+TRAIL_DISTANCE_ATR = 0.65
+ENTRY_SPACING_ATR = 0.25
+TRAIL_ARM_USD = 0.10
 TRAIL_GIVEBACK_PERCENT = 40.0
 
 
@@ -488,6 +490,7 @@ class GoldScalperWorker:
         return mt5.ORDER_FILLING_RETURN
 
     def _send_market_order(self, is_buy: bool, volume: float, stop: float = 0.0,
+                           take_profit: float = 0.0,
                            position_ticket: int | None = None):
         tick = mt5.symbol_info_tick(self.symbol)
         info = mt5.symbol_info(self.symbol)
@@ -509,6 +512,8 @@ class GoldScalperWorker:
         }
         if stop > 0:
             request["sl"] = float(stop)
+        if take_profit > 0:
+            request["tp"] = float(take_profit)
         if position_ticket is not None:
             request["position"] = int(position_ticket)
         result = mt5.order_send(request)
@@ -595,7 +600,52 @@ class GoldScalperWorker:
             self.last_error = "Break-even stop update rejected by MT5: {}".format(result.retcode)
         return False
 
-    def _manage_positions(self, buy_score: int, sell_score: int):
+    def _trail_position(self, position, atr: float, net_profit: float) -> bool:
+        """Ratchet the broker-side stop behind favourable live price movement."""
+        arm = self._usd_to_account(TRAIL_ARM_USD)
+        if arm is None or net_profit < arm or atr <= 0:
+            return False
+        info = mt5.symbol_info(self.symbol)
+        tick = mt5.symbol_info_tick(self.symbol)
+        if info is None or tick is None:
+            return False
+        point = float(info.point or 0)
+        if point <= 0:
+            return False
+        is_buy = int(position.type) == int(mt5.POSITION_TYPE_BUY)
+        current = float(tick.bid if is_buy else tick.ask)
+        gap = max(
+            atr * TRAIL_DISTANCE_ATR,
+            float(info.trade_stops_level or 0) * point,
+            float(getattr(info, "trade_freeze_level", 0) or 0) * point,
+        )
+        candidate = round(current - gap if is_buy else current + gap, int(info.digits))
+        old_sl = float(position.sl or 0)
+        # A trailing stop may only tighten protection; it must never widen risk.
+        if is_buy:
+            if candidate <= 0 or candidate >= current or (old_sl > 0 and candidate <= old_sl + point):
+                return False
+        else:
+            if candidate <= current or (old_sl > 0 and candidate >= old_sl - point):
+                return False
+        request = {
+            "action": mt5.TRADE_ACTION_SLTP,
+            "symbol": self.symbol,
+            "position": int(position.ticket),
+            "sl": candidate,
+            "tp": float(position.tp or 0),
+        }
+        result = mt5.order_send(request)
+        if result is not None and int(result.retcode) in (
+            int(mt5.TRADE_RETCODE_DONE),
+            int(getattr(mt5, "TRADE_RETCODE_NO_CHANGES", 10025)),
+        ):
+            return True
+        if result is not None:
+            self.last_error = "Trailing stop update rejected by MT5: {}".format(result.retcode)
+        return False
+
+    def _manage_positions(self, buy_score: int, sell_score: int, atr: float):
         for position in self._managed_positions():
             side = "BUY" if int(position.type) == int(mt5.POSITION_TYPE_BUY) else "SELL"
             net = self._position_net(position)
@@ -605,6 +655,7 @@ class GoldScalperWorker:
 
             # Move the real broker-side stop before relying on software exits.
             self._move_to_break_even(position, net)
+            self._trail_position(position, atr, net)
 
             reversal = reversal_from_scores(side, buy_score, sell_score)
             arm = self._usd_to_account(TRAIL_ARM_USD) or TRAIL_ARM_USD
@@ -650,11 +701,14 @@ class GoldScalperWorker:
         entry = float(tick.ask if is_buy else tick.bid)
         point = float(info.point or 0)
         digits = int(info.digits)
-        stop_distance = max(
-            atr * EMERGENCY_STOP_ATR,
+        broker_gap = max(
             float(info.trade_stops_level or 0) * point * 1.5,
+            float(getattr(info, "trade_freeze_level", 0) or 0) * point,
         )
+        stop_distance = max(atr * EMERGENCY_STOP_ATR, broker_gap)
+        target_distance = max(atr * SCALP_TARGET_ATR, broker_gap)
         stop = round(entry - stop_distance if is_buy else entry + stop_distance, digits)
+        take_profit = round(entry + target_distance if is_buy else entry - target_distance, digits)
         if stop <= 0:
             return False
 
@@ -672,7 +726,7 @@ class GoldScalperWorker:
             if not self.last_error:
                 self.last_error = "Entry waiting: no broker-valid minimum-lot size fits the saved risk and margin settings."
             return False
-        result = self._send_market_order(is_buy, volume, stop)
+        result = self._send_market_order(is_buy, volume, stop, take_profit)
         if result is None or int(result.retcode) not in (
             int(mt5.TRADE_RETCODE_DONE), int(mt5.TRADE_RETCODE_DONE_PARTIAL)
         ):
@@ -747,7 +801,7 @@ class GoldScalperWorker:
         if score is None:
             return
         buy, sell, atr, self.previous_bid, self.previous_delta = score
-        self._manage_positions(buy, sell)
+        self._manage_positions(buy, sell, atr)
         self._apply_limits()
         if self.disconnect_pending and not self._managed_positions():
             mt5.shutdown()
