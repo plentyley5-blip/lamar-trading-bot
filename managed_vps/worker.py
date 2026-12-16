@@ -530,9 +530,50 @@ class GoldScalperWorker:
             return 0.0, stop
 
         margin = mt5.order_calc_margin(order_type, self.symbol, volume, entry)
-        if margin is None or float(margin) <= 0 or float(margin) > float(account.margin_free) * 0.70:
-            self.last_error = "Entry waiting: broker margin requirement is too high for the available free margin."
+        free_margin = float(account.margin_free)
+        equity = float(account.equity)
+        if margin is None or not math.isfinite(float(margin)) or float(margin) <= 0:
+            self.last_error = (
+                "ENTRY BLOCKED: MT5 could not calculate margin for {} lot on {} "
+                "(MT5 error {}).".format(volume, self.symbol, mt5.last_error())
+            )
             return 0.0, stop
+
+        margin_required = float(margin)
+        reserve_ratio = 0.30
+        permitted_margin = free_margin * (1.0 - reserve_ratio)
+        if margin_required > permitted_margin:
+            shortfall = margin_required - permitted_margin
+            required_free_margin = margin_required / (1.0 - reserve_ratio)
+            leverage = int(getattr(account, "leverage", 0) or 0)
+            self.last_market_scan.update({
+                "margin_required": round(margin_required, 2),
+                "free_margin": round(free_margin, 2),
+                "permitted_margin": round(permitted_margin, 2),
+                "margin_shortfall": round(shortfall, 2),
+                "minimum_lot": float(minimum),
+                "leverage": leverage,
+            })
+            self.last_error = (
+                "ENTRY BLOCKED BY BROKER MARGIN: {} lot {} needs {:.2f} {} margin; "
+                "free margin is {:.2f} {}, and this engine reserves 30% "
+                "(maximum permitted use {:.2f} {}). Short by {:.2f} {}. "
+                "Leverage={}x; broker minimum lot={}. No order was sent.".format(
+                    volume, self.symbol, margin_required, account.currency,
+                    free_margin, account.currency, permitted_margin, account.currency,
+                    shortfall, account.currency, leverage, minimum
+                )
+            )
+            return 0.0, stop
+
+        self.last_market_scan.update({
+            "margin_required": round(margin_required, 2),
+            "free_margin": round(free_margin, 2),
+            "permitted_margin": round(permitted_margin, 2),
+            "margin_shortfall": 0.0,
+            "minimum_lot": float(minimum),
+            "leverage": int(getattr(account, "leverage", 0) or 0),
+        })
         return volume, final_stop
 
     def _type_filling(self, info):
