@@ -654,8 +654,11 @@ class GoldScalperWorker:
             self.peak_profit[ticket] = peak
 
             # Move the real broker-side stop before relying on software exits.
-            self._move_to_break_even(position, net)
-            self._trail_position(position, atr, net)
+            # If break-even was just changed, trail from the refreshed position on
+            # the next tick so this stale position snapshot cannot loosen that stop.
+            moved_to_be = self._move_to_break_even(position, net)
+            if not moved_to_be:
+                self._trail_position(position, atr, net)
 
             reversal = reversal_from_scores(side, buy_score, sell_score)
             arm = self._usd_to_account(TRAIL_ARM_USD) or TRAIL_ARM_USD
