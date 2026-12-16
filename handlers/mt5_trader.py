@@ -1109,7 +1109,7 @@ def _vps_request(action, user, payload=None, allow_unconfigured=False):
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=20) as response:
+        with urllib.request.urlopen(request, timeout=50) as response:
             raw = response.read(128 * 1024).decode("utf-8", errors="replace")
             result = json.loads(raw) if raw else {}
     except urllib.error.HTTPError as exc:
@@ -1143,7 +1143,7 @@ def _vps_request(action, user, payload=None, allow_unconfigured=False):
                 headers={"Accept": "application/json", "Cache-Control": "no-cache"},
                 method="GET",
             )
-            with urllib.request.urlopen(health_request, timeout=8) as health_response:
+            with urllib.request.urlopen(health_request, timeout=3) as health_response:
                 health_status = int(health_response.status)
                 health_detail = health_response.read(2048).decode("utf-8", errors="replace")
         except urllib.error.HTTPError as health_exc:
