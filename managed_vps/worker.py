@@ -115,10 +115,12 @@ class GoldScalperWorker:
             mt5.shutdown()
             raise RuntimeError("The connected MT5 account does not match the submitted login and exact server.")
         actual_mode = "real" if int(info.trade_mode) == int(mt5.ACCOUNT_TRADE_MODE_REAL) else "demo"
-        requested_mode = str(self.account.get("account_mode", "real")).lower()
-        if actual_mode != requested_mode:
+        requested_mode = str(self.account.get("account_mode", "auto")).lower()
+        if requested_mode in ("demo", "real") and actual_mode != requested_mode:
             mt5.shutdown()
             raise RuntimeError("Account type mismatch: selected {} but MT5 reports {}.".format(requested_mode, actual_mode))
+        # In auto mode the authenticated broker account_info() is the source
+        # of truth; the dashboard reports the detected account mode.
         if not mt5.terminal_info() or not mt5.terminal_info().connected:
             mt5.shutdown()
             raise RuntimeError("MT5 terminal is not connected to the broker.")
