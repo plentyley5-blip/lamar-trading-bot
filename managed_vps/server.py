@@ -294,7 +294,7 @@ Get-CimInstance Win32_Process -Filter "Name='terminal64.exe'" |
         )
         process.start()
         child.close()
-        if not parent.poll(75):
+        if not parent.poll(45):
             process.terminate()
             process.join(timeout=5)
             self._stop_isolated_terminal(terminal_path)
