@@ -388,43 +388,96 @@ class GoldScalperWorker:
             return False
         return (float(tick.ask) - float(tick.bid)) / point <= MAX_SPREAD_POINTS
 
-    def _calculate_volume(self, is_buy: bool, entry: float, stop: float) -> float:
+    def _calculate_volume(self, is_buy: bool, entry: float, stop: float) -> tuple[float, float]:
+        """Size from the user's saved risk setting; use broker minimum volume only
+        when a tighter, broker-valid protective stop can keep projected loss in budget.
+        Returns (volume, final_stop).
+        """
         account = mt5.account_info()
         info = mt5.symbol_info(self.symbol)
         if account is None or info is None:
-            return 0.0
+            self.last_error = "Entry paused: MT5 account or Gold contract details are unavailable."
+            return 0.0, stop
         equity_usd = self._money_to_usd(float(account.equity))
         if equity_usd is None or equity_usd < 5.0:
-            return 0.0
-        # Size against USD equity, then convert the USD risk budget back to
-        # the broker account currency (also handles cent-denominated accounts).
-        risk_cash_usd = equity_usd * float(self.risk["risk_per_trade"]) / 100.0 * 0.85
+            self.last_error = "Entry paused: the backend minimum operating equity is $5 USD."
+            return 0.0, stop
+
+        # The six app controls remain authoritative. The $0.25 figure is the
+        # agreed maximum planned loss on a $5 account; it scales with equity.
+        configured_budget_usd = (
+            equity_usd * float(self.risk["risk_per_trade"]) / 100.0 * 0.85
+        )
+        hard_budget_usd = equity_usd * 0.05
+        agreed_budget_usd = 0.25 * (equity_usd / 5.0)
+        risk_cash_usd = min(configured_budget_usd, hard_budget_usd, agreed_budget_usd)
         risk_cash = self._usd_to_account(risk_cash_usd)
         if risk_cash is None or not math.isfinite(float(risk_cash)) or risk_cash <= 0:
             self.last_error = "Entry paused: USD/account-currency risk conversion is unavailable."
-            return 0.0
+            return 0.0, stop
+
         order_type = mt5.ORDER_TYPE_BUY if is_buy else mt5.ORDER_TYPE_SELL
-        one_lot_loss = mt5.order_calc_profit(order_type, self.symbol, 1.0, entry, stop)
-        if one_lot_loss is None or not math.isfinite(float(one_lot_loss)) or float(one_lot_loss) >= 0:
-            return 0.0
         step = float(info.volume_step or 0)
         minimum = float(info.volume_min or 0)
-        maximum = float(info.volume_max or 0)
+        maximum = min(float(info.volume_max or 0), float(self.risk["max_lot"]))
         if step <= 0 or minimum <= 0 or maximum < minimum:
-            return 0.0
-        requested = min(risk_cash / abs(float(one_lot_loss)), maximum, float(self.risk["max_lot"]))
-        volume = math.floor((requested + 1e-10) / step) * step
+            self.last_error = "Entry paused: broker minimum lot exceeds the Maximum Lot Per Entry setting."
+            return 0.0, stop
+
+        one_lot_loss = mt5.order_calc_profit(order_type, self.symbol, 1.0, entry, stop)
+        if one_lot_loss is None or not math.isfinite(float(one_lot_loss)) or float(one_lot_loss) >= 0:
+            self.last_error = "Entry paused: broker could not calculate the protective-stop risk."
+            return 0.0, stop
+
+        requested = min(risk_cash / abs(float(one_lot_loss)), maximum)
         digits = max(0, min(8, len(str(step).split(".")[-1].rstrip("0"))))
-        volume = round(volume, digits)
-        if volume < minimum or volume <= 0:
-            return 0.0
-        projected_loss = mt5.order_calc_profit(order_type, self.symbol, volume, entry, stop)
-        if projected_loss is None or float(projected_loss) >= 0 or abs(float(projected_loss)) > risk_cash * 1.002:
-            return 0.0
+        volume = round(math.floor((requested + 1e-10) / step) * step, digits)
+        final_stop = stop
+
+        # Do not leave a $5 account dormant just because its risk-sized volume
+        # rounds below the broker minimum. Try the broker minimum lot with a
+        # tighter SL, but never exceed the user's risk budget or broker stop level.
+        if volume < minimum:
+            volume = minimum
+            probe_price = entry - 1.0 if is_buy else entry + 1.0
+            probe_loss = mt5.order_calc_profit(order_type, self.symbol, volume, entry, probe_price)
+            if probe_loss is None or not math.isfinite(float(probe_loss)) or float(probe_loss) >= 0:
+                self.last_error = "Entry paused: broker minimum-lot risk could not be calculated."
+                return 0.0, stop
+            loss_per_price = abs(float(probe_loss))
+            allowed_distance = float(risk_cash) / loss_per_price if loss_per_price > 0 else 0.0
+            point = float(info.point or 0)
+            broker_min_distance = max(
+                float(info.trade_stops_level or 0) * point * 1.5,
+                point * 2.0,
+            )
+            adjusted_distance = min(abs(entry - stop), allowed_distance)
+            if point <= 0 or adjusted_distance < broker_min_distance:
+                self.last_error = (
+                    "Entry waiting: broker minimum Gold lot needs a wider stop than "
+                    "the saved risk budget permits. Increase Risk Per Trade in app settings "
+                    "or wait for a setup with a wider valid stop."
+                )
+                return 0.0, stop
+            final_stop = round(
+                entry - adjusted_distance if is_buy else entry + adjusted_distance,
+                int(info.digits),
+            )
+
+        projected_loss = mt5.order_calc_profit(order_type, self.symbol, volume, entry, final_stop)
+        if (
+            projected_loss is None
+            or float(projected_loss) >= 0
+            or abs(float(projected_loss)) > float(risk_cash) * 1.002
+        ):
+            self.last_error = "Entry paused: minimum-lot protective stop would exceed the saved risk budget."
+            return 0.0, stop
+
         margin = mt5.order_calc_margin(order_type, self.symbol, volume, entry)
-        if margin is None or float(margin) <= 0 or float(margin) > float(account.margin_free) * 0.45:
-            return 0.0
-        return volume
+        if margin is None or float(margin) <= 0 or float(margin) > float(account.margin_free) * 0.70:
+            self.last_error = "Entry waiting: broker margin requirement is too high for the available free margin."
+            return 0.0, stop
+        return volume, final_stop
 
     def _type_filling(self, info):
         flags = int(getattr(info, "filling_mode", 0))
@@ -486,6 +539,62 @@ class GoldScalperWorker:
         for position in self._managed_positions():
             self._close_position(position, reason)
 
+    def _move_to_break_even(self, position, net_profit: float) -> bool:
+        """Move the broker-side SL beyond entry after the trade has earned a buffer."""
+        arm = self._usd_to_account(0.10)
+        if arm is None:
+            arm = 0.10
+        if net_profit < arm:
+            return False
+
+        info = mt5.symbol_info(self.symbol)
+        tick = mt5.symbol_info_tick(self.symbol)
+        if info is None or tick is None:
+            return False
+        point = float(info.point or 0)
+        if point <= 0:
+            return False
+
+        is_buy = int(position.type) == int(mt5.POSITION_TYPE_BUY)
+        entry = float(position.price_open)
+        stop_buffer = max(point * 2.0, float(info.trade_stops_level or 0) * point)
+        target_sl = round(
+            entry + stop_buffer if is_buy else entry - stop_buffer,
+            int(info.digits),
+        )
+        current_price = float(tick.bid if is_buy else tick.ask)
+        minimum_gap = max(
+            float(info.trade_stops_level or 0),
+            float(getattr(info, "trade_freeze_level", 0) or 0),
+        ) * point
+        if is_buy and current_price - target_sl < minimum_gap:
+            return False
+        if not is_buy and target_sl - current_price < minimum_gap:
+            return False
+
+        old_sl = float(position.sl or 0)
+        if is_buy and old_sl >= target_sl - point:
+            return False
+        if not is_buy and old_sl > 0 and old_sl <= target_sl + point:
+            return False
+
+        request = {
+            "action": mt5.TRADE_ACTION_SLTP,
+            "symbol": self.symbol,
+            "position": int(position.ticket),
+            "sl": target_sl,
+            "tp": float(position.tp or 0),
+        }
+        result = mt5.order_send(request)
+        if result is not None and int(result.retcode) in (
+            int(mt5.TRADE_RETCODE_DONE),
+            int(getattr(mt5, "TRADE_RETCODE_NO_CHANGES", 10025)),
+        ):
+            return True
+        if result is not None:
+            self.last_error = "Break-even stop update rejected by MT5: {}".format(result.retcode)
+        return False
+
     def _manage_positions(self, buy_score: int, sell_score: int):
         for position in self._managed_positions():
             side = "BUY" if int(position.type) == int(mt5.POSITION_TYPE_BUY) else "SELL"
@@ -493,16 +602,19 @@ class GoldScalperWorker:
             ticket = int(position.ticket)
             peak = max(float(self.peak_profit.get(ticket, net)), net)
             self.peak_profit[ticket] = peak
+
+            # Move the real broker-side stop before relying on software exits.
+            self._move_to_break_even(position, net)
+
             reversal = reversal_from_scores(side, buy_score, sell_score)
             arm = self._usd_to_account(TRAIL_ARM_USD) or TRAIL_ARM_USD
             trail_exit = (
                 peak >= arm and net > 0
                 and net <= peak * (1.0 - TRAIL_GIVEBACK_PERCENT / 100.0)
             )
-            # The user's agreed rule: on a confirmed opposing opportunity, close
-            # whenever the position still has positive net profit; do not wait
-            # for a return to entry. A losing position remains protected by SL
-            # and is not blindly closed by a reversal signal.
+            # A confirmed opposing signal secures any positive net profit,
+            # including a small profit. Losing positions are not closed just
+            # because of a reversal; their broker-side SL remains active.
             if reversal and net > 0:
                 self._close_position(position, "opposing market signal; secure positive net profit")
             elif trail_exit:
@@ -555,9 +667,10 @@ class GoldScalperWorker:
             if abs(entry - float(last.price_open)) < atr * ENTRY_SPACING_ATR:
                 return False
 
-        volume = self._calculate_volume(is_buy, entry, stop)
+        volume, stop = self._calculate_volume(is_buy, entry, stop)
         if volume <= 0:
-            self.last_error = "Entry skipped: broker minimum volume or margin exceeds this account's risk limit."
+            if not self.last_error:
+                self.last_error = "Entry waiting: no broker-valid minimum-lot size fits the saved risk and margin settings."
             return False
         result = self._send_market_order(is_buy, volume, stop)
         if result is None or int(result.retcode) not in (
