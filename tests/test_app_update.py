@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import patch
 
 import handlers.app_update as app_update
+import api.lm_push  # Ensure api.lm_push exists for the notification-helper patch below.
 from handlers.app_update import (
     PACKAGE_NAME,
     public_manifest,
