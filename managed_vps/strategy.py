@@ -447,7 +447,7 @@ def basket_exit_reason(
     )
 
     # Loss protection is independent of the minimum profitable hold.
-    if net < 0.0:
+    if net <= 0.0:
         if adverse >= BASKET_HARD_STOP_ATR:
             return "close_losing_basket_hard_stop"
 
