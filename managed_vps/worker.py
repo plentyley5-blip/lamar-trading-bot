@@ -20,6 +20,8 @@ from .strategy import (
     basket_profit_exit_allowed,
     direction_from_tick_delta,
     direction_from_recent_price_drift,
+    EXIT_TREND_LOOKBACK_SECONDS,
+    EXIT_TREND_MIN_MOVE_ATR,
     market_scores,
 )
 
@@ -704,7 +706,7 @@ class GoldScalperWorker:
                     "secure_basket_profit_after_giveback":
                         "combined basket profit protection after giveback",
                     "close_losing_basket_on_confirmed_reversal":
-                        "confirmed fast M1 reversal; cut the losing basket before changing direction",
+                        "sustained five-second adverse drift; cut the aged losing basket before changing direction",
                 }
                 reason = labels.get(exit_reason, exit_reason)
                 total_close_floor = sum(
@@ -717,9 +719,9 @@ class GoldScalperWorker:
                     profit_target,
                 )
                 if can_close:
-                    # A confirmed fast reversal is the one deliberate exception
-                    # to waiting for a red basket to recover. Do not open the
-                    # opposite direction until MT5 confirms this basket is flat.
+                    # A sustained adverse-drift loss cut is the one deliberate
+                    # exception to waiting for a red basket to recover. Do not
+                    # open the opposite direction until MT5 confirms this basket is flat.
                     for position in list(basket):
                         self._close_position(position, reason)
 
