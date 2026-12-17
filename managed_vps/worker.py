@@ -14,6 +14,7 @@ from typing import Any
 import MetaTrader5 as mt5
 
 from .strategy import (
+    account_tier_slots_used,
     balance_equity_entry_plan,
     basket_exit_reason,
     basket_profit_exit_allowed,
@@ -733,11 +734,10 @@ class GoldScalperWorker:
     def _open_position(self, direction: int, atr: float) -> bool:
         """Add one balance/equity-sized order to the active directional basket.
 
-        Application-side risk budgets, daily-loss locks, spread filters,
-        position/trade caps, virtual-stop sizing and margin pre-checks are
-        intentionally absent. Each order has no individual SL or TP.
-        Broker permissions, contract volume rules and order_send acceptance
-        remain authoritative.
+        The account-tier position ceiling is enforced separately. Daily-loss
+        locks, spread filters, virtual-stop sizing and margin pre-checks remain
+        absent. Each order has no individual SL or TP. Broker permissions,
+        contract volume rules and order_send acceptance remain authoritative.
         """
         if not self.session_active:
             return False
@@ -810,8 +810,7 @@ class GoldScalperWorker:
         max_positions = int(self.last_market_scan.get("entry_max_open_positions", 0) or 0)
         managed = self._managed_positions()
         open_volume = sum(float(position.volume) for position in managed)
-        volume_slots = math.ceil(max(0.0, open_volume - 1e-12) / volume) if open_volume > 0 else 0
-        used_slots = max(len(managed), volume_slots)
+        used_slots = account_tier_slots_used(len(managed), open_volume, volume)
         self.last_market_scan.update({
             "entry_open_positions": len(managed),
             "entry_open_volume": round(open_volume, 4),
