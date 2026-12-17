@@ -139,17 +139,18 @@ def market_scores(
     elif impulse_ratio <= -0.20:
         sell += 5
 
-    # M5 supplies direction context but does not veto a strong fresh M1 impulse.
+    # M5 is context only. Keep its weight light so a fresh M1 reversal can
+    # turn the entry direction instead of remaining pinned to the prior trend.
     m5_up = fast_m5[-1] > slow_m5[-1]
     m5_down = fast_m5[-1] < slow_m5[-1]
     if m5_up:
-        buy += 8
+        buy += 4
         if m5_body > 0:
-            buy += 3
+            buy += 1
     elif m5_down:
-        sell += 8
+        sell += 4
         if m5_body < 0:
-            sell += 3
+            sell += 1
 
     # Recent micro-breakout adds confirmation without waiting for candle close.
     prior_high = max(float(row["high"]) for row in m1_rates[-5:-1])
@@ -175,8 +176,8 @@ def market_scores(
 def direction_from_scores(
     buy_score: int,
     sell_score: int,
-    minimum_entry_score: int = 62,
-    minimum_advantage: int = 10,
+    minimum_entry_score: int = 60,
+    minimum_advantage: int = 8,
 ) -> int:
     """Return 1 for BUY, -1 for SELL, or 0 when M1 has no clear impulse."""
     if buy_score >= minimum_entry_score and buy_score - sell_score >= minimum_advantage:
@@ -267,14 +268,15 @@ def basket_exit_reason(
     sell_score: int,
     adverse_move_atr: float,
     profit_target: float = 0.10,
+    confirmed_direction: int = 0,
 ) -> str:
     """Evaluate same-direction Gold positions as one profit-managed scalping basket.
 
     A whole basket may close when its combined net profit reaches the small
     scalp target, a confirmed reversal occurs while net positive, or protected
-    basket profit gives back. Individual tickets deliberately have no fixed
-    SL/TP. A red basket remains open; broker stop-out rules are the external
-    liquidation boundary.
+    basket profit gives back. A red basket is cut only after a confirmed
+    opposite M1-led signal, a minimum age, and a minimum adverse ATR move.
+    Individual tickets deliberately have no fixed SL/TP.
     """
     age = max(0.0, float(age_seconds))
     net = float(net_profit)
@@ -289,11 +291,22 @@ def basket_exit_reason(
         side,
         buy_score,
         sell_score,
-        minimum_reversal_score=64,
-        minimum_advantage=10,
+        minimum_reversal_score=60,
+        minimum_advantage=8,
     )
+    opposite_direction = (
+        (side.upper() == "BUY" and int(confirmed_direction) < 0)
+        or (side.upper() == "SELL" and int(confirmed_direction) > 0)
+    )
+    if (
+        net < 0.0
+        and opposite_direction
+        and age >= BASKET_LOSS_INVALIDATION_SECONDS
+        and adverse >= BASKET_LOSS_INVALIDATION_ATR
+    ):
+        return "close_losing_basket_on_confirmed_reversal"
 
-    # Close the group together once the combined P/L is positive after costs.
+    # Close the group together once the combined P/L is positive.
     if net >= target and target > 0.0:
         return "close_profitable_basket"
 
