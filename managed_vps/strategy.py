@@ -10,17 +10,30 @@ from __future__ import annotations
 from math import isfinite
 
 
-def balance_equity_entry_volume(balance: float, equity: float) -> float:
-    """Scale new Gold entries by the lower of balance/equity, in $5 steps.
+def balance_equity_entry_plan(balance_usd: float, equity_usd: float) -> tuple[float, int]:
+    """Return (lot size, max open Gold positions) for the lower USD account value.
 
-    Each full $5 of sizing capital adds 0.01 lots. Keep a 0.01-lot floor
-    for small positive accounts; MT5 broker volume rules still apply later.
+    Tiers are deliberately stepped and bounded to the user's requested schedule.
+    Above $500 the final tier remains in force until a new schedule is specified.
     """
-    capital = min(float(balance), float(equity))
-    if not isfinite(capital) or capital <= 0.0:
-        return 0.0
-    steps = max(1, int(capital / 5.0))
-    return round(steps * 0.01, 2)
+    balance = float(balance_usd)
+    equity = float(equity_usd)
+    if not isfinite(balance) or not isfinite(equity):
+        return 0.0, 0
+    capital = min(balance, equity)
+    if capital < 5.0:
+        return 0.0, 0
+    if capital <= 30.0:
+        return 0.01, 2
+    if capital <= 50.0:
+        return 0.02, 3
+    if capital <= 100.0:
+        return 0.03, 4
+    if capital <= 300.0:
+        return 0.04, 5
+    if capital < 400.0:
+        return 0.05, 6
+    return 0.06, 7
 from typing import Sequence
 
 
