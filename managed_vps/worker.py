@@ -13,7 +13,7 @@ from typing import Any
 
 import MetaTrader5 as mt5
 
-from .strategy import basket_exit_reason, direction_from_scores, market_scores
+from .strategy import basket_exit_reason, basket_profit_exit_allowed, direction_from_scores, market_scores
 
 MAGIC = 26112701
 DECISION_INTERVAL = 0.25
@@ -22,8 +22,8 @@ STOP_OUT_REENTRY_COOLDOWN = 15.0
 MAX_SPREAD_PRICE = 0.40
 MAX_SPREAD_ATR_RATIO = 0.40
 MAX_SLIPPAGE_POINTS = 25
-EMERGENCY_STOP_ATR = 2.00
-SCALP_TARGET_ATR = 1.20
+VIRTUAL_RISK_ATR = 2.00  # sizing/portfolio guard only; never attached as a broker SL
+MARGIN_LEVEL_EMERGENCY = 150.0
 TRAIL_DISTANCE_ATR = 0.65
 ENTRY_SPACING_ATR = 0.08
 TRAIL_ARM_USD = 0.10
@@ -514,9 +514,10 @@ class GoldScalperWorker:
         )
 
     def _calculate_volume(self, is_buy: bool, entry: float, stop: float) -> tuple[float, float]:
-        """Size from the user's saved risk setting; use broker minimum volume only
-        when a tighter, broker-valid protective stop can keep projected loss in budget.
-        Returns (volume, final_stop).
+        """Size each basket ticket against a virtual adverse-price envelope.
+
+        The returned price is used for risk sizing and MT5 OrderCheck only. It is
+        deliberately NOT attached to the opened position as a fixed SL or TP.
         """
         account = mt5.account_info()
         info = mt5.symbol_info(self.symbol)
@@ -551,7 +552,7 @@ class GoldScalperWorker:
 
         one_lot_loss = mt5.order_calc_profit(order_type, self.symbol, 1.0, entry, stop)
         if one_lot_loss is None or not math.isfinite(float(one_lot_loss)) or float(one_lot_loss) >= 0:
-            self.last_error = "Entry paused: broker could not calculate the protective-stop risk."
+            self.last_error = "Entry paused: broker could not calculate the virtual-risk calculation."
             return 0.0, stop
 
         requested = min(risk_cash / abs(float(one_lot_loss)), maximum)
@@ -583,7 +584,7 @@ class GoldScalperWorker:
                 point * 2.0,
             )
             planned_distance = abs(entry - stop)
-            # Never compress the planned ATR protection into a tiny stop just
+            # Never compress the planned virtual risk envelope into a tiny stop just
             # to force the broker minimum lot through. The minimum-lot fallback
             # must retain at least 75% of the planned distance and clear the
             # live spread plus the broker's stop/freeze constraints.
@@ -656,15 +657,15 @@ class GoldScalperWorker:
             self.last_market_scan.update({
                 "risk_budget_account": round(float(risk_cash), 6),
                 "risk_budget_usd": round(float(risk_cash_usd), 6),
-                "projected_stop_loss_account": round(loss_account, 6) if loss_account is not None else None,
-                "projected_stop_loss_usd": round(loss_usd, 6) if loss_usd is not None else None,
+                "projected_virtual_loss_account": round(loss_account, 6) if loss_account is not None else None,
+                "projected_virtual_loss_usd": round(loss_usd, 6) if loss_usd is not None else None,
                 "entry_price": round(float(entry), int(info.digits)),
                 "stop_loss_price": round(float(final_stop), int(info.digits)),
                 "volume_checked": float(volume),
             })
             self.last_error = (
                 "ENTRY BLOCKED BY RISK CALCULATION: volume={} {}, entry={:.{digits}f}, "
-                "SL={:.{digits}f}; MT5 projected stop loss={}{}; saved risk budget={}. "
+                "virtual risk price={:.{digits}f}; MT5 projected virtual adverse loss={}{}; saved risk budget={}. "
                 "No order was sent. Check broker contract size, quote precision and "
                 "the saved Risk Per Trade setting.".format(
                     volume, self.symbol, entry, final_stop, loss_text, loss_usd_text,
@@ -1080,46 +1081,49 @@ class GoldScalperWorker:
             if exit_reason:
                 labels = {
                     "close_profitable_basket":
-                        "basket reached positive net profit target",
+                        "combined basket reached its net scalp target",
                     "secure_basket_profit_on_reversal":
-                        "confirmed opposing signal; secure positive basket profit",
+                        "confirmed opposing signal; secure combined basket profit",
                     "secure_basket_profit_after_giveback":
-                        "basket profit protection after giveback",
+                        "combined basket profit protection after giveback",
                 }
                 reason = labels.get(exit_reason, exit_reason)
-                close_floor_by_ticket = {
-                    int(position.ticket): self._position_close_floor(position)
-                    for position in basket
-                }
-                for position in basket:
-                    # Only close this ticket when its own observed net P/L has
-                    # cleared the profit cushion. Keep red tickets under management.
-                    if self._position_net(position) >= close_floor_by_ticket[int(position.ticket)]:
+                total_close_floor = sum(
+                    self._position_close_floor(position) for position in basket
+                )
+                if basket_profit_exit_allowed(
+                    basket_net,
+                    total_close_floor,
+                    profit_target,
+                ):
+                    # Close the whole same-direction group together. This
+                    # prevents green tickets leaving isolated red leftovers.
+                    for position in list(basket):
                         self._close_position(position, reason)
 
-                remaining_tickets = {
-                    int(position.ticket) for position in self._managed_positions()
-                }
-                kept = [
-                    (position, age_seconds)
-                    for position, age_seconds in zip(basket, ages)
-                    if int(position.ticket) in remaining_tickets
-                ]
-                basket = [item[0] for item in kept]
-                ages = [item[1] for item in kept]
-                if not basket:
-                    self.peak_basket_profit.pop(side, None)
-                    continue
+                    remaining_side = [
+                        position for position in self._managed_positions()
+                        if (
+                            side == "BUY"
+                            and int(position.type) == int(mt5.POSITION_TYPE_BUY)
+                        ) or (
+                            side == "SELL"
+                            and int(position.type) == int(mt5.POSITION_TYPE_SELL)
+                        )
+                    ]
+                    if not remaining_side:
+                        self.peak_basket_profit.pop(side, None)
+                else:
+                    account = mt5.account_info()
+                    currency = account.currency if account is not None else ""
+                    self.last_error = (
+                        "Basket exit detected; waiting for combined net P/L to cover "
+                        "estimated closing costs: {:.2f} / {:.2f} {}."
+                    ).format(basket_net, total_close_floor, currency)
 
-            # Losing tickets stay open under their broker-side emergency SL.
-            # Trailing is allowed only after a cost-buffered profit stop is active.
-            for position, age_seconds in zip(basket, ages):
-                if age_seconds < 8.0:
-                    continue
-                net = self._position_net(position)
-                moved_to_be = self._move_to_break_even(position, net)
-                if moved_to_be:
-                    self._trail_position(position, atr, net)
+            # No fixed per-ticket SL/TP or broker-side break-even/trailing
+            # orders are used. The worker manages the full basket through
+            # net-profit, reversal and peak-giveback exits plus account guards.
 
     def _open_position(self, direction: int, atr: float) -> bool:
         if not self.session_active or self.session_target_hit or self.daily_loss_hit:
@@ -1246,36 +1250,46 @@ class GoldScalperWorker:
             self.last_error = "Entry blocked: no remaining position or daily trade slots."
             return False
 
-        # Calculate remaining daily loss capacity in the account currency.
-        # Include current floating/realized P/L and the worst-case loss to
-        # each existing broker stop before allowing another basket order.
+        # Reserve daily risk for existing basket tickets using the same
+        # virtual adverse-price envelope. Position.sl is intentionally zero.
         daily_net, day_start_balance = self._daily_pnl()
         daily_loss_limit = (
             day_start_balance
             * float(self.risk["max_daily_loss_percent"]) / 100.0
         )
         remaining_daily_risk = max(0.0, daily_loss_limit + daily_net)
+        risk_info = mt5.symbol_info(self.symbol)
+        risk_tick = mt5.symbol_info_tick(self.symbol)
+        risk_gap = 0.0
+        if risk_info is not None and risk_tick is not None:
+            risk_point = float(risk_info.point or 0.0)
+            risk_spread = max(0.0, float(risk_tick.ask) - float(risk_tick.bid))
+            risk_gap = max(
+                float(risk_info.trade_stops_level or 0) * risk_point * 1.5,
+                float(getattr(risk_info, "trade_freeze_level", 0) or 0) * risk_point,
+                risk_point * 2.0,
+            ) + risk_spread
+        virtual_distance = max(atr * VIRTUAL_RISK_ATR, risk_gap)
         for position in managed:
-            if float(getattr(position, "sl", 0.0) or 0.0) <= 0:
-                remaining_daily_risk = 0.0
-                break
-            close_type = (
-                mt5.ORDER_TYPE_SELL
-                if int(position.type) == int(mt5.POSITION_TYPE_BUY)
-                else mt5.ORDER_TYPE_BUY
+            position_is_buy = int(position.type) == int(mt5.POSITION_TYPE_BUY)
+            virtual_exit = (
+                float(position.price_open) - virtual_distance
+                if position_is_buy
+                else float(position.price_open) + virtual_distance
             )
-            stop_loss = mt5.order_calc_profit(
+            close_type = mt5.ORDER_TYPE_SELL if position_is_buy else mt5.ORDER_TYPE_BUY
+            virtual_loss = mt5.order_calc_profit(
                 close_type,
                 self.symbol,
                 float(position.volume),
                 float(position.price_open),
-                float(position.sl),
+                virtual_exit,
             )
-            if stop_loss is None:
+            if virtual_loss is None or not math.isfinite(float(virtual_loss)):
                 remaining_daily_risk = 0.0
                 break
-            if float(stop_loss) < 0:
-                remaining_daily_risk -= abs(float(stop_loss))
+            if float(virtual_loss) < 0:
+                remaining_daily_risk -= abs(float(virtual_loss))
         remaining_daily_risk = max(0.0, remaining_daily_risk)
 
         order_type = mt5.ORDER_TYPE_BUY if is_buy else mt5.ORDER_TYPE_SELL
@@ -1308,32 +1322,23 @@ class GoldScalperWorker:
                 float(getattr(live_info, "trade_freeze_level", 0) or 0) * point,
                 point * 2.0,
             )
-            # SL is measured from the entry fill (Ask for BUY, Bid for SELL).
-            # Include the spread so the opposite executable quote cannot
-            # sit immediately on the initial protective stop.
-            minimum_executable_stop_distance = live_spread + broker_gap
-            stop_distance = max(
-                atr * EMERGENCY_STOP_ATR,
-                minimum_executable_stop_distance,
+            # A virtual adverse-price envelope sizes the lot and reserves
+            # portfolio risk. It is not attached to the broker position.
+            virtual_risk_distance = max(
+                atr * VIRTUAL_RISK_ATR,
+                live_spread + broker_gap,
             )
-            target_distance = max(
-                atr * SCALP_TARGET_ATR,
-                live_spread * 2.0,
-                broker_gap,
-            )
-            stop = round(
-                entry - stop_distance if is_buy else entry + stop_distance,
+            virtual_risk_price = round(
+                entry - virtual_risk_distance if is_buy else entry + virtual_risk_distance,
                 digits,
             )
-            take_profit = round(
-                entry + target_distance if is_buy else entry - target_distance,
-                digits,
-            )
-            if stop <= 0:
-                self.last_error = "Basket entry blocked: calculated protective stop is invalid."
+            if virtual_risk_price <= 0:
+                self.last_error = "Basket entry blocked: virtual risk envelope is invalid."
                 break
 
-            volume, stop = self._calculate_volume(is_buy, entry, stop)
+            volume, virtual_risk_price = self._calculate_volume(
+                is_buy, entry, virtual_risk_price
+            )
             if volume <= 0:
                 if not self.last_error:
                     self.last_error = (
@@ -1352,7 +1357,7 @@ class GoldScalperWorker:
             ):
                 self.last_error = (
                     "Basket entry blocked: broker could not verify the "
-                    "projected stop-loss amount."
+                    "projected virtual adverse-loss amount."
                 )
                 break
 
@@ -1372,8 +1377,10 @@ class GoldScalperWorker:
                 )
                 break
 
+            # Deliberately send no fixed stop-loss and no fixed take-profit.
+            # Basket profit exits and account-level emergency guards manage it.
             result = self._send_market_order(
-                is_buy, volume, stop, take_profit
+                is_buy, volume, 0.0, 0.0
             )
             if result is None or int(result.retcode) not in (
                 int(mt5.TRADE_RETCODE_DONE),
@@ -1483,18 +1490,29 @@ class GoldScalperWorker:
             self.daily_loss_hit = True
             self.session_active = False
             self.session_stop_reason = (
-                "Daily loss protection stopped new entries: today's LM AUTO TRADER "
-                "loss is {:.2f}; configured daily loss limit is {:.2f}. "
-                "The lock remains until the next broker day.".format(
+                "Daily loss guard reached: today's LM AUTO TRADER net loss is "
+                "{:.2f}; configured limit is {:.2f}. The managed basket is "
+                "being flattened and new entries are locked until the next broker day.".format(
                     abs(min(0.0, daily_net)), max_loss
                 )
             )
             self.last_error = self.session_stop_reason
-        if self.daily_loss_hit:
-            # Lock new entries at the daily limit. Do not force-close losing
-            # positions; they remain under broker-side emergency SL and
-            # profit-first management.
-            pass
+            self._close_all("daily loss emergency basket flatten")
+
+        account = mt5.account_info()
+        if account is not None and float(getattr(account, "margin", 0.0) or 0.0) > 0:
+            margin_level = float(account.equity) / float(account.margin) * 100.0
+            self.last_market_scan["margin_level_percent"] = round(margin_level, 2)
+            if margin_level <= MARGIN_LEVEL_EMERGENCY and self._managed_positions():
+                self.daily_loss_hit = True
+                self.session_active = False
+                self.session_stop_reason = (
+                    "Emergency margin protection activated at {:.2f}% margin level. "
+                    "Managed basket positions are being flattened; new entries are "
+                    "locked until the next broker day.".format(margin_level)
+                )
+                self.last_error = self.session_stop_reason
+                self._close_all("emergency margin protection")
 
         if self.session_target_hit:
             self.session_active = False
