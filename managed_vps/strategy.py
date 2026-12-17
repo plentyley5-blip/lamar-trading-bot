@@ -7,7 +7,8 @@ input, not a slow hard gate.
 """
 from __future__ import annotations
 
-from math import isfinite
+from math import ceil, isfinite
+from typing import Sequence
 
 
 def balance_equity_entry_plan(balance_usd: float, equity_usd: float) -> tuple[float, int]:
@@ -34,7 +35,17 @@ def balance_equity_entry_plan(balance_usd: float, equity_usd: float) -> tuple[fl
     if capital < 400.0:
         return 0.05, 6
     return 0.06, 7
-from typing import Sequence
+
+def account_tier_slots_used(open_positions: int, open_volume: float, entry_volume: float) -> int:
+    """Count occupied account-tier entry slots on both hedging and netting MT5 accounts."""
+    positions = max(0, int(open_positions))
+    volume = max(0.0, float(open_volume))
+    unit = float(entry_volume)
+    if not isfinite(volume) or not isfinite(unit) or unit <= 0.0:
+        return positions
+    volume_slots = ceil(max(0.0, volume - 1e-12) / unit) if volume > 0.0 else 0
+    return max(positions, volume_slots)
+
 
 
 def _ema(values: Sequence[float], period: int) -> list[float]:
