@@ -117,11 +117,11 @@ class ManagedGoldBasketLifecycleTests(unittest.TestCase):
         )
         self.assertEqual(result, "")
 
-    def test_small_positive_combined_net_profit_closes_the_whole_basket(self):
+    def test_small_positive_combined_net_profit_closes_when_followthrough_fades(self):
         result = basket_exit_reason(
             "SELL", 3.0, 0.15, 0.20, 55, 60, 0.0, 0.50
         )
-        self.assertEqual(result, "close_profitable_basket")
+        self.assertEqual(result, "secure_basket_profit_on_weak_followthrough")
 
     def test_positive_basket_closes_on_confirmed_reversal_even_below_target(self):
         result = basket_exit_reason(
