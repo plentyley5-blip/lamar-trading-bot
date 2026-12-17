@@ -199,14 +199,8 @@ def position_exit_reason(
     ):
         return "secure_profit_after_giveback"
 
-    if (
-        age >= POSITION_INVALIDATION_SECONDS
-        and reversed_signal
-        and net <= 0.0
-        and adverse >= POSITION_INVALIDATION_ATR
-    ):
-        return "close_invalidated_position"
-
+    # An opposite signal while the trade is red is not a market-close
+    # instruction. The worker keeps managing it toward a protected exit.
     return ""
 
 
@@ -266,14 +260,8 @@ def basket_exit_reason(
     ):
         return "secure_basket_profit_after_giveback"
 
-    if (
-        age >= BASKET_LOSS_INVALIDATION_SECONDS
-        and reversed_signal
-        and net <= 0.0
-        and adverse >= BASKET_LOSS_INVALIDATION_ATR
-    ):
-        return "close_invalidated_losing_basket"
-
+    # An opposite signal while the basket is red is not a market-close
+    # instruction. Broker-side emergency SL remains the final loss boundary.
     return ""
 
 def reversal_from_scores(
