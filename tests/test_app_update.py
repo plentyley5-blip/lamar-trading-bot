@@ -1,8 +1,7 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import handlers.app_update as app_update
-import api.lm_push  # Ensure api.lm_push exists for the notification-helper patch below.
 from handlers.app_update import (
     PACKAGE_NAME,
     public_manifest,
@@ -85,10 +84,13 @@ class AppUpdateValidationTests(unittest.TestCase):
         self.assertTrue(manifest["force_update"])
 
 
-    @patch("api.lm_push.notify_user_ids")
     @patch("handlers.app_update._active_user_ids", return_value=["user-1", "user-2"])
-    def test_update_push_has_android_update_center_contract(self, active_users, send_push):
-        send_push.return_value = {"sent": 2, "failed": 0, "failure_types": {}}
+    def test_update_push_has_android_update_center_contract(self, active_users):
+        from types import ModuleType
+
+        send_push = Mock(return_value={"sent": 2, "failed": 0, "failure_types": {}})
+        fake_push_module = ModuleType("api.lm_push")
+        fake_push_module.notify_user_ids = send_push
         row = {
             "package_name": PACKAGE_NAME,
             "version_code": 13,
@@ -97,7 +99,8 @@ class AppUpdateValidationTests(unittest.TestCase):
             "force_update": True,
         }
 
-        result = app_update._notify_release(row)
+        with patch.dict("sys.modules", {"api.lm_push": fake_push_module}):
+            result = app_update._notify_release(row)
 
         self.assertEqual(result["registered_users"], 2)
         self.assertEqual(result["devices_sent"], 2)
