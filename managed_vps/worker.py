@@ -13,13 +13,18 @@ from typing import Any
 
 import MetaTrader5 as mt5
 
-from .strategy import basket_exit_reason, basket_profit_exit_allowed, direction_from_scores, market_scores
+from .strategy import (
+    balance_equity_entry_volume,
+    basket_exit_reason,
+    basket_profit_exit_allowed,
+    direction_from_scores,
+    market_scores,
+)
 
 MAGIC = 26112701
 DECISION_INTERVAL = 0.25
 REENTRY_COOLDOWN = 2.0
 MAX_SLIPPAGE_POINTS = 25
-FIXED_ENTRY_VOLUME = 0.03  # mirrors the visible per-ticket size in the supplied reference video
 
 
 def _as_dict(value: Any) -> dict:
@@ -439,16 +444,29 @@ class GoldScalperWorker:
             flush=True,
         )
 
-    def _calculate_volume(self, is_buy: bool, entry: float, stop: float) -> tuple[float, float]:
-        """Return the reference scalper's fixed entry size, rounded to broker volume rules.
+    def _calculate_volume(self, is_buy: bool, entry: float, stop: float, account=None) -> tuple[float, float]:
+        """Scale each new entry from current balance and equity, then obey broker volume rules.
 
-        No virtual stop, per-trade risk budget, projected-loss calculation,
-        OrderCheck, or application-side margin reserve is used. MT5 order_send
-        remains the final authority and may reject an order under broker rules.
+        Sizing capital is the lower of balance and equity. Each full $5 adds
+        0.01 lots, with a 0.01-lot floor for small positive accounts. No virtual
+        stop, per-trade risk budget, margin pre-check or app-side lot ceiling
+        is used. MT5 order_send remains the final authority on acceptance.
         """
         info = mt5.symbol_info(self.symbol)
         if info is None:
             self.last_error = "Entry unavailable: broker Gold contract details are unavailable."
+            return 0.0, 0.0
+
+        account = account or mt5.account_info()
+        if account is None:
+            self.last_error = "Entry unavailable: MT5 account balance/equity is unavailable."
+            return 0.0, 0.0
+
+        balance = float(getattr(account, "balance", 0.0) or 0.0)
+        equity = float(getattr(account, "equity", 0.0) or 0.0)
+        requested = balance_equity_entry_volume(balance, equity)
+        if requested <= 0.0:
+            self.last_error = "Entry unavailable: account balance/equity is not positive."
             return 0.0, 0.0
 
         step = float(getattr(info, "volume_step", 0.0) or 0.0)
@@ -458,8 +476,8 @@ class GoldScalperWorker:
             self.last_error = "Entry unavailable: broker returned invalid Gold volume rules."
             return 0.0, 0.0
 
-        requested = min(max(FIXED_ENTRY_VOLUME, minimum), maximum)
-        volume = math.ceil((requested - 1e-12) / step) * step
+        broker_requested = min(max(requested, minimum), maximum)
+        volume = math.ceil((broker_requested - 1e-12) / step) * step
         digits = max(0, min(8, len(str(step).split(".")[-1].rstrip("0"))))
         volume = round(volume, digits)
 
@@ -468,12 +486,15 @@ class GoldScalperWorker:
         if volume < minimum - 1e-9 or volume > maximum + 1e-9:
             self.last_error = (
                 "Entry unavailable: broker volume range cannot accommodate the "
-                "configured {}-lot scalper entry.".format(FIXED_ENTRY_VOLUME)
+                "balance/equity-based {:.2f}-lot entry.".format(requested)
             )
             return 0.0, 0.0
 
         self.last_market_scan.update({
-            "entry_volume_requested": FIXED_ENTRY_VOLUME,
+            "entry_sizing_balance": balance,
+            "entry_sizing_equity": equity,
+            "entry_sizing_capital": min(balance, equity),
+            "entry_volume_requested": requested,
             "entry_volume_submitted": volume,
             "entry_volume_minimum": minimum,
             "entry_volume_step": step,
@@ -686,7 +707,7 @@ class GoldScalperWorker:
             # net scalp or a confirmed reversal.
 
     def _open_position(self, direction: int, atr: float) -> bool:
-        """Add one fixed-size order to the active directional basket.
+        """Add one balance/equity-sized order to the active directional basket.
 
         Application-side risk budgets, daily-loss locks, spread filters,
         position/trade caps, virtual-stop sizing and margin pre-checks are
@@ -755,6 +776,7 @@ class GoldScalperWorker:
             is_buy=is_buy,
             entry=float(tick.ask if is_buy else tick.bid),
             stop=0.0,
+            account=account,
         )
         if volume <= 0:
             return False
