@@ -111,31 +111,31 @@ class ManagedGoldBasketLifecycleTests(unittest.TestCase):
         )
         self.assertEqual(result, "")
 
-    def test_basket_waits_until_newest_position_has_held_fifteen_seconds(self):
+    def test_basket_waits_until_newest_position_has_held_three_seconds(self):
         result = basket_exit_reason(
-            "SELL", 14.99, 10.0, 10.0, 50, 80, 0.0, 0.50
+            "SELL", 2.99, 10.0, 10.0, 50, 80, 0.0, 0.10
         )
         self.assertEqual(result, "")
 
     def test_small_positive_combined_net_profit_closes_the_whole_basket(self):
         result = basket_exit_reason(
-            "SELL", 15.0, 0.60, 0.80, 55, 60, 0.0, 0.50
+            "SELL", 3.0, 0.15, 0.20, 55, 60, 0.0, 0.10
         )
         self.assertEqual(result, "close_profitable_basket")
 
     def test_positive_basket_closes_on_confirmed_reversal_even_below_target(self):
         result = basket_exit_reason(
-            "SELL", 15.0, 0.20, 0.40, 80, 50, 0.0, 0.50
+            "SELL", 3.0, 0.20, 0.40, 80, 50, 0.0, 0.10
         )
         self.assertEqual(result, "secure_basket_profit_on_reversal")
 
-    def test_losing_basket_waits_for_twenty_five_seconds_and_sustained_adverse_drift(self):
+    def test_losing_basket_waits_for_six_seconds_and_sustained_adverse_drift(self):
         early = basket_exit_reason(
-            "SELL", 24.99, -1.0, 0.0, 80, 50, 0.80, 0.50,
+            "SELL", 5.99, -1.0, 0.0, 80, 50, 0.80, 0.10,
             confirmed_direction=1,
         )
         small_adverse_move = basket_exit_reason(
-            "SELL", 30.0, -1.0, 0.0, 80, 50, 0.34, 0.50,
+            "SELL", 30.0, -1.0, 0.0, 80, 50, 0.24, 0.10,
             confirmed_direction=1,
         )
         self.assertEqual(early, "")
