@@ -270,6 +270,44 @@ class ProfitFirstExitTests(unittest.TestCase):
             minimum_profit=0.10,
         ))
 
+    def test_small_profit_is_armed_and_protected_after_a_twenty_five_percent_giveback(self):
+        result = basket_exit_reason(
+            side="BUY",
+            age_seconds=15.0,
+            net_profit=0.15,
+            peak_profit=0.20,
+            buy_score=70,
+            sell_score=48,
+            adverse_move_atr=0.0,
+            profit_target=0.50,
+        )
+        self.assertEqual(result, "secure_basket_profit_after_giveback")
+
+    def test_small_profit_lock_does_not_arm_below_ten_cent_peak(self):
+        result = basket_exit_reason(
+            side="BUY",
+            age_seconds=30.0,
+            net_profit=0.06,
+            peak_profit=0.09,
+            buy_score=70,
+            sell_score=48,
+            adverse_move_atr=0.0,
+            profit_target=0.50,
+        )
+        self.assertEqual(result, "")
+
+    def test_small_profit_close_must_cover_costs_and_ten_cent_floor(self):
+        self.assertTrue(basket_profit_exit_allowed(
+            net_profit=0.15,
+            estimated_close_costs=0.04,
+            minimum_profit=0.10,
+        ))
+        self.assertFalse(basket_profit_exit_allowed(
+            net_profit=0.09,
+            estimated_close_costs=0.04,
+            minimum_profit=0.10,
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()

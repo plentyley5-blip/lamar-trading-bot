@@ -314,7 +314,8 @@ def position_exit_reason(
 BASKET_MIN_HOLD_SECONDS = 15.0
 BASKET_LOSS_INVALIDATION_SECONDS = 25.0
 BASKET_LOSS_INVALIDATION_ATR = 0.35
-BASKET_PROFIT_GIVEBACK_FRACTION = 0.40
+BASKET_PROFIT_GIVEBACK_FRACTION = 0.25
+BASKET_PROFIT_LOCK_TRIGGER = 0.10
 
 EXIT_TREND_LOOKBACK_SECONDS = 5.0
 EXIT_TREND_MIN_MOVE_ATR = 0.05
@@ -390,8 +391,12 @@ def basket_exit_reason(
     if reversed_signal and net > 0.0:
         return "secure_basket_profit_on_reversal"
 
+    # Arm protection as soon as the basket has earned a small net gain,
+    # not only after it has reached the larger full scalp target. Once armed,
+    # protect at least 75% of the peak by closing after a 25% giveback.
+    lock_trigger = min(target, BASKET_PROFIT_LOCK_TRIGGER) if target > 0.0 else BASKET_PROFIT_LOCK_TRIGGER
     if (
-        peak >= target
+        peak >= lock_trigger
         and net > 0.0
         and net <= peak * (1.0 - BASKET_PROFIT_GIVEBACK_FRACTION)
     ):

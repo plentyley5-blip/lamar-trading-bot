@@ -687,14 +687,16 @@ class GoldScalperWorker:
                         adverse_distance / atr,
                     )
 
-            # Scale the net basket target with total managed volume instead
-            # of closing for a few cents. Target is USD 0.50 per 0.01 lot,
-            # converted into the broker account currency and checked against
-            # aggregate net P/L and estimated closing costs.
+            # Keep the normal scalp target, but arm a separate small-profit
+            # protection floor much earlier. Both values scale with basket
+            # volume and are converted to the account currency.
             basket_volume = sum(max(0.0, float(item.volume)) for item in basket)
             target_usd = max(0.50, basket_volume * 50.0)
+            lock_usd = max(0.10, basket_volume * 10.0)
             target = self._usd_to_account(target_usd)
+            lock_target = self._usd_to_account(lock_usd)
             profit_target = float(target) if target is not None else 0.0
+            profit_lock_floor = float(lock_target) if lock_target is not None else float("inf")
             exit_reason = basket_exit_reason(
                 side=side,
                 age_seconds=youngest_age,
@@ -723,10 +725,19 @@ class GoldScalperWorker:
                     self._position_close_floor(position) for position in basket
                 )
                 force_loss_cut = exit_reason == "close_losing_basket_on_confirmed_reversal"
+                # A full target exit still requires the full scalp target.
+                # Reversal/giveback protection may bank a smaller gain, but
+                # only after net P/L covers estimated close costs and the
+                # volume-scaled small-profit floor.
+                required_profit = (
+                    profit_target
+                    if exit_reason == "close_profitable_basket"
+                    else profit_lock_floor
+                )
                 can_close = force_loss_cut or basket_profit_exit_allowed(
                     basket_net,
                     total_close_floor,
-                    profit_target,
+                    required_profit,
                 )
                 if can_close:
                     # A sustained adverse-drift loss cut is the one deliberate
@@ -761,9 +772,9 @@ class GoldScalperWorker:
                     account = mt5.account_info()
                     currency = account.currency if account is not None else ""
                     self.last_error = (
-                        "Basket exit detected; waiting for combined net P/L to cover "
-                        "estimated closing costs: {:.2f} / {:.2f} {}."
-                    ).format(basket_net, total_close_floor, currency)
+                        "Basket profit protection is armed; waiting for net P/L to cover "
+                        "the required profit/cost floor: {:.2f} / {:.2f} {}."
+                    ).format(basket_net, max(total_close_floor, required_profit), currency)
 
             # No per-ticket SL/TP is attached. Red baskets normally wait for
             # recovery, but a confirmed, aged, adverse M1 reversal cuts the
