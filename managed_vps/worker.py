@@ -270,7 +270,7 @@ class GoldScalperWorker:
                 },
                 "message": (
                     "Basket settings saved. New entries use the configured M1 signal, "
-                    "one-basket limit, basket TP/SL and selected lot-sizing mode."
+                    "one-basket limit and selected lot-sizing mode; dynamic exits are active."
                 ),
             }}
         if action == "start":
@@ -647,10 +647,8 @@ class GoldScalperWorker:
                     adverse_move_atr = adverse_distance / atr
 
             basket_volume = sum(max(0.0, float(item.volume)) for item in basket)
-            target = self._usd_to_account(max(0.50, basket_volume * 50.0))
-            lock_target = self._usd_to_account(max(0.10, basket_volume * 10.0))
-            profit_target = float(target) if target is not None else 0.0
-            profit_lock_floor = float(lock_target) if lock_target is not None else float("inf")
+            lock_target = self._usd_to_account(0.10)
+            profit_lock_floor = float(lock_target) if lock_target is not None else 0.10
 
             exit_reason = basket_exit_reason(
                 side=side,
