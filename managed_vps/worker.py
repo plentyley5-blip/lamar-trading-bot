@@ -112,24 +112,34 @@ class GoldScalperWorker:
     def _connect(self):
         login = int(self.account["account_login"])
         server = str(self.account["broker_server"])
-        print("LM MT5 WORKER STARTUP: connecting through the authenticated MT5 installation", flush=True)
-        # Attach to the already authenticated broker terminal in the desktop session.
-        # The connector deliberately does not launch a fresh portable terminal copy.
+        print(
+            "LM MT5 WORKER STARTUP: attaching to the already authenticated MT5 desktop session",
+            flush=True,
+        )
+        # The installed terminal has already been logged in by the Windows user.
+        # Do not pass login/password/server here: doing so forces a second broker
+        # authentication and can fail with MT5 error -6 even while the terminal
+        # is connected. The account returned by account_info() is checked against
+        # the requested login and exact server immediately below before trading.
         terminal_path = self.terminal_path.replace(chr(92), "/")
         ok = mt5.initialize(
             path=terminal_path,
-            login=login,
-            password=self.password,
-            server=server,
             timeout=40000,
             portable=False,
         )
         if not ok:
             code, detail = mt5.last_error()
-            print("LM MT5 WORKER STARTUP: initialize failed: {} {}".format(code, detail), flush=True)
-            raise RuntimeError("MT5 initialize failed ({}): {}".format(code, detail))
+            print("LM MT5 WORKER STARTUP: attach failed: {} {}".format(code, detail), flush=True)
+            raise RuntimeError(
+                "MT5 attach failed ({}): {}. Log into the selected account in the MT5 desktop terminal, then reconnect.".format(
+                    code, detail
+                )
+            )
 
-        print("LM MT5 WORKER STARTUP: terminal initialize returned success; reading authenticated account", flush=True)
+        print(
+            "LM MT5 WORKER STARTUP: attached successfully; verifying active account identity",
+            flush=True,
+        )
         info = mt5.account_info()
         if info is None:
             code, detail = mt5.last_error()
