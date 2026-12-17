@@ -48,13 +48,21 @@ class ManagedVpsSettingsTests(unittest.TestCase):
             {"max_daily_loss_percent": 5.01},
             {"max_open_positions": 11},
             {"max_trades_per_day": 51},
-            {"max_lot": 0.51},
+            {"max_lot": 5.01},
             {"profit_target_usd": 4.99},
         ]
         for body in invalid:
             with self.subTest(body=body):
                 with self.assertRaises(ValueError):
                     validate_risk_settings(body)
+
+    def test_lot_ceiling_supports_scaled_gold_entries(self):
+        for maximum in (0.51, 1.0, 2.5, 5.0):
+            with self.subTest(max_lot=maximum):
+                self.assertEqual(
+                    validate_risk_settings({"max_lot": maximum})["max_lot"],
+                    maximum,
+                )
 
     def test_fractional_position_count_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -130,11 +138,11 @@ class ManagedGoldBasketLifecycleTests(unittest.TestCase):
         self.assertEqual(early, "")
         self.assertEqual(small_adverse_move, "")
 
-    def test_invalidated_losing_basket_closes_after_ten_seconds(self):
+    def test_losing_basket_does_not_close_on_reversal(self):
         result = basket_exit_reason(
             "SELL", 10.0, -1.0, 0.0, 80, 50, 0.20, 0.10
         )
-        self.assertEqual(result, "close_invalidated_losing_basket")
+        self.assertEqual(result, "")
 
     def test_basket_protects_positive_profit_after_giveback(self):
         result = basket_exit_reason(
