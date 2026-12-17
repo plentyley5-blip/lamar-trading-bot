@@ -187,8 +187,8 @@ def direction_from_tick_delta(tick_delta: float) -> int:
 def direction_from_scores(
     buy_score: int,
     sell_score: int,
-    minimum_entry_score: int = 64,
-    minimum_advantage: int = 12,
+    minimum_entry_score: int = 60,
+    minimum_advantage: int = 8,
 ) -> int:
     """Return BUY/SELL only when M1/M5 impulse scores show a meaningful edge."""
     if buy_score >= minimum_entry_score and buy_score - sell_score >= minimum_advantage:
