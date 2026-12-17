@@ -15,6 +15,8 @@ import MetaTrader5 as mt5
 
 from .settings import validate_risk_settings
 from .strategy import (
+    basket_exit_reason,
+    basket_profit_exit_allowed,
     configurable_basket_exit_reason,
     lot_size_for_balance,
     market_scores,
@@ -592,6 +594,107 @@ class GoldScalperWorker:
         balance = float(getattr(account, "balance", 0.0) or 0.0)
         return balance if math.isfinite(balance) and balance > 0 else 0.0
 
+    def _manage_legacy_positions(
+        self,
+        positions,
+        buy_score: int,
+        sell_score: int,
+        atr: float,
+        confirmed_direction: int,
+    ):
+        """Keep the pre-basket rules for tickets opened before LMB balance tags existed."""
+        grouped = {"BUY": [], "SELL": []}
+        for position in positions:
+            side = "BUY" if int(position.type) == int(mt5.POSITION_TYPE_BUY) else "SELL"
+            grouped[side].append(position)
+
+        tick = mt5.symbol_info_tick(self.symbol)
+        now_epoch = time.time()
+        for side, basket in grouped.items():
+            if not basket:
+                continue
+            basket_net = sum(self._position_net(item) for item in basket)
+            peak = max(float(self.peak_basket_profit.get(side, basket_net)), basket_net)
+            self.peak_basket_profit[side] = peak
+            ages = [
+                max(0.0, now_epoch - float(getattr(item, "time", now_epoch)))
+                for item in basket
+            ]
+            youngest_age = min(ages) if ages else 0.0
+
+            adverse_move_atr = 0.0
+            if tick is not None and atr > 0:
+                basket_volume = sum(max(0.0, float(item.volume)) for item in basket)
+                if basket_volume > 0:
+                    weighted_entry = sum(
+                        float(item.price_open) * max(0.0, float(item.volume))
+                        for item in basket
+                    ) / basket_volume
+                    executable = float(tick.bid if side == "BUY" else tick.ask)
+                    adverse_distance = (
+                        max(0.0, weighted_entry - executable)
+                        if side == "BUY"
+                        else max(0.0, executable - weighted_entry)
+                    )
+                    adverse_move_atr = adverse_distance / atr
+
+            basket_volume = sum(max(0.0, float(item.volume)) for item in basket)
+            target = self._usd_to_account(max(0.50, basket_volume * 50.0))
+            lock_target = self._usd_to_account(max(0.10, basket_volume * 10.0))
+            profit_target = float(target) if target is not None else 0.0
+            profit_lock_floor = float(lock_target) if lock_target is not None else float("inf")
+
+            exit_reason = basket_exit_reason(
+                side=side,
+                age_seconds=youngest_age,
+                net_profit=basket_net,
+                peak_profit=peak,
+                buy_score=buy_score,
+                sell_score=sell_score,
+                adverse_move_atr=adverse_move_atr,
+                profit_target=profit_target,
+                confirmed_direction=confirmed_direction,
+            )
+            if not exit_reason:
+                continue
+
+            total_close_floor = sum(self._position_close_floor(item) for item in basket)
+            force_loss_cut = exit_reason.startswith("close_losing_basket_")
+            required_profit = (
+                profit_target if exit_reason == "close_profitable_basket"
+                else profit_lock_floor
+            )
+            if not force_loss_cut and not basket_profit_exit_allowed(
+                basket_net, total_close_floor, required_profit
+            ):
+                continue
+
+            labels = {
+                "close_profitable_basket": "legacy basket reached its combined scalp target",
+                "secure_basket_profit_on_weak_followthrough": "legacy basket follow-through faded; securing its net profit",
+                "secure_basket_profit_after_giveback": "legacy basket profit protection after giveback",
+                "close_losing_basket_on_confirmed_reversal": "legacy basket confirmed adverse reversal; cutting the loss",
+                "close_losing_basket_hard_stop": "legacy basket ATR hard stop reached",
+            }
+            reason = labels.get(exit_reason, exit_reason)
+            for position in list(basket):
+                self._close_position(position, reason)
+            remaining_side = [
+                position for position in self._managed_positions()
+                if (
+                    side == "BUY" and int(position.type) == int(mt5.POSITION_TYPE_BUY)
+                ) or (
+                    side == "SELL" and int(position.type) == int(mt5.POSITION_TYPE_SELL)
+                )
+            ]
+            if not remaining_side:
+                self.peak_basket_profit.pop(side, None)
+            elif force_loss_cut:
+                self.last_error = (
+                    "Legacy {} basket closure is incomplete. No new basket will open "
+                    "until the old positions are closed."
+                ).format(side)
+
     def _manage_positions(
         self,
         buy_score: int,
@@ -605,6 +708,19 @@ class GoldScalperWorker:
         for ticket in list(self.entry_commission_cache):
             if ticket not in active_tickets:
                 self.entry_commission_cache.pop(ticket, None)
+
+        # Older tickets lack the LMB:<opening-balance>:<basket-id> tag. Keep
+        # their original exit model until they are flat; never infer their
+        # opening balance from today's balance and apply new percentage rules.
+        has_legacy_tickets = any(
+            not str(getattr(position, "comment", "") or "").startswith("LMB:")
+            for position in positions
+        )
+        if positions and has_legacy_tickets:
+            self._manage_legacy_positions(
+                positions, buy_score, sell_score, atr, confirmed_direction=current_signal
+            )
+            return
 
         grouped = {"BUY": [], "SELL": []}
         for position in positions:
