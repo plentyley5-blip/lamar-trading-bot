@@ -903,27 +903,10 @@ class GoldScalperWorker:
             self.last_error = "Basket re-entry pause: {:.1f}s remaining.".format(cooldown_left)
             return False
 
+        # Application-level spread and trading-hours vetoes are intentionally disabled.
+        # Record the live spread for diagnostics only; MT5/broker decides order acceptance.
         point = float(getattr(info, "point", 0.0) or 0.0)
         spread_points = (float(tick.ask) - float(tick.bid)) / point if point > 0 else float("inf")
-        spread_limit = int(self.risk["spread_filter_points"])
-        if not math.isfinite(spread_points) or spread_points > spread_limit:
-            self.last_error = "Basket entry blocked: spread {:.1f} points exceeds the {}-point limit.".format(
-                spread_points, spread_limit
-            )
-            return False
-
-        local_hour = datetime.now().astimezone().hour
-        if not within_trading_hours(
-            local_hour,
-            bool(self.risk["trading_hours_enabled"]),
-            int(self.risk["trading_start_hour"]),
-            int(self.risk["trading_stop_hour"]),
-        ):
-            self.last_error = (
-                "Basket entry blocked by trading-hours filter. VPS local time is {:02d}:00; "
-                "allowed window is {:02d}:00–{:02d}:00."
-            ).format(local_hour, int(self.risk["trading_start_hour"]), int(self.risk["trading_stop_hour"]))
-            return False
 
         trade_mode = int(getattr(info, "trade_mode", 0))
         disabled = int(getattr(mt5, "SYMBOL_TRADE_MODE_DISABLED", 0))
@@ -951,24 +934,8 @@ class GoldScalperWorker:
             return False
 
         order_count = int(self.risk["basket_order_count"])
-        order_type = mt5.ORDER_TYPE_BUY if is_buy else mt5.ORDER_TYPE_SELL
-        estimated_margin = mt5.order_calc_margin(
-            order_type,
-            self.symbol,
-            volume,
-            float(tick.ask if is_buy else tick.bid),
-        )
-        free_margin = float(getattr(account, "margin_free", 0.0) or 0.0)
-        if estimated_margin is None or not math.isfinite(float(estimated_margin)) or float(estimated_margin) <= 0.0:
-            self.last_error = "Basket entry blocked: MT5 could not calculate required margin for one ticket."
-            return False
-        total_basket_margin = float(estimated_margin) * order_count
-        if free_margin <= 0.0 or total_basket_margin > free_margin * 0.90:
-            self.last_error = (
-                "Basket entry blocked before sending orders: {} x {:.2f} lots need about {:.2f} "
-                "account-currency margin; available free margin is {:.2f}. A 10% margin reserve is kept."
-            ).format(order_count, volume, total_basket_margin, free_margin)
-            return False
+        # Do not pre-calculate margin or apply an application-side reserve.
+        # Submit each configured ticket and let MT5/the broker accept or reject it.
 
         reference_balance = float(account.balance)
         basket_tag = int(time.time()) % 100000000
@@ -1176,13 +1143,10 @@ class GoldScalperWorker:
         direction = score_direction if score_direction else ema_rsi_direction
 
         signal_bar = int(m1_raw[-1]["time"])
-        allowed_hours = within_trading_hours(
-            datetime.now().astimezone().hour,
-            bool(self.risk["trading_hours_enabled"]),
-            int(self.risk["trading_start_hour"]),
-            int(self.risk["trading_stop_hour"]),
-        )
-        spread_allowed = math.isfinite(spread_points) and spread_points <= int(self.risk["spread_filter_points"])
+        # Entry availability is not vetoed by application spread/hour filters.
+        # Keep the actual spread visible in telemetry for transparency.
+        allowed_hours = True
+        spread_allowed = True
         self.last_market_scan = {
             "buy_score": int(buy_score),
             "sell_score": int(sell_score),
@@ -1229,14 +1193,6 @@ class GoldScalperWorker:
                 self.last_market_scan["entry_block"] = (
                     "One basket is already open; all same-direction tickets are managed together."
                 )
-            elif not spread_allowed:
-                self.last_error = "Spread filter blocked the new basket: {:.1f} points > {}.".format(
-                    spread_points, self.risk["spread_filter_points"]
-                )
-                self.last_market_scan["entry_block"] = self.last_error
-            elif not allowed_hours:
-                self.last_error = "Trading-hours filter blocked new basket entries (VPS local time)."
-                self.last_market_scan["entry_block"] = self.last_error
             elif direction:
                 opened = self._open_basket(direction, signal_bar)
                 if not opened:
