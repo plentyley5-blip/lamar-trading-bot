@@ -381,7 +381,7 @@ def position_exit_reason(
 # Profit handling only. Entry cadence and direction selection remain the
 # existing tick-reactive worker behaviour.
 BASKET_MIN_HOLD_SECONDS = 3.0
-BASKET_MAX_RECOVERY_SECONDS = 60.0
+BASKET_RECOVERY_REVIEW_SECONDS = 60.0
 BASKET_EARLY_LOSS_EXIT_SECONDS = 12.0
 BASKET_EARLY_LOSS_EXIT_ATR = 0.80
 BASKET_HARD_STOP_ATR = 1.25
@@ -418,10 +418,11 @@ def basket_exit_reason(
 ) -> str:
     """Manage a Gold basket without changing the aggressive entry engine.
 
-    Losing baskets may recover for up to 60 seconds while the recovery thesis
-    remains valid. A hard ATR stop always wins; a confirmed adverse move can
-    also invalidate recovery earlier. Profitable baskets take the full target
-    when reached, but bank the smaller net gain when follow-through fades.
+    At 60 seconds, re-evaluate a losing basket; the clock alone never liquidates
+    it. Continue holding while the original direction remains viable. Exit a
+    losing basket only on the ATR hard stop or a confirmed adverse invalidation.
+    Profitable baskets take the full target when reached, but bank the smaller
+    net gain when follow-through fades.
     """
     age = max(0.0, float(age_seconds))
     net = float(net_profit)
@@ -451,9 +452,6 @@ def basket_exit_reason(
         if adverse >= BASKET_HARD_STOP_ATR:
             return "close_losing_basket_hard_stop"
 
-        if age >= BASKET_MAX_RECOVERY_SECONDS:
-            return "close_losing_basket_recovery_timeout"
-
         # Give a losing basket time to return toward its entry zone. Only cut
         # earlier when price has moved materially against the basket and both
         # price drift and M1/M5 scores reject the original direction.
@@ -465,7 +463,8 @@ def basket_exit_reason(
         ):
             return "close_losing_basket_on_confirmed_reversal"
 
-        # Otherwise hold for recovery, subject to the hard stop and 60s cap.
+        # The 60-second point is a review checkpoint, not a liquidation timer.
+        # Keep managing this basket until a price/score invalidation or hard stop.
         return ""
 
     # Winning baskets get a short three-second breathing window, then secure
