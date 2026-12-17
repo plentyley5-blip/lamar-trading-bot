@@ -18,9 +18,9 @@ from managed_vps.strategy import (
 
 class TickReactiveSignalTests(unittest.TestCase):
     def test_score_direction_requires_a_real_score_edge(self):
-        self.assertEqual(direction_from_scores(76, 60), 1)
-        self.assertEqual(direction_from_scores(65, 55), 0)
-        self.assertEqual(direction_from_scores(58, 75), -1)
+        self.assertEqual(direction_from_scores(76, 60, 64, 12), 1)
+        self.assertEqual(direction_from_scores(65, 55, 64, 12), 0)
+        self.assertEqual(direction_from_scores(58, 75, 64, 12), -1)
 
     def test_score_direction_requires_stable_consensus_over_confirmation_window(self):
         stable = [(0.00, 1), (0.25, 1), (0.50, 1), (0.75, 1)]
