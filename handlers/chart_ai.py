@@ -70,8 +70,8 @@ def _validate(payload):
             raise ValueError("The attached chart image is not valid base64 data.")
         if not decoded or len(decoded)>1500000: raise ValueError("The attached chart image must be 1.5 MB or smaller.")
         valid_signature=(
-            (mime_suffix in {"jpeg","jpg"} and decoded.startswith(b"\\xff\\xd8\\xff")) or
-            (mime_suffix=="png" and decoded.startswith(b"\\x89PNG\\r\\n\\x1a\\n")) or
+            (mime_suffix in {"jpeg","jpg"} and decoded.startswith(b"\xff\xd8\xff")) or
+            (mime_suffix=="png" and decoded.startswith(b"\x89PNG\r\n\x1a\n")) or
             (mime_suffix=="webp" and len(decoded)>=12 and decoded[:4]==b"RIFF" and decoded[8:12]==b"WEBP")
         )
         if not valid_signature: raise ValueError("The attached file does not match its image format.")
@@ -231,7 +231,7 @@ class handler(BaseHTTPRequestHandler):
             if not isinstance(candles, list) or len(candles) < 20:
                 raise RuntimeError("The market-data provider did not return enough current candles for a reliable analysis.")
             # Client OHLC is validated for request integrity, but the provider/cache response is authoritative.
-            indicator_request=bool(re.search(r"\\b(build|create|make|write|generate|indicator|overlay|script)\\b",question,re.I))
+            indicator_request=bool(re.search(r"\b(build|create|make|write|generate|indicator|overlay|script)\b",question,re.I))
             prompt=("You are LM AI inside the LM Analyzer chart workspace. You are a chart analyst and native chart-indicator builder. "
                 "Use the supplied OHLC as the only authority for actual prices and times. The attached screenshot, if present, is a visual reference for the requested setup or indicator; "
                 "do not copy unverified screenshot prices into the live chart. Do not claim hidden order flow, order-book liquidity, news or certain future movement. "
