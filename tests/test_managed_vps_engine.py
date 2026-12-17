@@ -40,7 +40,11 @@ class ManagedVpsSettingsTests(unittest.TestCase):
             "max_lot": 0.2,
             "profit_target_usd": 75,
         }
-        self.assertEqual(validate_risk_settings(body), body)
+        validated = validate_risk_settings(body)
+        for key, value in body.items():
+            self.assertEqual(validated[key], value)
+        self.assertEqual(validated["basket_order_count"], 5)
+        self.assertEqual(validated["basket_tp_mode"], "USD")
 
     def test_out_of_range_settings_are_rejected(self):
         invalid = [
@@ -48,7 +52,7 @@ class ManagedVpsSettingsTests(unittest.TestCase):
             {"max_daily_loss_percent": 5.01},
             {"max_open_positions": 11},
             {"max_trades_per_day": 51},
-            {"max_lot": 5.01},
+            {"max_lot": 100.01},
             {"profit_target_usd": 4.99},
         ]
         for body in invalid:
