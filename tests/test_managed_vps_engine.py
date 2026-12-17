@@ -129,17 +129,17 @@ class ManagedGoldBasketLifecycleTests(unittest.TestCase):
         )
         self.assertEqual(result, "secure_basket_profit_on_reversal")
 
-    def test_losing_basket_waits_for_six_seconds_and_sustained_adverse_drift(self):
-        early = basket_exit_reason(
-            "SELL", 5.99, -1.0, 0.0, 80, 50, 0.80, 0.10,
-            confirmed_direction=1,
+    def test_losing_basket_waits_for_recovery_window_unless_stop_is_reached(self):
+        before_timeout = basket_exit_reason(
+            "SELL", 59.0, -1.0, 0.0, 80, 50, 0.80, 0.10,
+            confirmed_direction=-1,
         )
-        small_adverse_move = basket_exit_reason(
-            "SELL", 30.0, -1.0, 0.0, 80, 50, 0.24, 0.10,
-            confirmed_direction=1,
+        hard_stop = basket_exit_reason(
+            "SELL", 10.0, -1.0, 0.0, 80, 50, 1.25, 0.10,
+            confirmed_direction=-1,
         )
-        self.assertEqual(early, "")
-        self.assertEqual(small_adverse_move, "")
+        self.assertEqual(before_timeout, "")
+        self.assertEqual(hard_stop, "close_losing_basket_hard_stop")
 
     def test_losing_basket_does_not_close_on_reversal(self):
         result = basket_exit_reason(
