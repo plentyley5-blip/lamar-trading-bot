@@ -66,6 +66,73 @@ class ManagedVpsRiskSettingsTests(unittest.TestCase):
                 with self.assertRaises(RequestError):
                     _vps_risk_settings(body)
 
+    def test_new_basket_controls_are_forwarded(self):
+        body = {
+            "basket_order_count": 9,
+            "basket_tp_mode": "PERCENT",
+            "basket_tp_percent": 30,
+            "basket_sl_percent": 40,
+            "close_on_opposite_signal": True,
+            "auto_lot_enabled": True,
+            "auto_lot_risk_percent": 2.5,
+            "spread_filter_points": 30,
+            "entry_ema_period": 9,
+            "entry_rsi_period": 14,
+            "entry_rsi_buy": 55,
+            "entry_rsi_sell": 45,
+            "trading_hours_enabled": True,
+            "trading_start_hour": 7,
+            "trading_stop_hour": 18,
+        }
+        self.assertEqual(_vps_risk_settings(body), {
+            **body,
+            "basket_order_count": 9,
+            "basket_tp_percent": 30.0,
+            "basket_sl_percent": 40.0,
+            "auto_lot_risk_percent": 2.5,
+            "spread_filter_points": 30,
+            "entry_ema_period": 9,
+            "entry_rsi_period": 14,
+            "entry_rsi_buy": 55.0,
+            "entry_rsi_sell": 45.0,
+            "trading_start_hour": 7,
+            "trading_stop_hour": 18,
+        })
+
+    def test_manual_lot_steps_are_accepted_by_vps_api(self):
+        steps = [
+            {"balance_min_usd": 5, "lot": 0.01},
+            {"balance_min_usd": 90, "lot": 0.03},
+            {"balance_min_usd": 152, "lot": 0.05},
+        ]
+        self.assertEqual(
+            _vps_risk_settings({"manual_lot_steps": steps}),
+            {"manual_lot_steps": [
+                {"balance_min_usd": 5.0, "lot": 0.01},
+                {"balance_min_usd": 90.0, "lot": 0.03},
+                {"balance_min_usd": 152.0, "lot": 0.05},
+            ]},
+        )
+
+    def test_invalid_new_basket_controls_are_rejected(self):
+        invalid = [
+            {"basket_order_count": 4},
+            {"basket_order_count": 10},
+            {"basket_tp_mode": "MONEY"},
+            {"basket_tp_percent": 0},
+            {"basket_sl_percent": 101},
+            {"auto_lot_enabled": "true"},
+            {"entry_rsi_buy": 45},
+            {"manual_lot_steps": [
+                {"balance_min_usd": 100, "lot": 0.01},
+                {"balance_min_usd": 90, "lot": 0.02},
+            ]},
+        ]
+        for body in invalid:
+            with self.subTest(body=body):
+                with self.assertRaises(RequestError):
+                    _vps_risk_settings(body)
+
     def test_empty_settings_are_rejected(self):
         with self.assertRaises(RequestError):
             _vps_risk_settings({})
