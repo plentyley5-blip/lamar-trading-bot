@@ -265,15 +265,15 @@ class ProfitFirstExitTests(unittest.TestCase):
 
     def test_red_basket_does_not_cut_before_age_or_adverse_threshold(self):
         too_young = basket_exit_reason(
-            "BUY", 24.99, -1.0, 0.0, 50, 80, 0.80, 0.50,
+            "BUY", 5.99, -1.0, 0.0, 50, 80, 0.80, 0.10,
             confirmed_direction=-1,
         )
         small_move = basket_exit_reason(
-            "BUY", 30.0, -1.0, 0.0, 50, 80, 0.34, 0.50,
+            "BUY", 30.0, -1.0, 0.0, 50, 80, 0.24, 0.10,
             confirmed_direction=-1,
         )
         no_sustained_drift = basket_exit_reason(
-            "BUY", 30.0, -1.0, 0.0, 50, 80, 0.80, 0.50,
+            "BUY", 30.0, -1.0, 0.0, 50, 80, 0.80, 0.10,
             confirmed_direction=0,
         )
         self.assertEqual(too_young, "")
