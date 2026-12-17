@@ -24,7 +24,7 @@ def candles(count=24):
 
 class ChartAiRequestValidationTests(unittest.TestCase):
     def test_valid_chart_request_accepts_supported_symbol_timeframe_and_ohlc(self):
-        symbol, timeframe, rows, question, drawings = _validate({
+        symbol, timeframe, rows, question, drawings, image, context = _validate({
             "symbol": "EURUSD",
             "timeframe": "15min",
             "candles": candles(),
@@ -36,6 +36,8 @@ class ChartAiRequestValidationTests(unittest.TestCase):
         self.assertEqual(len(rows), 24)
         self.assertEqual(question, "Analyse this chart")
         self.assertEqual(drawings, [])
+        self.assertIsNone(image)
+        self.assertEqual(context, "")
 
     def test_unsupported_timeframe_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -54,6 +56,36 @@ class ChartAiRequestValidationTests(unittest.TestCase):
     def test_invalid_symbol_is_rejected(self):
         with self.assertRaises(ValueError):
             _validate({"symbol": "EUR/USD<script>", "timeframe": "15min", "candles": candles()})
+
+    def test_reference_jpeg_is_accepted_and_conversation_context_is_returned(self):
+        import base64
+        image_bytes = b"\\xff\\xd8\\xff" + b"chart-reference"
+        data_url = "data:image/jpeg;base64," + base64.b64encode(image_bytes).decode("ascii")
+        result = _validate({
+            "symbol": "EURUSD", "timeframe": "15min", "candles": candles(),
+            "image_data_url": data_url, "conversation_context": "Earlier: mark the sweep."
+        })
+        self.assertEqual(result[5]["mime_type"], "image/jpeg")
+        self.assertEqual(base64.b64decode(result[5]["data"]), image_bytes)
+        self.assertEqual(result[6], "Earlier: mark the sweep.")
+
+    def test_invalid_reference_image_format_is_rejected(self):
+        import base64
+        data_url = "data:image/jpeg;base64," + base64.b64encode(b"not-a-jpeg").decode("ascii")
+        with self.assertRaises(ValueError):
+            _validate({
+                "symbol": "EURUSD", "timeframe": "15min", "candles": candles(),
+                "image_data_url": data_url
+            })
+
+    def test_oversized_reference_image_is_rejected(self):
+        import base64
+        data_url = "data:image/jpeg;base64," + base64.b64encode(b"\\xff\\xd8\\xff" + b"x" * 1500000).decode("ascii")
+        with self.assertRaises(ValueError):
+            _validate({
+                "symbol": "EURUSD", "timeframe": "15min", "candles": candles(),
+                "image_data_url": data_url
+            })
 
 
 class ChartAiResponseValidationTests(unittest.TestCase):
@@ -87,6 +119,40 @@ class ChartAiResponseValidationTests(unittest.TestCase):
         self.assertEqual(len(cleaned["annotations"]), 2)
         self.assertEqual(cleaned["annotations"][0]["type"], "horizontal_line")
         self.assertEqual(cleaned["annotations"][1]["type"], "trendline")
+
+    def test_ai_indicator_metadata_and_overlay_colors_are_cleaned(self):
+        rows = candles()
+        allowed = {row["time"] for row in rows}
+        cleaned = _clean_result({
+            "bias": "BULLISH",
+            "signal": "WAIT",
+            "confidence": 77,
+            "levels": {},
+            "indicator": {
+                "name": "ICT Silver Bullet",
+                "description": "Marks the requested session and gaps.",
+                "rules": ["Mark the 10-11 AM New York window."]
+            },
+            "annotations": [{
+                "type": "rectangle",
+                "label": "Bullish FVG",
+                "color_hex": "#36A3FF",
+                "anchors": [
+                    {"time": rows[4]["time"], "price": rows[4]["low"]},
+                    {"time": rows[6]["time"], "price": rows[6]["high"]}
+                ]
+            }, {
+                "type": "rectangle",
+                "label": "Invented time",
+                "anchors": [
+                    {"time": "2099-01-01T00:00:00Z", "price": 1.1},
+                    {"time": rows[6]["time"], "price": 1.2}
+                ]
+            }]
+        }, allowed)
+        self.assertEqual(cleaned["indicator"]["name"], "ICT Silver Bullet")
+        self.assertEqual(len(cleaned["annotations"]), 1)
+        self.assertEqual(cleaned["annotations"][0]["color_hex"], "#36A3FF")
 
     def test_invalid_direction_values_are_normalized(self):
         cleaned = _clean_result({
