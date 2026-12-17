@@ -1,7 +1,43 @@
 """Regression tests for the LM Gold profit-first exit policy."""
 import unittest
 
-from managed_vps.strategy import basket_exit_reason, basket_profit_exit_allowed, position_exit_reason
+from managed_vps.strategy import (
+    balance_equity_entry_volume,
+    basket_exit_reason,
+    basket_profit_exit_allowed,
+    position_exit_reason,
+)
+
+
+
+class BalanceEquityLotSizingTests(unittest.TestCase):
+    def test_five_dollar_account_starts_at_point_zero_one_lot(self):
+        self.assertEqual(balance_equity_entry_volume(5.00, 5.00), 0.01)
+
+    def test_lot_size_increases_by_point_zero_one_each_five_dollars(self):
+        cases = [
+            ((10.00, 10.00), 0.02),
+            ((25.00, 25.00), 0.05),
+            ((50.00, 50.00), 0.10),
+            ((100.00, 100.00), 0.20),
+            ((500.00, 500.00), 1.00),
+        ]
+        for (balance, equity), expected in cases:
+            with self.subTest(balance=balance, equity=equity):
+                self.assertEqual(balance_equity_entry_volume(balance, equity), expected)
+
+    def test_equity_drawdown_reduces_new_entry_size(self):
+        self.assertEqual(balance_equity_entry_volume(100.00, 75.00), 0.15)
+
+    def test_floating_equity_profit_does_not_raise_size_above_balance_tier(self):
+        self.assertEqual(balance_equity_entry_volume(100.00, 125.00), 0.20)
+
+    def test_small_positive_account_keeps_point_zero_one_floor(self):
+        self.assertEqual(balance_equity_entry_volume(4.00, 3.50), 0.01)
+
+    def test_non_positive_or_invalid_sizing_capital_blocks_new_entry(self):
+        self.assertEqual(balance_equity_entry_volume(10.00, 0.00), 0.0)
+        self.assertEqual(balance_equity_entry_volume(float("nan"), 10.00), 0.0)
 
 
 class ProfitFirstExitTests(unittest.TestCase):
