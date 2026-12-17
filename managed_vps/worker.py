@@ -826,6 +826,13 @@ class GoldScalperWorker:
                 failed = "retcode={} {}".format(code, detail)
                 break
             filled += 1
+            if int(result.retcode) == int(mt5.TRADE_RETCODE_DONE_PARTIAL):
+                actual_volume = float(getattr(result, "volume", 0.0) or 0.0)
+                failed = (
+                    "Broker partially filled a ticket at {:.4f} lots; remaining basket orders were cancelled "
+                    "to avoid deliberately mixing ticket sizes."
+                ).format(actual_volume)
+                break
 
         # Any accepted ticket establishes this basket; never top it up on later ticks.
         if filled > 0:
@@ -1029,6 +1036,7 @@ class GoldScalperWorker:
         self._manage_positions(
             buy_score, sell_score, atr, current_signal=direction
         )
+        self._apply_limits()
 
         if self.disconnect_pending and not self._managed_positions():
             mt5.shutdown()
