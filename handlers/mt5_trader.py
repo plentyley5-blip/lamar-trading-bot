@@ -1045,6 +1045,8 @@ def _configure_user_device(user, body):
 
 def _vps_risk_settings(body):
     """Validate the configurable managed-VPS basket settings as a partial update."""
+    if not isinstance(body, dict) or not body:
+        raise RequestError("Change at least one LM AUTO TRADER setting before saving.")
     try:
         return validate_risk_settings(body, partial=True)
     except ValueError as exc:
