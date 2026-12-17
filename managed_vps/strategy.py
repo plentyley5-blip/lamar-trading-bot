@@ -201,7 +201,7 @@ def direction_from_scores(
 def direction_from_recent_price_drift(
     samples: Sequence[tuple[float, float]],
     now: float,
-    lookback_seconds: float = EXIT_TREND_LOOKBACK_SECONDS,
+    lookback_seconds: float = 5.0,
     minimum_move: float = 0.0,
 ) -> int:
     """Confirm exit direction from net price drift across a full lookback window.
