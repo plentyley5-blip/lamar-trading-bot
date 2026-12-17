@@ -320,8 +320,8 @@ def basket_exit_reason(
     ):
         return "secure_basket_profit_after_giveback"
 
-    # An opposite signal while the basket is red is not a market-close
-    # instruction. Broker margin/stop-out rules remain external to this worker.
+    # A red basket without the confirmed, aged, adverse reversal conditions
+    # remains open. Broker margin/stop-out rules remain external to this worker.
     return ""
 
 def reversal_from_scores(
