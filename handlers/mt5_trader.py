@@ -1044,11 +1044,16 @@ def _configure_user_device(user, body):
 
 
 def _vps_risk_settings(body):
-    """Validate the configurable managed-VPS basket settings as a partial update."""
+    """Validate configurable basket settings, excluding the request-routing action."""
     if not isinstance(body, dict) or not body:
         raise RequestError("Change at least one LM AUTO TRADER setting before saving.")
+    # The API body includes action='vps_configure'. It selects the route and is
+    # not a risk setting, so remove only that field before strict validation.
+    settings = {key: value for key, value in body.items() if key != "action"}
+    if not settings:
+        raise RequestError("Change at least one LM AUTO TRADER setting before saving.")
     try:
-        return validate_risk_settings(body, partial=True)
+        return validate_risk_settings(settings, partial=True)
     except ValueError as exc:
         raise RequestError(str(exc)) from exc
 
