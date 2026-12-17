@@ -298,6 +298,14 @@ def basket_exit_reason(
         (side.upper() == "BUY" and int(confirmed_direction) < 0)
         or (side.upper() == "SELL" and int(confirmed_direction) > 0)
     )
+    if (
+        net < 0.0
+        and opposite_direction
+        and age >= BASKET_LOSS_INVALIDATION_SECONDS
+        and adverse >= BASKET_LOSS_INVALIDATION_ATR
+    ):
+        return "close_losing_basket_on_confirmed_reversal"
+
     if opposite_direction and age >= TICK_REVERSAL_MIN_HOLD_SECONDS:
         return "close_basket_on_tick_reversal"
 
@@ -311,13 +319,6 @@ def basket_exit_reason(
         minimum_reversal_score=60,
         minimum_advantage=8,
     )
-    if (
-        net < 0.0
-        and opposite_direction
-        and age >= BASKET_LOSS_INVALIDATION_SECONDS
-        and adverse >= BASKET_LOSS_INVALIDATION_ATR
-    ):
-        return "close_losing_basket_on_confirmed_reversal"
 
     # Close the group together once the combined P/L is positive.
     if net >= target and target > 0.0:
