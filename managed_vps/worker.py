@@ -260,55 +260,18 @@ class GoldScalperWorker:
             return {"ok": True, "data": {"shutdown": True}, "shutdown": True}
         if action == "configure":
             self.risk = self._validate_risk({**self.risk, **payload})
-
-            # The daily-loss latch is intentionally sticky after a breach.
-            # When the owner explicitly changes the existing Max Daily Loss
-            # control, re-evaluate today's realized + floating LM P/L against
-            # that new limit. Clear the latch only when the new limit genuinely
-            # permits the current day's loss; otherwise keep entries locked.
-            daily_lock_cleared = False
-            if "max_daily_loss_percent" in payload and self.daily_loss_hit:
-                self._refresh_day()
-                daily_net, day_start_balance = self._daily_pnl()
-                revised_limit = (
-                    day_start_balance * float(self.risk["max_daily_loss_percent"]) / 100.0
-                    if day_start_balance > 0 else 0.0
-                )
-                if day_start_balance > 0 and daily_net > -revised_limit:
-                    self.daily_loss_hit = False
-                    daily_lock_cleared = True
-                    if self.session_stop_reason.startswith("Daily loss protection"):
-                        self.session_stop_reason = ""
-                    if self.last_error.startswith("Daily loss protection"):
-                        self.last_error = ""
-                else:
-                    self.session_active = False
-                    self.daily_loss_hit = True
-                    self.session_stop_reason = (
-                        "Daily loss lock remains active: today's LM AUTO TRADER net P/L "
-                        "is {:.2f}; revised daily loss allowance is {:.2f}. "
-                        "No new entries are allowed today.".format(
-                            daily_net, revised_limit
-                        )
-                    )
-                    self.last_error = self.session_stop_reason
-
             return {"ok": True, "data": {
                 "saved": True,
                 "risk_config": dict(self.risk),
-                "daily_loss_hit": self.daily_loss_hit,
-                "daily_lock_cleared": daily_lock_cleared,
+                "daily_loss_hit": False,
                 "session": {
-                    "status": "locked" if self.daily_loss_hit else "active" if self.session_active else "stopped",
+                    "status": "active" if self.session_active else "stopped",
                     "active": bool(self.session_active),
                     "stop_reason": self.session_stop_reason,
                 },
                 "message": (
-                    "Risk controls saved. Today's loss is now within the revised daily limit; "
-                    "press START to begin a new session."
-                    if daily_lock_cleared else
-                    self.session_stop_reason if self.daily_loss_hit else
-                    "All six risk controls were applied to the managed Gold engine."
+                    "Settings saved. LM AUTO TRADER uses fixed-size basket entries; "
+                    "the legacy per-trade and daily risk settings do not block execution."
                 ),
             }}
         if action == "start":
@@ -331,42 +294,21 @@ class GoldScalperWorker:
             if not bool(getattr(info, "trade_expert", True)):
                 raise RuntimeError("The broker account has disabled automated trading.")
 
-            # Check the daily loss lock BEFORE acknowledging a successful start.
-            # Previously the start command could return "started", then step()
-            # immediately stopped the session in _apply_limits().
-            self._refresh_day()
-            daily_net, day_start_balance = self._daily_pnl()
-            max_loss = day_start_balance * float(self.risk["max_daily_loss_percent"]) / 100.0
-            if self.daily_loss_hit or (day_start_balance > 0 and daily_net <= -max_loss):
-                self.daily_loss_hit = True
-                self.session_active = False
-                self.session_stop_reason = (
-                    "Daily loss protection is active: today's LM AUTO TRADER loss is "
-                    "{:.2f} against a {:.2f} daily limit. New entries are locked until "
-                    "the next broker day.".format(abs(min(0.0, daily_net)), max_loss)
-                )
-                self.last_error = self.session_stop_reason
-                raise RuntimeError(self.session_stop_reason)
-
-            target_amount = self._usd_to_account(float(self.risk["profit_target_usd"]))
-            if target_amount is None or not math.isfinite(float(target_amount)) or target_amount <= 0:
-                raise RuntimeError(
-                    "Cannot start scalping: the session profit target cannot be converted "
-                    "to the MT5 account currency."
-                )
-
+            # No application-side daily-loss latch or session-profit conversion
+            # is used to prevent Start. Broker permissions remain authoritative.
+            self.daily_loss_hit = False
+            self.session_target_hit = False
             self.session_active = True
             self.session_started = datetime.now(timezone.utc)
-            self.session_target_hit = False
             self.session_stop_reason = ""
             self.last_error = ""
             return {"ok": True, "data": {"session": {"status": "active", "active": True},
-                                          "message": "LM AUTO TRADER Gold scalping session started and verified."}}
+                                          "message": "LM AUTO TRADER aggressive Gold basket session started and verified."}}
         if action == "stop":
             self.session_active = False
             self.session_stop_reason = "Stopped by user."
             return {"ok": True, "data": {"session": {"status": "stopped", "active": False},
-                                          "message": "New entries stopped. Existing LM Gold positions remain under active profit and risk management."}}
+                                          "message": "New entries stopped. Existing LM Gold positions remain under basket profit-recovery management."}}
         if action == "disconnect":
             self.session_active = False
             if self.disconnected:
