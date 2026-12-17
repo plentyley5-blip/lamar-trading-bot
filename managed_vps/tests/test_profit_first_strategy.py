@@ -192,7 +192,7 @@ class ProfitFirstExitTests(unittest.TestCase):
             confirmed_direction=-1,
         )
         self.assertEqual(no_direction, "")
-        self.assertEqual(small_move, "")
+        self.assertEqual(small_move, "close_basket_on_tick_reversal")
 
     def test_whole_basket_closes_when_combined_profit_covers_all_costs(self):
         self.assertTrue(basket_profit_exit_allowed(
