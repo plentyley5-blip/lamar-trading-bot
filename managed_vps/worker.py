@@ -18,19 +18,15 @@ from .strategy import (
     balance_equity_entry_plan,
     basket_exit_reason,
     basket_profit_exit_allowed,
-    direction_from_confirmed_scores,
-    direction_from_scores,
-    entry_spread_allowed,
-    ENTRY_CONFIRMATION_SECONDS,
-    ENTRY_CONFIRMATION_MIN_SAMPLES,
-    ENTRY_PRICE_CONFIRMATION_SECONDS,
-    ENTRY_PRICE_MIN_MOVE_ATR,
-    MAX_ENTRY_SPREAD_ATR,
+    direction_from_tick_delta,
     direction_from_recent_price_drift,
     EXIT_TREND_LOOKBACK_SECONDS,
     EXIT_TREND_MIN_MOVE_ATR,
     BASKET_MIN_HOLD_SECONDS,
-    BASKET_LOSS_INVALIDATION_SECONDS,
+    BASKET_MAX_RECOVERY_SECONDS,
+    BASKET_EARLY_LOSS_EXIT_SECONDS,
+    BASKET_EARLY_LOSS_EXIT_ATR,
+    BASKET_HARD_STOP_ATR,
     market_scores,
 )
 
@@ -76,7 +72,6 @@ class GoldScalperWorker:
         self.last_heartbeat = 0.0
         self.previous_bid = 0.0
         self.previous_delta = 0.0
-        self.entry_signal_samples = []
         self.exit_price_samples = []
         self.peak_profit = {}
         self.peak_basket_profit = {}
@@ -682,20 +677,19 @@ class GoldScalperWorker:
 
             adverse_move_atr = 0.0
             if tick is not None and atr > 0:
-                for item in basket:
-                    entry = float(item.price_open)
-                    executable = float(
-                        tick.bid if side == "BUY" else tick.ask
-                    )
+                basket_volume_for_risk = sum(max(0.0, float(item.volume)) for item in basket)
+                if basket_volume_for_risk > 0:
+                    weighted_entry = sum(
+                        float(item.price_open) * max(0.0, float(item.volume))
+                        for item in basket
+                    ) / basket_volume_for_risk
+                    executable = float(tick.bid if side == "BUY" else tick.ask)
                     adverse_distance = (
-                        max(0.0, entry - executable)
+                        max(0.0, weighted_entry - executable)
                         if side == "BUY"
-                        else max(0.0, executable - entry)
+                        else max(0.0, executable - weighted_entry)
                     )
-                    adverse_move_atr = max(
-                        adverse_move_atr,
-                        adverse_distance / atr,
-                    )
+                    adverse_move_atr = adverse_distance / atr
 
             # Keep the normal scalp target, but arm a separate small-profit
             # protection floor much earlier. Both values scale with basket
@@ -726,18 +720,22 @@ class GoldScalperWorker:
                 labels = {
                     "close_profitable_basket":
                         "combined basket reached its net scalp target",
-                    "secure_basket_profit_on_reversal":
-                        "confirmed opposing signal; secure combined basket profit",
+                    "secure_basket_profit_on_weak_followthrough":
+                        "short-term follow-through faded; bank the available small basket profit",
                     "secure_basket_profit_after_giveback":
                         "combined basket profit protection after giveback",
                     "close_losing_basket_on_confirmed_reversal":
-                        "sustained five-second adverse drift; cut the aged losing basket before changing direction",
+                        "confirmed adverse price drift and score reversal; stop the losing basket",
+                    "close_losing_basket_hard_stop":
+                        "basket hard stop reached at the ATR risk limit",
+                    "close_losing_basket_recovery_timeout":
+                        "60-second recovery window expired; close the remaining losing basket",
                 }
                 reason = labels.get(exit_reason, exit_reason)
                 total_close_floor = sum(
                     self._position_close_floor(position) for position in basket
                 )
-                force_loss_cut = exit_reason == "close_losing_basket_on_confirmed_reversal"
+                force_loss_cut = exit_reason.startswith("close_losing_basket_")
                 # A full target exit still requires the full scalp target.
                 # Reversal/giveback protection may bank a smaller gain, but
                 # only after net P/L covers estimated close costs and the
@@ -789,9 +787,8 @@ class GoldScalperWorker:
                         "the required profit/cost floor: {:.2f} / {:.2f} {}."
                     ).format(basket_net, max(total_close_floor, required_profit), currency)
 
-            # No per-ticket SL/TP is attached. Red baskets normally wait for
-            # recovery, but a confirmed, aged, adverse M1 reversal cuts the
-            # whole old-direction basket before an opposite entry is allowed.
+            # Loss exits are software-managed by the running VPS worker.
+            # Entry order requests are unchanged and do not attach broker-side SL/TP.
 
     def _open_position(self, direction: int, atr: float) -> bool:
         """Add one balance/equity-sized order to the active directional basket.
@@ -850,23 +847,6 @@ class GoldScalperWorker:
                 "to a profitable exit before reversing."
             )
             return False
-
-        same_side = [
-            position for position in managed
-            if (
-                is_buy and int(position.type) == int(mt5.POSITION_TYPE_BUY)
-            ) or (
-                not is_buy and int(position.type) == int(mt5.POSITION_TYPE_SELL)
-            )
-        ]
-        if same_side:
-            existing_basket_net = sum(self._position_net(position) for position in same_side)
-            if existing_basket_net <= 0.0:
-                self.last_error = (
-                    "Pyramiding paused: the existing {} basket is not yet net profitable. "
-                    "No averaging down; waiting for recovery or a protected exit."
-                ).format("BUY" if is_buy else "SELL")
-                return False
 
         cooldown_left = REENTRY_COOLDOWN - (
             time.monotonic() - max(self.last_entry, self.last_exit)
@@ -1011,12 +991,9 @@ class GoldScalperWorker:
             self._heartbeat()
             return
 
-        # Keep short price history for both entry confirmation and basket exits.
+        # Keep short bid history only for open-position exit management.
         self.exit_price_samples.append((now, float(tick.bid)))
-        history_cutoff = now - max(
-            EXIT_TREND_LOOKBACK_SECONDS + 2.0,
-            ENTRY_PRICE_CONFIRMATION_SECONDS + 1.0,
-        )
+        history_cutoff = now - (EXIT_TREND_LOOKBACK_SECONDS + 2.0)
         self.exit_price_samples = [
             sample for sample in self.exit_price_samples
             if sample[0] >= history_cutoff
@@ -1054,36 +1031,8 @@ class GoldScalperWorker:
             (float(tick.ask) - float(tick.bid)) / float(info.point)
             if info is not None and float(info.point or 0) > 0 else 0.0
         )
-        score_direction = direction_from_scores(
-            buy, sell, minimum_entry_score=64, minimum_advantage=12
-        )
-        self.entry_signal_samples.append((now, score_direction))
-        score_cutoff = now - (ENTRY_CONFIRMATION_SECONDS + 0.50)
-        self.entry_signal_samples = [
-            sample for sample in self.entry_signal_samples
-            if sample[0] >= score_cutoff
-        ]
-        stable_direction = direction_from_confirmed_scores(
-            self.entry_signal_samples,
-            now=now,
-            confirmation_seconds=ENTRY_CONFIRMATION_SECONDS,
-            minimum_samples=ENTRY_CONFIRMATION_MIN_SAMPLES,
-        )
-        entry_price_direction = direction_from_recent_price_drift(
-            self.exit_price_samples,
-            now=now,
-            lookback_seconds=ENTRY_PRICE_CONFIRMATION_SECONDS,
-            minimum_move=float(atr) * ENTRY_PRICE_MIN_MOVE_ATR,
-        )
-        spread_price = float(tick.ask) - float(tick.bid)
-        spread_ok = entry_spread_allowed(
-            spread_price, float(atr), MAX_ENTRY_SPREAD_ATR
-        )
-        direction = (
-            stable_direction
-            if stable_direction != 0 and stable_direction == entry_price_direction and spread_ok
-            else 0
-        )
+        raw_direction = direction_from_tick_delta(self.previous_delta)
+        direction = raw_direction
         exit_direction = direction_from_recent_price_drift(
             self.exit_price_samples,
             now=now,
@@ -1092,29 +1041,23 @@ class GoldScalperWorker:
         )
         self.last_market_scan = {
             "buy_score": int(buy), "sell_score": int(sell),
-            "signal_source": "M1_M5_scores_plus_stable_score_and_bid_confirmation",
-            "score_candidate": "BUY" if score_direction > 0 else "SELL" if score_direction < 0 else "WAIT",
-            "confirmed_score_signal": "BUY" if stable_direction > 0 else "SELL" if stable_direction < 0 else "WAIT",
-            "entry_price_confirmation": "BUY" if entry_price_direction > 0 else "SELL" if entry_price_direction < 0 else "WAIT",
+            "signal_source": "latest_observed_bid_tick",
             "tick_delta": float(self.previous_delta),
-            "signal_confirmation_seconds": ENTRY_CONFIRMATION_SECONDS,
-            "entry_price_confirmation_seconds": ENTRY_PRICE_CONFIRMATION_SECONDS,
+            "raw_signal": "BUY" if raw_direction > 0 else "SELL" if raw_direction < 0 else "WAIT",
+            "signal_confirmation_seconds": 0.0,
             "entry_pause_seconds": REENTRY_COOLDOWN,
             "exit_signal_source": "two_second_bid_price_drift",
             "exit_confirmation_seconds": EXIT_TREND_LOOKBACK_SECONDS,
             "exit_signal": "BUY" if exit_direction > 0 else "SELL" if exit_direction < 0 else "WAIT",
             "minimum_basket_hold_seconds": BASKET_MIN_HOLD_SECONDS,
-            "loss_exit_minimum_age_seconds": BASKET_LOSS_INVALIDATION_SECONDS,
+            "loss_exit_minimum_age_seconds": BASKET_EARLY_LOSS_EXIT_SECONDS,
+            "maximum_recovery_seconds": BASKET_MAX_RECOVERY_SECONDS,
+            "hard_stop_atr": BASKET_HARD_STOP_ATR,
             "atr": float(atr), "spread_points": round(spread_points, 1),
-            "spread_price": round(spread_price, 5),
-            "spread_atr_ratio": round(spread_price / float(atr), 4) if atr > 0 else None,
-            "spread_allowed": bool(spread_ok),
+            "spread_price": round(float(tick.ask) - float(tick.bid), 5),
             "signal": "BUY" if direction > 0 else "SELL" if direction < 0 else "WAIT",
-            "entry_block": (
-                "Confirmed M1/M5 direction and one-second bid movement; submitting broker market order"
-                if direction else
-                "Waiting for aligned M1/M5 score consensus, one-second price confirmation, and acceptable spread"
-            ),
+            "entry_block": "Signal found; submitting broker market order" if direction else
+                "No directional edge yet; continuously scanning developing price movement",
         }
         self._manage_positions(buy, sell, atr, confirmed_direction=exit_direction)
         self._apply_limits()
@@ -1129,7 +1072,7 @@ class GoldScalperWorker:
                     self.last_market_scan["entry_block"] = self.last_error or "Entry conditions not satisfied"
             else:
                 self.last_error = (
-                    "Waiting for confirmed M1/M5 directional scores and one-second Gold price movement. "
+                    "Waiting for the next observed Gold tick to choose direction. "
                     "BUY score {} / SELL score {}."
                 ).format(buy, sell)
                 self.last_market_scan["entry_block"] = self.last_error
