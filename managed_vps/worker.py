@@ -87,7 +87,7 @@ class GoldScalperWorker:
             "max_daily_loss_percent": (0.5, 5.0, 2.0, float),
             "max_open_positions": (1, 10, 7, int),
             "max_trades_per_day": (1, 50, 20, int),
-            "max_lot": (0.01, 0.50, 0.20, float),
+            "max_lot": (0.01, 5.00, 1.00, float),
             "profit_target_usd": (5, 100, 50, float),
         }
         result = {}
@@ -527,14 +527,14 @@ class GoldScalperWorker:
             self.last_error = "Entry paused: the backend minimum operating equity is $5 USD."
             return 0.0, stop
 
-        # The six app controls remain authoritative. The $0.25 figure is the
-        # agreed maximum planned loss on a $5 account; it scales with equity.
+        # Risk scales with live equity and remains bounded. Use the configured
+        # percentage directly, with a hard 1% equity ceiling per entry. Aggregate
+        # basket risk is separately checked against remaining daily-loss capacity.
         configured_budget_usd = (
-            equity_usd * float(self.risk["risk_per_trade"]) / 100.0 * 0.85
+            equity_usd * float(self.risk["risk_per_trade"]) / 100.0
         )
-        hard_budget_usd = equity_usd * 0.05
-        agreed_budget_usd = 0.25 * (equity_usd / 5.0)
-        risk_cash_usd = min(configured_budget_usd, hard_budget_usd, agreed_budget_usd)
+        hard_budget_usd = equity_usd * 0.01
+        risk_cash_usd = min(configured_budget_usd, hard_budget_usd)
         risk_cash = self._usd_to_account(risk_cash_usd)
         if risk_cash is None or not math.isfinite(float(risk_cash)) or risk_cash <= 0:
             self.last_error = "Entry paused: USD/account-currency risk conversion is unavailable."
@@ -825,12 +825,56 @@ class GoldScalperWorker:
         for position in self._managed_positions():
             self._close_position(position, reason)
 
+    def _position_close_floor(self, position) -> float:
+        """Minimum observed net P/L before the worker intentionally closes a ticket."""
+        cushion = self._usd_to_account(0.25)
+        return float(cushion) if cushion is not None and cushion > 0 else 0.25
+
+    def _minimum_profit_stop(self, position) -> float | None:
+        """Calculate a broker-side stop whose projected profit covers a net cushion."""
+        info = mt5.symbol_info(self.symbol)
+        if info is None:
+            return None
+        point = float(info.point or 0)
+        if point <= 0:
+            return None
+
+        is_buy = int(position.type) == int(mt5.POSITION_TYPE_BUY)
+        entry = float(position.price_open)
+        order_type = mt5.ORDER_TYPE_BUY if is_buy else mt5.ORDER_TYPE_SELL
+        probe = entry + 1.0 if is_buy else entry - 1.0
+        probe_profit = mt5.order_calc_profit(
+            order_type, self.symbol, float(position.volume), entry, probe
+        )
+        if (
+            probe_profit is None
+            or not math.isfinite(float(probe_profit))
+            or float(probe_profit) <= 0
+        ):
+            return None
+
+        # Position P/L already reflects recorded entry commission and swap.
+        # Add a further buffer for likely close-side costs before moving SL.
+        required_gross = self._position_close_floor(position) + max(
+            0.0, -float(getattr(position, "swap", 0.0) or 0.0)
+        )
+        price_distance = required_gross / abs(float(probe_profit))
+        broker_distance = max(
+            point * 2.0,
+            float(info.trade_stops_level or 0) * point,
+            float(getattr(info, "trade_freeze_level", 0) or 0) * point,
+        )
+        distance = max(price_distance, broker_distance)
+        scale = 10 ** int(info.digits)
+        raw = entry + distance if is_buy else entry - distance
+        return (
+            math.ceil(raw * scale - 1e-10) / scale
+            if is_buy else math.floor(raw * scale + 1e-10) / scale
+        )
+
     def _move_to_break_even(self, position, net_profit: float) -> bool:
-        """Move the broker-side SL beyond entry after the trade has earned a buffer."""
-        arm = self._usd_to_account(0.10)
-        if arm is None:
-            arm = 0.10
-        if net_profit < arm:
+        """Move the broker-side SL beyond entry only after a net-profit buffer."""
+        if net_profit < self._position_close_floor(position):
             return False
 
         info = mt5.symbol_info(self.symbol)
@@ -842,12 +886,9 @@ class GoldScalperWorker:
             return False
 
         is_buy = int(position.type) == int(mt5.POSITION_TYPE_BUY)
-        entry = float(position.price_open)
-        stop_buffer = max(point * 2.0, float(info.trade_stops_level or 0) * point)
-        target_sl = round(
-            entry + stop_buffer if is_buy else entry - stop_buffer,
-            int(info.digits),
-        )
+        target_sl = self._minimum_profit_stop(position)
+        if target_sl is None or target_sl <= 0:
+            return False
         current_price = float(tick.bid if is_buy else tick.ask)
         minimum_gap = max(
             float(info.trade_stops_level or 0),
@@ -860,9 +901,9 @@ class GoldScalperWorker:
 
         old_sl = float(position.sl or 0)
         if is_buy and old_sl >= target_sl - point:
-            return False
+            return True
         if not is_buy and old_sl > 0 and old_sl <= target_sl + point:
-            return False
+            return True
 
         request = {
             "action": mt5.TRADE_ACTION_SLTP,
@@ -900,7 +941,15 @@ class GoldScalperWorker:
             float(info.trade_stops_level or 0) * point,
             float(getattr(info, "trade_freeze_level", 0) or 0) * point,
         )
-        candidate = round(current - gap if is_buy else current + gap, int(info.digits))
+        candidate = current - gap if is_buy else current + gap
+        minimum_profit_stop = self._minimum_profit_stop(position)
+        if minimum_profit_stop is None:
+            return False
+        candidate = (
+            max(candidate, minimum_profit_stop)
+            if is_buy else min(candidate, minimum_profit_stop)
+        )
+        candidate = round(candidate, int(info.digits))
         old_sl = float(position.sl or 0)
         # A trailing stop may only tighten protection; it must never widen risk.
         if is_buy:
@@ -1003,33 +1052,40 @@ class GoldScalperWorker:
                         "confirmed opposing signal; secure positive basket profit",
                     "secure_basket_profit_after_giveback":
                         "basket profit protection after giveback",
-                    "close_invalidated_losing_basket":
-                        "basket invalidated after ten seconds by confirmed adverse momentum",
                 }
                 reason = labels.get(exit_reason, exit_reason)
+                close_floor_by_ticket = {
+                    int(position.ticket): self._position_close_floor(position)
+                    for position in basket
+                }
                 for position in basket:
-                    self._close_position(position, reason)
+                    # Only close this ticket when its own observed net P/L has
+                    # cleared the profit cushion. Keep red tickets under management.
+                    if self._position_net(position) >= close_floor_by_ticket[int(position.ticket)]:
+                        self._close_position(position, reason)
 
-                remaining = self._managed_positions()
-                side_type = (
-                    int(mt5.POSITION_TYPE_BUY)
-                    if side == "BUY" else int(mt5.POSITION_TYPE_SELL)
-                )
-                if not any(int(item.type) == side_type for item in remaining):
+                remaining_tickets = {
+                    int(position.ticket) for position in self._managed_positions()
+                }
+                kept = [
+                    (position, age_seconds)
+                    for position, age_seconds in zip(basket, ages)
+                    if int(position.ticket) in remaining_tickets
+                ]
+                basket = [item[0] for item in kept]
+                ages = [item[1] for item in kept]
+                if not basket:
                     self.peak_basket_profit.pop(side, None)
-                continue
+                    continue
 
-            # Preserve the existing break-even and trailing protection, but
-            # never tighten stops during the basket's eight-second grace.
-            arm = self._usd_to_account(TRAIL_ARM_USD)
-            if arm is None:
-                arm = TRAIL_ARM_USD
+            # Losing tickets stay open under their broker-side emergency SL.
+            # Trailing is allowed only after a cost-buffered profit stop is active.
             for position, age_seconds in zip(basket, ages):
                 if age_seconds < 8.0:
                     continue
                 net = self._position_net(position)
                 moved_to_be = self._move_to_break_even(position, net)
-                if not moved_to_be:
+                if moved_to_be:
                     self._trail_position(position, atr, net)
 
     def _open_position(self, direction: int, atr: float) -> bool:
@@ -1402,15 +1458,16 @@ class GoldScalperWorker:
             )
             self.last_error = self.session_stop_reason
         if self.daily_loss_hit:
-            # Retry failed broker closes on subsequent ticks; do not leave a
-            # position unmanaged merely because one close request was rejected.
-            self._close_all("maximum daily loss protection")
+            # Lock new entries at the daily limit. Do not force-close losing
+            # positions; they remain under broker-side emergency SL and
+            # profit-first management.
 
         if self.session_target_hit:
             self.session_active = False
             self.session_stop_reason = "Session profit target reached; new entries are stopped."
             self.last_error = self.session_stop_reason
-            self._close_all("session profit target reached")
+            # Leave remaining positions under profit-first management instead
+            # of force-liquidating any red ticket.
         elif self.session_active and self.session_started is not None:
             session_net = self._session_pnl()
             target = self._usd_to_account(float(self.risk["profit_target_usd"]))
