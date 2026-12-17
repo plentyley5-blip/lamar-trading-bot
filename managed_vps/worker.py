@@ -1478,7 +1478,10 @@ class GoldScalperWorker:
             elif session_net >= target:
                 self.session_target_hit = True
                 self.session_active = False
-                self._close_all("session profit target reached")
+                self.session_stop_reason = "Session profit target reached; new entries are stopped."
+                self.last_error = self.session_stop_reason
+                # Existing positions continue under profit-first management.
+                # Never force-close a ticket whose own net P/L is negative.
 
     def step(self):
         terminal = mt5.terminal_info()
