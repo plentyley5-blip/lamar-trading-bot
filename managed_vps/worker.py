@@ -546,8 +546,7 @@ class GoldScalperWorker:
             return mt5.ORDER_FILLING_FOK
         return mt5.ORDER_FILLING_RETURN
 
-    def _send_market_order(self, is_buy: bool, volume: float, stop: float = 0.0,
-                           take_profit: float = 0.0,
+    def _send_market_order(self, is_buy: bool, volume: float,
                            position_ticket: int | None = None):
         tick = mt5.symbol_info_tick(self.symbol)
         info = mt5.symbol_info(self.symbol)
@@ -567,10 +566,6 @@ class GoldScalperWorker:
             "type_time": mt5.ORDER_TIME_GTC,
             "type_filling": self._type_filling(info),
         }
-        if stop > 0:
-            request["sl"] = float(stop)
-        if take_profit > 0:
-            request["tp"] = float(take_profit)
         if position_ticket is not None:
             request["position"] = int(position_ticket)
         result = mt5.order_send(request)
@@ -744,9 +739,9 @@ class GoldScalperWorker:
                         "estimated closing costs: {:.2f} / {:.2f} {}."
                     ).format(basket_net, total_close_floor, currency)
 
-            # No fixed per-ticket SL/TP or broker-side break-even/trailing
-            # orders are used. The worker manages the full basket through
-            # net-profit, reversal and peak-giveback exits plus account guards.
+            # No per-ticket SL/TP is attached. Red baskets are left open for
+            # recovery; positive baskets are closed as a group after a small
+            # net scalp or a confirmed reversal.
 
     def _open_position(self, direction: int, atr: float) -> bool:
         """Add one fixed-size order to the active directional basket.
@@ -824,12 +819,7 @@ class GoldScalperWorker:
 
         # Intentionally omit both 'sl' and 'tp'. The broker decides whether
         # the requested market order can be accepted at the requested volume.
-        result = self._send_market_order(
-            is_buy=is_buy,
-            volume=volume,
-            stop=0.0,
-            take_profit=0.0,
-        )
+        result = self._send_market_order(is_buy=is_buy, volume=volume)
         accepted = (
             int(mt5.TRADE_RETCODE_DONE),
             int(mt5.TRADE_RETCODE_DONE_PARTIAL),
@@ -858,12 +848,7 @@ class GoldScalperWorker:
         return True
 
     def _sync_broker_exit_history(self):
-        """Apply a cooldown when MT5 closes a managed position broker-side.
-
-        A broker SL does not pass through _close_position(), so the old
-        software-only last_exit timestamp missed it and allowed immediate
-        re-entry after a stop-out.
-        """
+        """Observe broker-side closures so normal entry pacing stays accurate."""
         now_mono = time.monotonic()
         if now_mono - self.last_exit_history_check < 1.0:
             return
@@ -978,7 +963,7 @@ class GoldScalperWorker:
             "atr": float(atr), "spread_points": round(spread_points, 1),
             "spread_price": round(float(tick.ask) - float(tick.bid), 5),
             "signal": "BUY" if direction > 0 else "SELL" if direction < 0 else "WAIT",
-            "entry_block": "Signal found; evaluating broker, risk and position limits" if direction else
+            "entry_block": "Signal found; submitting broker market order" if direction else
                 "No directional edge yet; continuously scanning developing price movement",
         }
         self._manage_positions(buy, sell, atr)
