@@ -20,6 +20,7 @@ from .strategy import (
     configurable_basket_exit_reason,
     lot_size_for_balance,
     market_scores,
+    direction_from_scores,
     m1_ema_rsi_momentum_signal,
     within_trading_hours,
 )
@@ -863,7 +864,7 @@ class GoldScalperWorker:
             and current_signal_bar == self.last_entry_signal_bar
             and int(direction) == int(self.last_entry_signal_direction)
         ):
-            self.last_error = "This M1 signal has already opened a basket; waiting for a fresh cross."
+            self.last_error = "This M1 signal has already opened a basket; waiting for a fresh score entry."
             return False
 
         cooldown_left = REENTRY_COOLDOWN - (
@@ -1098,7 +1099,7 @@ class GoldScalperWorker:
             for row in m1_raw
         ]
         tick_price = (float(tick.bid) + float(tick.ask)) / 2.0
-        direction = m1_ema_rsi_momentum_signal(
+        ema_rsi_direction = m1_ema_rsi_momentum_signal(
             m1,
             current_price=tick_price,
             ema_period=int(self.risk["entry_ema_period"]),
@@ -1126,9 +1127,24 @@ class GoldScalperWorker:
                 }
                 for row in m5_raw
             ]
-            scored = market_scores(m1, m5, float(tick.bid), float(tick.ask))
+            scored = market_scores(
+                m1, m5, float(tick.bid), float(tick.ask),
+                self.previous_bid, self.previous_delta,
+            )
             if scored is not None:
-                buy_score, sell_score, atr, _unused_bid, _unused_delta = scored
+                buy_score, sell_score, atr, current_bid, tick_delta = scored
+                self.previous_bid = current_bid
+                self.previous_delta = tick_delta
+
+        # Aggressive entry: use the live M1/M5 impulse score as the primary
+        # trigger (score >= 60 and a 5-point directional edge). Keep the
+        # configured EMA/RSI/candle cross as a fallback, not as the only gate.
+        score_direction = direction_from_scores(
+            buy_score, sell_score,
+            minimum_entry_score=60,
+            minimum_advantage=5,
+        )
+        direction = score_direction if score_direction else ema_rsi_direction
 
         signal_bar = int(m1_raw[-1]["time"])
         allowed_hours = within_trading_hours(
@@ -1141,11 +1157,12 @@ class GoldScalperWorker:
         self.last_market_scan = {
             "buy_score": int(buy_score),
             "sell_score": int(sell_score),
-            "signal_source": "M1_EMA_{}_RSI_{}_CANDLE_MOMENTUM".format(
-                self.risk["entry_ema_period"], self.risk["entry_rsi_period"]
-            ),
+            "signal_source": "M1_M5_LIVE_IMPULSE_SCORE_PRIMARY_EMA_RSI_FALLBACK",
+            "score_direction": "BUY" if score_direction > 0 else "SELL" if score_direction < 0 else "WAIT",
+            "ema_rsi_signal": "BUY" if ema_rsi_direction > 0 else "SELL" if ema_rsi_direction < 0 else "WAIT",
             "signal": "BUY" if direction > 0 else "SELL" if direction < 0 else "WAIT",
             "m1_signal_bar": signal_bar,
+            "spread_price": round(float(tick.ask) - float(tick.bid), 6),
             "spread_points": round(spread_points, 1) if math.isfinite(spread_points) else None,
             "spread_filter_points": int(self.risk["spread_filter_points"]),
             "spread_allowed": bool(spread_allowed),
@@ -1160,9 +1177,9 @@ class GoldScalperWorker:
             "auto_lot_enabled": bool(self.risk["auto_lot_enabled"]),
             "lot_sizing_mode": "AUTO_FORMULA" if self.risk["auto_lot_enabled"] else "MANUAL_BALANCE_STEPS",
             "entry_block": (
-                "M1 signal found; checking basket, spread and hours"
+                "Live M1/M5 impulse score has a qualifying edge; checking basket, spread and hours"
                 if direction else
-                "Waiting for EMA 9 cross + RSI threshold + live candle momentum"
+                "Waiting for live M1/M5 score >=60 with a 5-point edge, or EMA9/RSI fallback"
             ),
         }
 

@@ -26,7 +26,7 @@ The manual lot schedule defaults to the balance thresholds supplied for this str
 
 A multi-ticket basket requires an MT5 hedging account. MT5 netting/exchange accounts merge same-symbol orders into one position; the connector blocks basket entry on those account modes instead of claiming that multiple tickets are present. Before sending the batch, the worker estimates margin for all requested tickets and requires free margin to cover the estimate with a 10% reserve. If the broker partially fills one ticket, the worker stops sending the rest rather than intentionally creating a basket with different ticket sizes. Existing positions opened before the basket-tag rollout retain the previous profit/recovery manager until those legacy positions are flat.
 
-The spread filter and start/stop hour filter apply to new basket entries. Hours use the Windows VPS machine's local timezone. A news-calendar blackout is not currently integrated into this worker. Basket TP/SL and reversal exits are software-managed, not broker-side protective orders; the VPS worker and MT5 connection must remain online for them to execute.
+New entries use a live M1/M5 impulse-score trigger (minimum leading score 60 and minimum directional advantage 5), with the configured EMA/RSI/candle cross retained as a fallback. The live tick delta is included in scoring. The spread filter and start/stop hour filter apply to new basket entries. Hours use the Windows VPS machine's local timezone. A news-calendar blackout is not currently integrated into this worker. Basket TP/SL and reversal exits are software-managed, not broker-side protective orders; the VPS worker and MT5 connection must remain online for them to execute.
 
 ## Requirements
 

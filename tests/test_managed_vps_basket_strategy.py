@@ -8,6 +8,7 @@ sys.path.insert(0, str(ROOT))
 from managed_vps.settings import RISK_DEFAULTS, validate_risk_settings
 from managed_vps.strategy import (
     configurable_basket_exit_reason,
+    direction_from_scores,
     lot_size_for_balance,
     m1_ema_rsi_momentum_signal,
     within_trading_hours,
@@ -123,6 +124,17 @@ class BasketSizingTests(unittest.TestCase):
 
 
 class M1EntrySignalTests(unittest.TestCase):
+    def test_aggressive_score_entry_accepts_small_live_directional_edge(self):
+        # The live worker heartbeat showed BUY=68 / SELL=74. This is a valid
+        # aggressive SELL edge under the primary score-based entry policy.
+        self.assertEqual(direction_from_scores(68, 74, 60, 5), -1)
+        self.assertEqual(direction_from_scores(74, 68, 60, 5), 1)
+
+    def test_score_entry_still_rejects_weak_or_tied_scores(self):
+        self.assertEqual(direction_from_scores(68, 64, 60, 5), 0)
+        self.assertEqual(direction_from_scores(64, 68, 60, 5), 0)
+        self.assertEqual(direction_from_scores(64, 68, 70, 5), 0)
+
     def test_buy_requires_ema_cross_rsi_and_bullish_candle(self):
         rates, price = trend_rates(1)
         self.assertEqual(m1_ema_rsi_momentum_signal(rates, price), 1)
