@@ -8,6 +8,19 @@ input, not a slow hard gate.
 from __future__ import annotations
 
 from math import isfinite
+
+
+def balance_equity_entry_volume(balance: float, equity: float) -> float:
+    """Scale new Gold entries by the lower of balance/equity, in $5 steps.
+
+    Each full $5 of sizing capital adds 0.01 lots. Keep a 0.01-lot floor
+    for small positive accounts; MT5 broker volume rules still apply later.
+    """
+    capital = min(float(balance), float(equity))
+    if not isfinite(capital) or capital <= 0.0:
+        return 0.0
+    steps = max(1, int(capital / 5.0))
+    return round(steps * 0.01, 2)
 from typing import Sequence
 
 
