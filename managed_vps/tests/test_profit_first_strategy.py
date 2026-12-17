@@ -139,6 +139,32 @@ class ProfitFirstExitTests(unittest.TestCase):
         )
         self.assertEqual(reason, "")
 
+    def test_red_basket_closes_after_confirmed_fast_reversal(self):
+        result = basket_exit_reason(
+            side="BUY",
+            age_seconds=12.0,
+            net_profit=-1.0,
+            peak_profit=0.0,
+            buy_score=50,
+            sell_score=80,
+            adverse_move_atr=0.20,
+            profit_target=0.10,
+            confirmed_direction=-1,
+        )
+        self.assertEqual(result, "close_losing_basket_on_confirmed_reversal")
+
+    def test_red_basket_does_not_cut_without_confirmed_direction_or_adverse_move(self):
+        no_direction = basket_exit_reason(
+            "BUY", 12.0, -1.0, 0.0, 50, 80, 0.30, 0.10,
+            confirmed_direction=0,
+        )
+        small_move = basket_exit_reason(
+            "BUY", 12.0, -1.0, 0.0, 50, 80, 0.19, 0.10,
+            confirmed_direction=-1,
+        )
+        self.assertEqual(no_direction, "")
+        self.assertEqual(small_move, "")
+
     def test_whole_basket_closes_when_combined_profit_covers_all_costs(self):
         self.assertTrue(basket_profit_exit_allowed(
             net_profit=2.40,
