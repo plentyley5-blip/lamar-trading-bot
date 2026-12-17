@@ -502,3 +502,165 @@ def reversal_from_scores(
     if side == "SELL":
         return buy_score >= minimum_reversal_score and buy_score - sell_score >= minimum_advantage
     return False
+
+
+
+def _rsi(values: Sequence[float], period: int = 14) -> float | None:
+    """Return Wilder RSI for the latest value in a price series."""
+    if period < 2 or len(values) < period + 1:
+        return None
+    deltas = [
+        float(values[index]) - float(values[index - 1])
+        for index in range(1, len(values))
+    ]
+    if not all(isfinite(value) for value in deltas):
+        return None
+    gains = [max(0.0, value) for value in deltas]
+    losses = [max(0.0, -value) for value in deltas]
+    average_gain = sum(gains[:period]) / period
+    average_loss = sum(losses[:period]) / period
+    for index in range(period, len(deltas)):
+        average_gain = ((average_gain * (period - 1)) + gains[index]) / period
+        average_loss = ((average_loss * (period - 1)) + losses[index]) / period
+    if average_loss <= 0.0:
+        return 100.0 if average_gain > 0.0 else 50.0
+    relative_strength = average_gain / average_loss
+    value = 100.0 - (100.0 / (1.0 + relative_strength))
+    return value if isfinite(value) else None
+
+
+def m1_ema_rsi_momentum_signal(
+    rates: Sequence[dict],
+    current_price: float,
+    ema_period: int = 9,
+    rsi_period: int = 14,
+    buy_rsi: float = 55.0,
+    sell_rsi: float = 45.0,
+) -> int:
+    """Return a fresh M1 EMA cross confirmed by RSI and the live candle body.
+
+    rates must include the currently-forming last M1 candle. The EMA cross is
+    measured against the last completed close and the current live price; RSI
+    is updated with that same live price. Returns 1=BUY, -1=SELL, 0=WAIT.
+    """
+    try:
+        price = float(current_price)
+        ema_length = int(ema_period)
+        rsi_length = int(rsi_period)
+        buy_level = float(buy_rsi)
+        sell_level = float(sell_rsi)
+        if (
+            not isfinite(price) or price <= 0.0
+            or ema_length < 2 or rsi_length < 2
+            or not isfinite(buy_level) or not isfinite(sell_level)
+            or buy_level <= sell_level
+            or len(rates) < max(ema_length + 2, rsi_length + 2)
+        ):
+            return 0
+
+        completed = rates[:-1]
+        closed_closes = [float(row["close"]) for row in completed]
+        previous_close = closed_closes[-1]
+        live_open = float(rates[-1]["open"])
+        if not all(isfinite(value) for value in closed_closes + [live_open]):
+            return 0
+
+        ema_values = _ema(closed_closes, ema_length)
+        if len(ema_values) < 2:
+            return 0
+        previous_ema = float(ema_values[-1])
+        alpha = 2.0 / (ema_length + 1.0)
+        current_ema = previous_ema + alpha * (price - previous_ema)
+        rsi_value = _rsi(closed_closes + [price], rsi_length)
+        if rsi_value is None:
+            return 0
+
+        crossed_up = previous_close <= previous_ema and price > current_ema
+        crossed_down = previous_close >= previous_ema and price < current_ema
+        bullish_momentum = price > live_open and price > previous_close
+        bearish_momentum = price < live_open and price < previous_close
+
+        if crossed_up and rsi_value > buy_level and bullish_momentum:
+            return 1
+        if crossed_down and rsi_value < sell_level and bearish_momentum:
+            return -1
+        return 0
+    except (KeyError, TypeError, ValueError, OverflowError, IndexError):
+        return 0
+
+
+def lot_size_for_balance(
+    balance_usd: float,
+    auto_lot_enabled: bool,
+    risk_percent: float,
+    manual_steps: Sequence[dict],
+) -> float:
+    """Use balance*risk_percent/1000 in auto mode, otherwise the manual ladder."""
+    try:
+        balance = float(balance_usd)
+        risk = float(risk_percent)
+        if not isfinite(balance) or balance <= 0.0:
+            return 0.0
+        if auto_lot_enabled:
+            if not isfinite(risk) or risk <= 0.0:
+                return 0.0
+            return balance * risk / 1000.0
+
+        selected = 0.0
+        for step in manual_steps:
+            minimum = float(step["balance_min_usd"])
+            lot = float(step["lot"])
+            if balance >= minimum:
+                selected = lot
+            else:
+                break
+        return selected if isfinite(selected) and selected >= 0.0 else 0.0
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return 0.0
+
+
+def configurable_basket_exit_reason(
+    net_profit: float,
+    take_profit_amount: float,
+    stop_loss_amount: float,
+    opposite_signal: bool,
+    close_on_opposite_signal: bool = True,
+) -> str:
+    """Return a whole-basket TP, balance-percent SL, or opposite-signal exit."""
+    try:
+        net = float(net_profit)
+        target = max(0.0, float(take_profit_amount))
+        loss_limit = max(0.0, float(stop_loss_amount))
+    except (TypeError, ValueError, OverflowError):
+        return ""
+    if not all(isfinite(value) for value in (net, target, loss_limit)):
+        return ""
+    if target > 0.0 and net >= target:
+        return "close_basket_take_profit"
+    if loss_limit > 0.0 and net <= -loss_limit:
+        return "close_basket_stop_loss"
+    if close_on_opposite_signal and opposite_signal:
+        return "close_basket_on_opposite_signal"
+    return ""
+
+
+def within_trading_hours(
+    hour: int,
+    enabled: bool,
+    start_hour: int,
+    stop_hour: int,
+) -> bool:
+    """Check VPS-local hour; equal start/stop means 24-hour operation."""
+    try:
+        current = int(hour)
+        start = int(start_hour)
+        stop = int(stop_hour)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if not (0 <= current <= 23 and 0 <= start <= 23 and 0 <= stop <= 23):
+        return False
+    if not enabled or start == stop:
+        return True
+    if start < stop:
+        return start <= current < stop
+    return current >= start or current < stop

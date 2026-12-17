@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler
 
 from analysis_common import json_response
+from managed_vps.settings import validate_risk_settings
 from api.user_security import (
     extract_bearer_token,
     get_supabase_service_key,
@@ -1043,23 +1044,13 @@ def _configure_user_device(user, body):
 
 
 def _vps_risk_settings(body):
-    """Validate the exact six controls exposed by the LM AUTO TRADER mini-app."""
-    ranges = {
-        "risk_per_trade": (0.1, 1.0, False),
-        "max_daily_loss_percent": (0.5, 5.0, False),
-        "max_open_positions": (1, 10, True),
-        "max_trades_per_day": (1, 50, True),
-        "max_lot": (0.01, 5.00, False),
-        "profit_target_usd": (5, 100, False),
-    }
-    payload = {}
-    for key, (minimum, maximum, integer) in ranges.items():
-        if key not in body:
-            continue
-        payload[key] = _number(body[key], key, minimum, maximum, integer=integer)
-    if not payload:
-        raise RequestError("Change at least one LM AUTO TRADER risk setting before saving.")
-    return payload
+    """Validate the configurable managed-VPS basket settings as a partial update."""
+    if not isinstance(body, dict) or not body:
+        raise RequestError("Change at least one LM AUTO TRADER setting before saving.")
+    try:
+        return validate_risk_settings(body, partial=True)
+    except ValueError as exc:
+        raise RequestError(str(exc)) from exc
 
 
 def _sanitize_vps_response(value):

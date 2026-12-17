@@ -13,21 +13,15 @@ from typing import Any
 
 import MetaTrader5 as mt5
 
+from .settings import validate_risk_settings
 from .strategy import (
-    account_tier_slots_used,
-    balance_equity_entry_plan,
     basket_exit_reason,
     basket_profit_exit_allowed,
-    direction_from_tick_delta,
-    direction_from_recent_price_drift,
-    EXIT_TREND_LOOKBACK_SECONDS,
-    EXIT_TREND_MIN_MOVE_ATR,
-    BASKET_MIN_HOLD_SECONDS,
-    BASKET_RECOVERY_REVIEW_SECONDS,
-    BASKET_EARLY_LOSS_EXIT_SECONDS,
-    BASKET_EARLY_LOSS_EXIT_ATR,
-    BASKET_HARD_STOP_ATR,
+    configurable_basket_exit_reason,
+    lot_size_for_balance,
     market_scores,
+    m1_ema_rsi_momentum_signal,
+    within_trading_hours,
 )
 
 MAGIC = 26112701
@@ -76,6 +70,10 @@ class GoldScalperWorker:
         self.peak_profit = {}
         self.peak_basket_profit = {}
         self.entry_commission_cache = {}
+        self.basket_reference_balance = 0.0
+        self.active_basket_comment = ""
+        self.last_entry_signal_bar = 0
+        self.last_entry_signal_direction = 0
         self.disconnect_pending = False
         self.disconnected = False
         self.last_error = ""
@@ -88,31 +86,7 @@ class GoldScalperWorker:
 
     @staticmethod
     def _validate_risk(value: dict) -> dict:
-        if not isinstance(value, dict):
-            value = {}
-        limits = {
-            "risk_per_trade": (0.1, 1.0, 0.25, float),
-            "max_daily_loss_percent": (0.5, 5.0, 2.0, float),
-            "max_open_positions": (1, 10, 7, int),
-            "max_trades_per_day": (1, 50, 20, int),
-            "max_lot": (0.01, 5.00, 1.00, float),
-            "profit_target_usd": (5, 100, 50, float),
-        }
-        result = {}
-        for key, (minimum, maximum, default, convert) in limits.items():
-            raw = value.get(key, default)
-            if isinstance(raw, bool):
-                raise ValueError("Invalid risk setting: " + key)
-            try:
-                number = convert(raw)
-            except (TypeError, ValueError, OverflowError) as exc:
-                raise ValueError("Invalid risk setting: " + key) from exc
-            if not math.isfinite(float(number)) or number < minimum or number > maximum:
-                raise ValueError("Risk setting {} must be between {} and {}.".format(key, minimum, maximum))
-            if convert is int and float(raw) != number:
-                raise ValueError("Risk setting {} must be a whole number.".format(key))
-            result[key] = number
-        return result
+        return validate_risk_settings(value)
 
     def _connect(self):
         login = int(self.account["account_login"])
@@ -295,8 +269,8 @@ class GoldScalperWorker:
                     "stop_reason": self.session_stop_reason,
                 },
                 "message": (
-                    "Settings saved. LM AUTO TRADER uses fixed-size basket entries; "
-                    "the legacy per-trade and daily risk settings do not block execution."
+                    "Basket settings saved. New entries use the configured M1 signal, "
+                    "one-basket limit, basket TP/SL and selected lot-sizing mode."
                 ),
             }}
         if action == "start":
@@ -465,83 +439,57 @@ class GoldScalperWorker:
         )
 
     def _calculate_volume(self, is_buy: bool, entry: float, stop: float, account=None) -> tuple[float, float]:
-        """Choose a small-account tier from the lower USD value of balance/equity.
-
-        Broker min/max/step constraints are applied without ever rounding the
-        requested volume upward. If the broker minimum exceeds this account's
-        tier, the entry is rejected rather than silently increasing its size.
-        """
+        """Calculate one equal-size ticket using the selected compounding mode."""
         info = mt5.symbol_info(self.symbol)
-        if info is None:
-            self.last_error = "Entry unavailable: broker Gold contract details are unavailable."
-            return 0.0, 0.0
-
         account = account or mt5.account_info()
-        if account is None:
-            self.last_error = "Entry unavailable: MT5 account balance/equity is unavailable."
+        if info is None or account is None:
+            self.last_error = "Entry unavailable: broker contract or account balance is missing."
             return 0.0, 0.0
 
         balance = float(getattr(account, "balance", 0.0) or 0.0)
-        equity = float(getattr(account, "equity", 0.0) or 0.0)
         balance_usd = self._money_to_usd(balance)
-        equity_usd = self._money_to_usd(equity)
-        if balance_usd is None or equity_usd is None:
+        if balance_usd is None:
             self.last_error = (
-                "Entry unavailable: cannot convert {} account balance/equity to USD "
-                "for the configured small-account sizing tiers."
-            ).format(str(getattr(account, "currency", "unknown")))
+                "Entry unavailable: cannot convert the account balance currency to USD "
+                "for the configured lot schedule."
+            )
             return 0.0, 0.0
 
-        requested, max_positions = balance_equity_entry_plan(balance_usd, equity_usd)
-        if requested <= 0.0 or max_positions <= 0:
-            self.last_error = "Entry blocked: account balance/equity is below the $5 minimum sizing tier."
-            self.last_market_scan.update({
-                "entry_sizing_balance": balance,
-                "entry_sizing_equity": equity,
-                "entry_sizing_currency": str(getattr(account, "currency", "")),
-                "entry_sizing_balance_usd": balance_usd,
-                "entry_sizing_equity_usd": equity_usd,
-                "entry_sizing_capital_usd": min(balance_usd, equity_usd),
-                "entry_max_open_positions": 0,
-                "entry_volume_requested": 0.0,
-                "entry_volume_submitted": 0.0,
-            })
-            return 0.0, 0.0
-
+        requested = lot_size_for_balance(
+            balance_usd=balance_usd,
+            auto_lot_enabled=bool(self.risk["auto_lot_enabled"]),
+            risk_percent=float(self.risk["auto_lot_risk_percent"]),
+            manual_steps=self.risk["manual_lot_steps"],
+        )
+        requested = min(requested, float(self.risk["max_lot"]))
         step = float(getattr(info, "volume_step", 0.0) or 0.0)
         minimum = float(getattr(info, "volume_min", 0.0) or 0.0)
         maximum = float(getattr(info, "volume_max", 0.0) or 0.0)
         if step <= 0 or minimum <= 0 or maximum < minimum:
             self.last_error = "Entry unavailable: broker returned invalid Gold volume rules."
             return 0.0, 0.0
-
-        if minimum > requested + 1e-9:
+        if requested < minimum - 1e-9:
             self.last_error = (
-                "Entry blocked: broker minimum lot {:.2f} exceeds this account tier's "
-                "{:.2f}-lot limit."
-            ).format(minimum, requested)
+                "Entry blocked: calculated lot {:.4f} is below broker minimum {:.4f}."
+            ).format(requested, minimum)
             return 0.0, 0.0
 
         broker_requested = min(requested, maximum)
         volume = math.floor((broker_requested + 1e-12) / step) * step
         digits = max(0, min(8, len(str(step).split(".")[-1].rstrip("0"))))
         volume = round(volume, digits)
-        if volume < minimum - 1e-9 or volume > maximum + 1e-9 or volume > requested + 1e-9:
-            self.last_error = "Entry blocked: broker volume steps cannot honor the account tier without increasing lot size."
+        if volume < minimum - 1e-9 or volume > maximum + 1e-9:
+            self.last_error = "Entry blocked: broker volume rules cannot honour the configured lot."
             return 0.0, 0.0
 
         self.last_market_scan.update({
             "entry_sizing_balance": balance,
-            "entry_sizing_equity": equity,
             "entry_sizing_currency": str(getattr(account, "currency", "")),
             "entry_sizing_balance_usd": balance_usd,
-            "entry_sizing_equity_usd": equity_usd,
-            "entry_sizing_capital_usd": min(balance_usd, equity_usd),
-            "entry_max_open_positions": max_positions,
             "entry_volume_requested": requested,
             "entry_volume_submitted": volume,
-            "entry_volume_minimum": minimum,
-            "entry_volume_step": step,
+            "auto_lot_enabled": bool(self.risk["auto_lot_enabled"]),
+            "lot_sizing_mode": "AUTO_FORMULA" if self.risk["auto_lot_enabled"] else "MANUAL_BALANCE_STEPS",
         })
         return volume, 0.0
 
@@ -554,7 +502,8 @@ class GoldScalperWorker:
         return mt5.ORDER_FILLING_RETURN
 
     def _send_market_order(self, is_buy: bool, volume: float,
-                           position_ticket: int | None = None):
+                           position_ticket: int | None = None,
+                           comment: str | None = None):
         tick = mt5.symbol_info_tick(self.symbol)
         info = mt5.symbol_info(self.symbol)
         if tick is None or info is None:
@@ -569,7 +518,7 @@ class GoldScalperWorker:
             "price": price,
             "deviation": MAX_SLIPPAGE_POINTS,
             "magic": MAGIC,
-            "comment": "LM-AUTO-GOLD-SCALPER",
+            "comment": str(comment or "LM-AUTO-GOLD-SCALPER")[:31],
             "type_time": mt5.ORDER_TIME_GTC,
             "type_filling": self._type_filling(info),
         }
@@ -630,45 +579,43 @@ class GoldScalperWorker:
         """Estimate remaining close-side commission without adding a per-ticket profit hurdle."""
         return self._position_entry_commission(position)
 
-    def _manage_positions(
+    def _basket_reference_balance(self, basket, account) -> float:
+        """Recover the starting account balance from the shared basket comment."""
+        for position in basket:
+            comment = str(getattr(position, "comment", "") or "")
+            parts = comment.split(":")
+            if len(parts) >= 3 and parts[0] == "LMB":
+                try:
+                    value = float(parts[1])
+                    if math.isfinite(value) and value > 0:
+                        return value
+                except (TypeError, ValueError, OverflowError):
+                    pass
+        balance = float(getattr(account, "balance", 0.0) or 0.0)
+        return balance if math.isfinite(balance) and balance > 0 else 0.0
+
+    def _manage_legacy_positions(
         self,
+        positions,
         buy_score: int,
         sell_score: int,
         atr: float,
-        confirmed_direction: int = 0,
+        confirmed_direction: int,
     ):
-        positions = self._managed_positions()
-        active_tickets = {int(position.ticket) for position in positions}
-        for ticket in list(self.entry_commission_cache):
-            if ticket not in active_tickets:
-                self.entry_commission_cache.pop(ticket, None)
+        """Keep the pre-basket rules for tickets opened before LMB balance tags existed."""
         grouped = {"BUY": [], "SELL": []}
         for position in positions:
-            side = (
-                "BUY" if int(position.type) == int(mt5.POSITION_TYPE_BUY)
-                else "SELL"
-            )
+            side = "BUY" if int(position.type) == int(mt5.POSITION_TYPE_BUY) else "SELL"
             grouped[side].append(position)
 
         tick = mt5.symbol_info_tick(self.symbol)
         now_epoch = time.time()
         for side, basket in grouped.items():
             if not basket:
-                self.peak_basket_profit.pop(side, None)
                 continue
-
-            # Treat positions in the same direction as one basket. Include
-            # commissions and swap in every position's net P/L.
             basket_net = sum(self._position_net(item) for item in basket)
-            peak = max(
-                float(self.peak_basket_profit.get(side, basket_net)),
-                basket_net,
-            )
+            peak = max(float(self.peak_basket_profit.get(side, basket_net)), basket_net)
             self.peak_basket_profit[side] = peak
-
-            # A basket exit waits until its newest position has also had time
-            # to develop, so a later add-on is not immediately closed with
-            # older positions.
             ages = [
                 max(0.0, now_epoch - float(getattr(item, "time", now_epoch)))
                 for item in basket
@@ -677,12 +624,12 @@ class GoldScalperWorker:
 
             adverse_move_atr = 0.0
             if tick is not None and atr > 0:
-                basket_volume_for_risk = sum(max(0.0, float(item.volume)) for item in basket)
-                if basket_volume_for_risk > 0:
+                basket_volume = sum(max(0.0, float(item.volume)) for item in basket)
+                if basket_volume > 0:
                     weighted_entry = sum(
                         float(item.price_open) * max(0.0, float(item.volume))
                         for item in basket
-                    ) / basket_volume_for_risk
+                    ) / basket_volume
                     executable = float(tick.bid if side == "BUY" else tick.ask)
                     adverse_distance = (
                         max(0.0, weighted_entry - executable)
@@ -691,18 +638,12 @@ class GoldScalperWorker:
                     )
                     adverse_move_atr = adverse_distance / atr
 
-            # Keep the normal scalp target, but arm a separate small-profit
-            # protection floor much earlier. Both values scale with basket
-            # volume and are converted to the account currency.
             basket_volume = sum(max(0.0, float(item.volume)) for item in basket)
-            # Keep the normal full scalp target, but arm a separate smaller
-            # lock floor. Fading follow-through can bank the lock floor early.
-            target_usd = max(0.50, basket_volume * 50.0)
-            lock_usd = max(0.10, basket_volume * 10.0)
-            target = self._usd_to_account(target_usd)
-            lock_target = self._usd_to_account(lock_usd)
+            target = self._usd_to_account(max(0.50, basket_volume * 50.0))
+            lock_target = self._usd_to_account(max(0.10, basket_volume * 10.0))
             profit_target = float(target) if target is not None else 0.0
             profit_lock_floor = float(lock_target) if lock_target is not None else float("inf")
+
             exit_reason = basket_exit_reason(
                 side=side,
                 age_seconds=youngest_age,
@@ -714,106 +655,244 @@ class GoldScalperWorker:
                 profit_target=profit_target,
                 confirmed_direction=confirmed_direction,
             )
+            if not exit_reason:
+                continue
 
-            if exit_reason:
-                labels = {
-                    "close_profitable_basket":
-                        "combined basket reached its net scalp target",
-                    "secure_basket_profit_on_weak_followthrough":
-                        "short-term follow-through faded; bank the available small basket profit",
-                    "secure_basket_profit_after_giveback":
-                        "combined basket profit protection after giveback",
-                    "close_losing_basket_on_confirmed_reversal":
-                        "confirmed adverse price drift and score reversal; stop the losing basket",
-                    "close_losing_basket_hard_stop":
-                        "basket hard stop reached at the ATR risk limit",
-                }
-                reason = labels.get(exit_reason, exit_reason)
-                total_close_floor = sum(
-                    self._position_close_floor(position) for position in basket
+            total_close_floor = sum(self._position_close_floor(item) for item in basket)
+            force_loss_cut = exit_reason.startswith("close_losing_basket_")
+            required_profit = (
+                profit_target if exit_reason == "close_profitable_basket"
+                else profit_lock_floor
+            )
+            if not force_loss_cut and not basket_profit_exit_allowed(
+                basket_net, total_close_floor, required_profit
+            ):
+                continue
+
+            labels = {
+                "close_profitable_basket": "legacy basket reached its combined scalp target",
+                "secure_basket_profit_on_weak_followthrough": "legacy basket follow-through faded; securing its net profit",
+                "secure_basket_profit_after_giveback": "legacy basket profit protection after giveback",
+                "close_losing_basket_on_confirmed_reversal": "legacy basket confirmed adverse reversal; cutting the loss",
+                "close_losing_basket_hard_stop": "legacy basket ATR hard stop reached",
+            }
+            reason = labels.get(exit_reason, exit_reason)
+            for position in list(basket):
+                self._close_position(position, reason)
+            remaining_side = [
+                position for position in self._managed_positions()
+                if (
+                    side == "BUY" and int(position.type) == int(mt5.POSITION_TYPE_BUY)
+                ) or (
+                    side == "SELL" and int(position.type) == int(mt5.POSITION_TYPE_SELL)
                 )
-                force_loss_cut = exit_reason.startswith("close_losing_basket_")
-                # A full target exit still requires the full scalp target.
-                # Reversal/giveback protection may bank a smaller gain, but
-                # only after net P/L covers estimated close costs and the
-                # volume-scaled small-profit floor.
-                required_profit = (
-                    profit_target
-                    if exit_reason == "close_profitable_basket"
-                    else profit_lock_floor
+            ]
+            if not remaining_side:
+                self.peak_basket_profit.pop(side, None)
+            elif force_loss_cut:
+                self.last_error = (
+                    "Legacy {} basket closure is incomplete. No new basket will open "
+                    "until the old positions are closed."
+                ).format(side)
+
+    def _manage_positions(
+        self,
+        buy_score: int,
+        sell_score: int,
+        atr: float,
+        current_signal: int = 0,
+    ):
+        """Manage the whole same-side basket as one unit; never add to an open basket."""
+        positions = self._managed_positions()
+        active_tickets = {int(position.ticket) for position in positions}
+        for ticket in list(self.entry_commission_cache):
+            if ticket not in active_tickets:
+                self.entry_commission_cache.pop(ticket, None)
+
+        # Older tickets lack the LMB:<opening-balance>:<basket-id> tag. Keep
+        # their original exit model until they are flat; never infer their
+        # opening balance from today's balance and apply new percentage rules.
+        has_legacy_tickets = any(
+            not str(getattr(position, "comment", "") or "").startswith("LMB:")
+            for position in positions
+        )
+        if positions and has_legacy_tickets:
+            self._manage_legacy_positions(
+                positions, buy_score, sell_score, atr, confirmed_direction=current_signal
+            )
+            return
+
+        grouped = {"BUY": [], "SELL": []}
+        for position in positions:
+            side = "BUY" if int(position.type) == int(mt5.POSITION_TYPE_BUY) else "SELL"
+            grouped[side].append(position)
+
+        if not positions:
+            self.peak_basket_profit.clear()
+            self.basket_reference_balance = 0.0
+            self.active_basket_comment = ""
+            return
+
+        account = mt5.account_info()
+        if account is None:
+            self.last_error = "Basket management paused: MT5 account information is unavailable."
+            return
+
+        for side, basket in grouped.items():
+            if not basket:
+                self.peak_basket_profit.pop(side, None)
+                continue
+
+            reference_balance = self._basket_reference_balance(basket, account)
+            if reference_balance <= 0:
+                self.last_error = "Basket protection paused: starting account balance could not be recovered."
+                continue
+            self.basket_reference_balance = reference_balance
+            self.active_basket_comment = str(getattr(basket[0], "comment", "") or "")
+
+            basket_net = sum(self._position_net(item) for item in basket)
+            close_costs = sum(self._position_close_floor(item) for item in basket)
+
+            if str(self.risk["basket_tp_mode"]).upper() == "PERCENT":
+                target_amount = reference_balance * float(self.risk["basket_tp_percent"]) / 100.0
+            else:
+                converted_target = self._usd_to_account(float(self.risk["basket_tp_usd"]))
+                target_amount = float(converted_target) if converted_target is not None else 0.0
+                if converted_target is None:
+                    self.last_error = "Fixed-USD basket TP is waiting for a valid account-currency conversion quote."
+
+            stop_amount = reference_balance * float(self.risk["basket_sl_percent"]) / 100.0
+            opposite_signal = (
+                (side == "BUY" and int(current_signal) < 0)
+                or (side == "SELL" and int(current_signal) > 0)
+            )
+            exit_reason = configurable_basket_exit_reason(
+                net_profit=basket_net,
+                take_profit_amount=(target_amount + close_costs) if target_amount > 0 else 0.0,
+                stop_loss_amount=stop_amount,
+                opposite_signal=opposite_signal,
+                close_on_opposite_signal=bool(self.risk["close_on_opposite_signal"]),
+            )
+
+            self.last_market_scan.update({
+                "basket_side": side,
+                "basket_positions": len(basket),
+                "basket_volume": round(sum(float(item.volume) for item in basket), 4),
+                "basket_net_profit": round(basket_net, 2),
+                "basket_reference_balance": round(reference_balance, 2),
+                "basket_tp_mode": str(self.risk["basket_tp_mode"]),
+                "basket_tp_amount": round(target_amount, 2),
+                "basket_sl_amount": round(stop_amount, 2),
+                "basket_close_cost_estimate": round(close_costs, 2),
+            })
+
+            if not exit_reason:
+                continue
+
+            labels = {
+                "close_basket_take_profit": "combined basket TP reached; closing every basket ticket",
+                "close_basket_stop_loss": "configured balance-percentage basket SL reached; closing every basket ticket",
+                "close_basket_on_opposite_signal": "opposite M1 EMA/RSI momentum signal; closing the old basket before reversal",
+            }
+            reason = labels.get(exit_reason, exit_reason)
+            for position in list(basket):
+                self._close_position(position, reason)
+
+            remaining = [
+                item for item in self._managed_positions()
+                if (
+                    side == "BUY" and int(item.type) == int(mt5.POSITION_TYPE_BUY)
+                ) or (
+                    side == "SELL" and int(item.type) == int(mt5.POSITION_TYPE_SELL)
                 )
-                can_close = force_loss_cut or basket_profit_exit_allowed(
-                    basket_net,
-                    total_close_floor,
-                    required_profit,
+            ]
+            if remaining:
+                self.last_error = (
+                    "Basket exit started but MT5 has not confirmed all {} tickets closed. "
+                    "No replacement basket will open until the old basket is flat."
+                ).format(len(remaining))
+            else:
+                self.peak_basket_profit.pop(side, None)
+                self.last_error = "{}. Realized basket P/L before final close costs: {:.2f} {}.".format(
+                    reason, basket_net, str(getattr(account, "currency", ""))
                 )
-                if can_close:
-                    # A sustained adverse-drift loss cut is the one deliberate
-                    # exception to waiting for a red basket to recover. Do not
-                    # open the opposite direction until MT5 confirms this basket is flat.
-                    for position in list(basket):
-                        self._close_position(position, reason)
 
-                    remaining_side = [
-                        position for position in self._managed_positions()
-                        if (
-                            side == "BUY"
-                            and int(position.type) == int(mt5.POSITION_TYPE_BUY)
-                        ) or (
-                            side == "SELL"
-                            and int(position.type) == int(mt5.POSITION_TYPE_SELL)
-                        )
-                    ]
-                    if not remaining_side:
-                        self.peak_basket_profit.pop(side, None)
-                        if force_loss_cut:
-                            self.last_error = (
-                                "Sustained adverse price drift confirmed: closed the {} basket at combined net P/L {:.2f}. "
-                                "The opposite direction can enter after the 1-second entry pause."
-                            ).format(side, basket_net)
-                    elif force_loss_cut:
-                        self.last_error = (
-                            "Sustained reversal confirmed, but {} basket closure is incomplete. "
-                            "No opposite-direction entry will be sent until all old positions are closed."
-                        ).format(side)
-                else:
-                    account = mt5.account_info()
-                    currency = account.currency if account is not None else ""
-                    self.last_error = (
-                        "Basket profit protection is armed; waiting for net P/L to cover "
-                        "the required profit/cost floor: {:.2f} / {:.2f} {}."
-                    ).format(basket_net, max(total_close_floor, required_profit), currency)
 
-            # Loss exits are software-managed by the running VPS worker.
-            # Entry order requests are unchanged and do not attach broker-side SL/TP.
 
-    def _open_position(self, direction: int, atr: float) -> bool:
-        """Add one balance/equity-sized order to the active directional basket.
-
-        The account-tier position ceiling is enforced separately. Daily-loss
-        locks, spread filters, virtual-stop sizing and margin pre-checks remain
-        absent. Each order has no individual SL or TP. Broker permissions,
-        contract volume rules and order_send acceptance remain authoritative.
-        """
+    def _open_basket(self, direction: int, signal_bar: int) -> bool:
+        """Open one batch of equal-size same-magic Gold trades; never grid or pyramid."""
         if not self.session_active:
             return False
-
         account = mt5.account_info()
         info = mt5.symbol_info(self.symbol)
         tick = mt5.symbol_info_tick(self.symbol)
         if account is None or info is None or tick is None:
-            self.last_error = "Entry unavailable: MT5 account, Gold contract or live tick is unavailable."
+            self.last_error = "Basket entry unavailable: MT5 account, Gold contract or live quote is missing."
             return False
 
         terminal = mt5.terminal_info()
         if terminal is None or not terminal.connected:
-            self.last_error = "Entry unavailable: MT5 terminal is not connected to the broker."
+            self.last_error = "Basket entry unavailable: MT5 broker connection is offline."
             return False
         if not bool(getattr(terminal, "trade_allowed", False)):
-            self.last_error = "Broker/terminal rejected trading permission: enable MT5 Algo Trading."
+            self.last_error = "MT5 Algo Trading permission is OFF. Enable it in the terminal."
             return False
         if not bool(getattr(account, "trade_allowed", False)) or not bool(getattr(account, "trade_expert", True)):
-            self.last_error = "Broker account currently does not permit automated trading."
+            self.last_error = "The broker account does not permit automated trading."
+            return False
+
+        hedging_mode = int(getattr(mt5, "ACCOUNT_MARGIN_MODE_RETAIL_HEDGING", 2))
+        if int(getattr(account, "margin_mode", -1)) != hedging_mode:
+            self.last_error = (
+                "A 5–9 ticket basket requires an MT5 HEDGING account. "
+                "This account is NETTING/EXCHANGE mode, where same-symbol entries merge into one position."
+            )
+            return False
+
+        managed = self._managed_positions()
+        if managed:
+            self.last_error = (
+                "One-basket rule active: {} managed position(s) are still open. "
+                "No averaging, grid or same-direction add-ons are allowed."
+            ).format(len(managed))
+            return False
+
+        current_signal_bar = int(signal_bar or 0)
+        if (
+            current_signal_bar > 0
+            and current_signal_bar == self.last_entry_signal_bar
+            and int(direction) == int(self.last_entry_signal_direction)
+        ):
+            self.last_error = "This M1 signal has already opened a basket; waiting for a fresh cross."
+            return False
+
+        cooldown_left = REENTRY_COOLDOWN - (
+            time.monotonic() - max(self.last_entry, self.last_exit)
+        )
+        if cooldown_left > 0:
+            self.last_error = "Basket re-entry pause: {:.1f}s remaining.".format(cooldown_left)
+            return False
+
+        point = float(getattr(info, "point", 0.0) or 0.0)
+        spread_points = (float(tick.ask) - float(tick.bid)) / point if point > 0 else float("inf")
+        spread_limit = int(self.risk["spread_filter_points"])
+        if not math.isfinite(spread_points) or spread_points > spread_limit:
+            self.last_error = "Basket entry blocked: spread {:.1f} points exceeds the {}-point limit.".format(
+                spread_points, spread_limit
+            )
+            return False
+
+        local_hour = datetime.now().astimezone().hour
+        if not within_trading_hours(
+            local_hour,
+            bool(self.risk["trading_hours_enabled"]),
+            int(self.risk["trading_start_hour"]),
+            int(self.risk["trading_stop_hour"]),
+        ):
+            self.last_error = (
+                "Basket entry blocked by trading-hours filter. VPS local time is {:02d}:00; "
+                "allowed window is {:02d}:00–{:02d}:00."
+            ).format(local_hour, int(self.risk["trading_start_hour"]), int(self.risk["trading_stop_hour"]))
             return False
 
         trade_mode = int(getattr(info, "trade_mode", 0))
@@ -821,7 +900,7 @@ class GoldScalperWorker:
         close_only = int(getattr(mt5, "SYMBOL_TRADE_MODE_CLOSEONLY", 3))
         long_only = int(getattr(mt5, "SYMBOL_TRADE_MODE_LONGONLY", 1))
         short_only = int(getattr(mt5, "SYMBOL_TRADE_MODE_SHORTONLY", 2))
-        is_buy = direction > 0
+        is_buy = int(direction) > 0
         if trade_mode in (disabled, close_only):
             self.last_error = "Broker currently disables new Gold entries for {}.".format(self.symbol)
             return False
@@ -830,26 +909,6 @@ class GoldScalperWorker:
             return False
         if not is_buy and trade_mode == long_only:
             self.last_error = "Broker currently permits BUY only on {}.".format(self.symbol)
-            return False
-
-        managed = self._managed_positions()
-        opposite_exists = any(
-            (is_buy and int(position.type) == int(mt5.POSITION_TYPE_SELL))
-            or (not is_buy and int(position.type) == int(mt5.POSITION_TYPE_BUY))
-            for position in managed
-        )
-        if opposite_exists:
-            self.last_error = (
-                "Waiting for the existing opposite-direction basket to recover "
-                "to a profitable exit before reversing."
-            )
-            return False
-
-        cooldown_left = REENTRY_COOLDOWN - (
-            time.monotonic() - max(self.last_entry, self.last_exit)
-        )
-        if cooldown_left > 0:
-            self.last_error = "Aggressive basket entry pacing: next add in {:.1f}s.".format(cooldown_left)
             return False
 
         volume, _ = self._calculate_volume(
@@ -861,53 +920,83 @@ class GoldScalperWorker:
         if volume <= 0:
             return False
 
-        # Apply the account-tier cap to both hedging accounts (position count)
-        # and netting accounts (aggregate open volume expressed as entry slots).
-        max_positions = int(self.last_market_scan.get("entry_max_open_positions", 0) or 0)
-        managed = self._managed_positions()
-        open_volume = sum(float(position.volume) for position in managed)
-        used_slots = account_tier_slots_used(len(managed), open_volume, volume)
-        self.last_market_scan.update({
-            "entry_open_positions": len(managed),
-            "entry_open_volume": round(open_volume, 4),
-            "entry_open_slots_used": used_slots,
-        })
-        if max_positions <= 0 or used_slots >= max_positions:
-            self.last_error = (
-                "Account-tier position limit reached: {} of {} allowed Gold positions/slots. "
-                "Existing basket remains under normal management."
-            ).format(used_slots, max_positions)
-            return False
-
-        # Intentionally omit both 'sl' and 'tp'. The broker decides whether
-        # the requested market order can be accepted at the requested volume.
-        result = self._send_market_order(is_buy=is_buy, volume=volume)
-        accepted = (
-            int(mt5.TRADE_RETCODE_DONE),
-            int(mt5.TRADE_RETCODE_DONE_PARTIAL),
+        order_count = int(self.risk["basket_order_count"])
+        order_type = mt5.ORDER_TYPE_BUY if is_buy else mt5.ORDER_TYPE_SELL
+        estimated_margin = mt5.order_calc_margin(
+            order_type,
+            self.symbol,
+            volume,
+            float(tick.ask if is_buy else tick.bid),
         )
-        if result is None or int(result.retcode) not in accepted:
-            code = getattr(result, "retcode", "NO_RESULT") if result else "NO_RESULT"
-            comment = (
-                str(getattr(result, "comment", ""))[:160]
-                if result else str(mt5.last_error())
-            )
+        free_margin = float(getattr(account, "margin_free", 0.0) or 0.0)
+        if estimated_margin is None or not math.isfinite(float(estimated_margin)) or float(estimated_margin) <= 0.0:
+            self.last_error = "Basket entry blocked: MT5 could not calculate required margin for one ticket."
+            return False
+        total_basket_margin = float(estimated_margin) * order_count
+        if free_margin <= 0.0 or total_basket_margin > free_margin * 0.90:
             self.last_error = (
-                "Broker did not accept the {} {:.2f}-lot Gold entry: "
-                "retcode={} comment={}".format(
-                    "BUY" if is_buy else "SELL", volume, code, comment
-                )
-            )
+                "Basket entry blocked before sending orders: {} x {:.2f} lots need about {:.2f} "
+                "account-currency margin; available free margin is {:.2f}. A 10% margin reserve is kept."
+            ).format(order_count, volume, total_basket_margin, free_margin)
             return False
 
-        self.last_entry = time.monotonic()
-        self.last_market_scan["last_entry_volume"] = volume
-        self.last_market_scan["last_entry_side"] = "BUY" if is_buy else "SELL"
+        reference_balance = float(account.balance)
+        basket_tag = int(time.time()) % 100000000
+        basket_comment = "LMB:{:.2f}:{:08d}".format(reference_balance, basket_tag)[:31]
+        filled = 0
+        failed = ""
+        for _ in range(order_count):
+            result = self._send_market_order(
+                is_buy=is_buy,
+                volume=volume,
+                comment=basket_comment,
+            )
+            accepted = (
+                int(mt5.TRADE_RETCODE_DONE),
+                int(mt5.TRADE_RETCODE_DONE_PARTIAL),
+            )
+            if result is None or int(result.retcode) not in accepted:
+                code = getattr(result, "retcode", "NO_RESULT") if result else "NO_RESULT"
+                detail = str(getattr(result, "comment", ""))[:120] if result else str(mt5.last_error())
+                failed = "retcode={} {}".format(code, detail)
+                break
+            filled += 1
+            if int(result.retcode) == int(mt5.TRADE_RETCODE_DONE_PARTIAL):
+                actual_volume = float(getattr(result, "volume", 0.0) or 0.0)
+                failed = (
+                    "Broker partially filled a ticket at {:.4f} lots; remaining basket orders were cancelled "
+                    "to avoid deliberately mixing ticket sizes."
+                ).format(actual_volume)
+                break
+
+        # Any accepted ticket establishes this basket; never top it up on later ticks.
+        if filled > 0:
+            self.last_entry = time.monotonic()
+            self.last_entry_signal_bar = current_signal_bar
+            self.last_entry_signal_direction = 1 if is_buy else -1
+            self.basket_reference_balance = reference_balance
+            self.active_basket_comment = basket_comment
+            self.last_market_scan.update({
+                "basket_side": "BUY" if is_buy else "SELL",
+                "basket_requested_orders": order_count,
+                "basket_filled_orders": filled,
+                "basket_lot_per_order": volume,
+                "basket_comment": basket_comment,
+                "entry_signal_source": "M1_EMA_RSI_CANDLE_MOMENTUM",
+            })
+
+        if filled == order_count:
+            self.last_error = (
+                "Complete {} basket opened: {} x {:.2f} lots, all with Magic {}. "
+                "No individual SL/TP; basket-level TP/SL is active."
+            ).format("BUY" if is_buy else "SELL", filled, volume, MAGIC)
+            return True
+
         self.last_error = (
-            "Aggressive {} Gold basket add accepted by broker: {:.2f} lot; "
-            "no individual SL/TP; basket profit recovery management active."
-        ).format("BUY" if is_buy else "SELL", volume)
-        return True
+            "PARTIAL {} basket: MT5 accepted {} of {} equal {:.2f}-lot tickets. "
+            "The accepted positions are now managed as one basket; no add-on retry. {}"
+        ).format("BUY" if is_buy else "SELL", filled, order_count, volume, failed or "Check broker order history.")
+        return filled > 0
 
     def _sync_broker_exit_history(self):
         """Observe broker-side closures so normal entry pacing stays accurate."""
@@ -973,7 +1062,7 @@ class GoldScalperWorker:
     def step(self):
         terminal = mt5.terminal_info()
         if terminal is None or not terminal.connected:
-            self.last_error = "MT5 terminal connection lost; new entries paused."
+            self.last_error = "MT5 terminal connection lost; basket entries paused."
             return
         self._refresh_day()
         self._sync_broker_exit_history()
@@ -981,98 +1070,136 @@ class GoldScalperWorker:
         if now - self.last_decision < DECISION_INTERVAL:
             return
         self.last_decision = now
+
         tick = mt5.symbol_info_tick(self.symbol)
         if tick is None:
-            self.last_error = "Market data unavailable: MT5 has not supplied a live XAUUSD tick."
+            self._manage_positions(0, 0, 0.0, current_signal=0)
+            self.last_error = "Market data unavailable: MT5 has not supplied a live Gold quote."
             self.last_market_scan["entry_block"] = self.last_error
             self._heartbeat()
             return
-
-        # Keep short bid history only for open-position exit management.
-        self.exit_price_samples.append((now, float(tick.bid)))
-        history_cutoff = now - (EXIT_TREND_LOOKBACK_SECONDS + 2.0)
-        self.exit_price_samples = [
-            sample for sample in self.exit_price_samples
-            if sample[0] >= history_cutoff
-        ]
 
         m1_raw = mt5.copy_rates_from_pos(self.symbol, mt5.TIMEFRAME_M1, 0, 120)
-        m5_raw = mt5.copy_rates_from_pos(self.symbol, mt5.TIMEFRAME_M5, 0, 120)
-        if m1_raw is None or m5_raw is None:
-            self.last_error = "Market data unavailable: MT5 did not return both M1 and M5 Gold candles."
+        if m1_raw is None or len(m1_raw) < 20:
+            self._manage_positions(0, 0, 0.0, current_signal=0)
+            self.last_error = "M1 candle history is unavailable; existing basket exits remain active."
             self.last_market_scan["entry_block"] = self.last_error
             self._heartbeat()
             return
+
         m1 = [
-            {"open": float(row["open"]), "high": float(row["high"]),
-             "low": float(row["low"]), "close": float(row["close"])}
+            {
+                "time": int(row["time"]),
+                "open": float(row["open"]),
+                "high": float(row["high"]),
+                "low": float(row["low"]),
+                "close": float(row["close"]),
+            }
             for row in m1_raw
         ]
-        m5 = [
-            {"open": float(row["open"]), "high": float(row["high"]),
-             "low": float(row["low"]), "close": float(row["close"])}
-            for row in m5_raw
-        ]
-        score = market_scores(m1, m5, float(tick.bid), float(tick.ask),
-                              self.previous_bid, self.previous_delta)
-        if score is None:
-            self.last_market_scan = {
-                **self.last_market_scan,
-                "entry_block": "Waiting for at least 40 M1 and 40 M5 candles plus valid M1 ATR/price data",
-            }
-            self._heartbeat()
-            return
-        buy, sell, atr, self.previous_bid, self.previous_delta = score
+        tick_price = (float(tick.bid) + float(tick.ask)) / 2.0
+        direction = m1_ema_rsi_momentum_signal(
+            m1,
+            current_price=tick_price,
+            ema_period=int(self.risk["entry_ema_period"]),
+            rsi_period=int(self.risk["entry_rsi_period"]),
+            buy_rsi=float(self.risk["entry_rsi_buy"]),
+            sell_rsi=float(self.risk["entry_rsi_sell"]),
+        )
+
         info = mt5.symbol_info(self.symbol)
+        point = float(getattr(info, "point", 0.0) or 0.0) if info else 0.0
         spread_points = (
-            (float(tick.ask) - float(tick.bid)) / float(info.point)
-            if info is not None and float(info.point or 0) > 0 else 0.0
+            (float(tick.ask) - float(tick.bid)) / point if point > 0 else float("inf")
         )
-        raw_direction = direction_from_tick_delta(self.previous_delta)
-        direction = raw_direction
-        exit_direction = direction_from_recent_price_drift(
-            self.exit_price_samples,
-            now=now,
-            lookback_seconds=EXIT_TREND_LOOKBACK_SECONDS,
-            minimum_move=float(atr) * EXIT_TREND_MIN_MOVE_ATR,
+        m5_raw = mt5.copy_rates_from_pos(self.symbol, mt5.TIMEFRAME_M5, 0, 120)
+        buy_score = 0
+        sell_score = 0
+        atr = 0.0
+        if m5_raw is not None and len(m5_raw) >= 40 and len(m1) >= 40:
+            m5 = [
+                {
+                    "open": float(row["open"]),
+                    "high": float(row["high"]),
+                    "low": float(row["low"]),
+                    "close": float(row["close"]),
+                }
+                for row in m5_raw
+            ]
+            scored = market_scores(m1, m5, float(tick.bid), float(tick.ask))
+            if scored is not None:
+                buy_score, sell_score, atr, _unused_bid, _unused_delta = scored
+
+        signal_bar = int(m1_raw[-1]["time"])
+        allowed_hours = within_trading_hours(
+            datetime.now().astimezone().hour,
+            bool(self.risk["trading_hours_enabled"]),
+            int(self.risk["trading_start_hour"]),
+            int(self.risk["trading_stop_hour"]),
         )
+        spread_allowed = math.isfinite(spread_points) and spread_points <= int(self.risk["spread_filter_points"])
         self.last_market_scan = {
-            "buy_score": int(buy), "sell_score": int(sell),
-            "signal_source": "latest_observed_bid_tick",
-            "tick_delta": float(self.previous_delta),
-            "raw_signal": "BUY" if raw_direction > 0 else "SELL" if raw_direction < 0 else "WAIT",
-            "signal_confirmation_seconds": 0.0,
-            "entry_pause_seconds": REENTRY_COOLDOWN,
-            "exit_signal_source": "two_second_bid_price_drift",
-            "exit_confirmation_seconds": EXIT_TREND_LOOKBACK_SECONDS,
-            "exit_signal": "BUY" if exit_direction > 0 else "SELL" if exit_direction < 0 else "WAIT",
-            "minimum_basket_hold_seconds": BASKET_MIN_HOLD_SECONDS,
-            "loss_exit_minimum_age_seconds": BASKET_EARLY_LOSS_EXIT_SECONDS,
-            "recovery_review_seconds": BASKET_RECOVERY_REVIEW_SECONDS,
-            "hard_stop_atr": BASKET_HARD_STOP_ATR,
-            "atr": float(atr), "spread_points": round(spread_points, 1),
-            "spread_price": round(float(tick.ask) - float(tick.bid), 5),
+            "buy_score": int(buy_score),
+            "sell_score": int(sell_score),
+            "signal_source": "M1_EMA_{}_RSI_{}_CANDLE_MOMENTUM".format(
+                self.risk["entry_ema_period"], self.risk["entry_rsi_period"]
+            ),
             "signal": "BUY" if direction > 0 else "SELL" if direction < 0 else "WAIT",
-            "entry_block": "Signal found; submitting broker market order" if direction else
-                "No directional edge yet; continuously scanning developing price movement",
+            "m1_signal_bar": signal_bar,
+            "spread_points": round(spread_points, 1) if math.isfinite(spread_points) else None,
+            "spread_filter_points": int(self.risk["spread_filter_points"]),
+            "spread_allowed": bool(spread_allowed),
+            "trading_hours_allowed": bool(allowed_hours),
+            "trading_hours_enabled": bool(self.risk["trading_hours_enabled"]),
+            "atr": float(atr),
+            "basket_order_count_setting": int(self.risk["basket_order_count"]),
+            "basket_tp_mode": str(self.risk["basket_tp_mode"]),
+            "basket_tp_usd": float(self.risk["basket_tp_usd"]),
+            "basket_tp_percent": float(self.risk["basket_tp_percent"]),
+            "basket_sl_percent": float(self.risk["basket_sl_percent"]),
+            "auto_lot_enabled": bool(self.risk["auto_lot_enabled"]),
+            "lot_sizing_mode": "AUTO_FORMULA" if self.risk["auto_lot_enabled"] else "MANUAL_BALANCE_STEPS",
+            "entry_block": (
+                "M1 signal found; checking basket, spread and hours"
+                if direction else
+                "Waiting for EMA 9 cross + RSI threshold + live candle momentum"
+            ),
         }
-        self._manage_positions(buy, sell, atr, confirmed_direction=exit_direction)
+
+        # Whole-basket TP/SL and reversal handling must keep running even when
+        # the user has stopped new entries or the M1 candle feed is stale.
+        self._manage_positions(
+            buy_score, sell_score, atr, current_signal=direction
+        )
         self._apply_limits()
+
         if self.disconnect_pending and not self._managed_positions():
             mt5.shutdown()
             self.disconnected = True
             return
+
         if self.session_active:
-            if direction:
-                opened = self._open_position(direction, atr)
-                if not opened:
-                    self.last_market_scan["entry_block"] = self.last_error or "Entry conditions not satisfied"
-            else:
-                self.last_error = (
-                    "Waiting for the next observed Gold tick to choose direction. "
-                    "BUY score {} / SELL score {}."
-                ).format(buy, sell)
+            if self._managed_positions():
+                self.last_market_scan["entry_block"] = (
+                    "One basket is already open; all same-direction tickets are managed together."
+                )
+            elif not spread_allowed:
+                self.last_error = "Spread filter blocked the new basket: {:.1f} points > {}.".format(
+                    spread_points, self.risk["spread_filter_points"]
+                )
                 self.last_market_scan["entry_block"] = self.last_error
+            elif not allowed_hours:
+                self.last_error = "Trading-hours filter blocked new basket entries (VPS local time)."
+                self.last_market_scan["entry_block"] = self.last_error
+            elif direction:
+                opened = self._open_basket(direction, signal_bar)
+                if not opened:
+                    self.last_market_scan["entry_block"] = self.last_error or "Basket entry was not accepted."
+            else:
+                self.last_error = "No qualifying M1 EMA/RSI/candle-momentum cross; continuously scanning."
+                self.last_market_scan["entry_block"] = self.last_error
+        else:
+            self.last_market_scan["entry_block"] = "Session stopped; existing basket exits remain active."
         self._heartbeat()
 
     def dashboard(self) -> dict:
@@ -1168,7 +1295,7 @@ class GoldScalperWorker:
             "executions": [],
             "ai_decisions": [],
             "market_scan": dict(self.last_market_scan),
-            "message": self.last_error or self.session_stop_reason or "Managed XAUUSD multi-scalper is connected and scanning live M1/M5 price movement.",
+            "message": self.last_error or self.session_stop_reason or "Managed XAUUSD basket scalper is connected and scanning M1 EMA/RSI/candle momentum.",
         }
 
     def close(self):
