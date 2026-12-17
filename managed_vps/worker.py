@@ -13,21 +13,13 @@ from typing import Any
 
 import MetaTrader5 as mt5
 
+from .settings import validate_risk_settings
 from .strategy import (
-    account_tier_slots_used,
-    balance_equity_entry_plan,
-    basket_exit_reason,
-    basket_profit_exit_allowed,
-    direction_from_tick_delta,
-    direction_from_recent_price_drift,
-    EXIT_TREND_LOOKBACK_SECONDS,
-    EXIT_TREND_MIN_MOVE_ATR,
-    BASKET_MIN_HOLD_SECONDS,
-    BASKET_RECOVERY_REVIEW_SECONDS,
-    BASKET_EARLY_LOSS_EXIT_SECONDS,
-    BASKET_EARLY_LOSS_EXIT_ATR,
-    BASKET_HARD_STOP_ATR,
+    configurable_basket_exit_reason,
+    lot_size_for_balance,
     market_scores,
+    m1_ema_rsi_momentum_signal,
+    within_trading_hours,
 )
 
 MAGIC = 26112701
@@ -88,31 +80,7 @@ class GoldScalperWorker:
 
     @staticmethod
     def _validate_risk(value: dict) -> dict:
-        if not isinstance(value, dict):
-            value = {}
-        limits = {
-            "risk_per_trade": (0.1, 1.0, 0.25, float),
-            "max_daily_loss_percent": (0.5, 5.0, 2.0, float),
-            "max_open_positions": (1, 10, 7, int),
-            "max_trades_per_day": (1, 50, 20, int),
-            "max_lot": (0.01, 5.00, 1.00, float),
-            "profit_target_usd": (5, 100, 50, float),
-        }
-        result = {}
-        for key, (minimum, maximum, default, convert) in limits.items():
-            raw = value.get(key, default)
-            if isinstance(raw, bool):
-                raise ValueError("Invalid risk setting: " + key)
-            try:
-                number = convert(raw)
-            except (TypeError, ValueError, OverflowError) as exc:
-                raise ValueError("Invalid risk setting: " + key) from exc
-            if not math.isfinite(float(number)) or number < minimum or number > maximum:
-                raise ValueError("Risk setting {} must be between {} and {}.".format(key, minimum, maximum))
-            if convert is int and float(raw) != number:
-                raise ValueError("Risk setting {} must be a whole number.".format(key))
-            result[key] = number
-        return result
+        return validate_risk_settings(value)
 
     def _connect(self):
         login = int(self.account["account_login"])
@@ -295,8 +263,8 @@ class GoldScalperWorker:
                     "stop_reason": self.session_stop_reason,
                 },
                 "message": (
-                    "Settings saved. LM AUTO TRADER uses fixed-size basket entries; "
-                    "the legacy per-trade and daily risk settings do not block execution."
+                    "Basket settings saved. New entries use the configured M1 signal, "
+                    "one-basket limit, basket TP/SL and selected lot-sizing mode."
                 ),
             }}
         if action == "start":
@@ -554,7 +522,8 @@ class GoldScalperWorker:
         return mt5.ORDER_FILLING_RETURN
 
     def _send_market_order(self, is_buy: bool, volume: float,
-                           position_ticket: int | None = None):
+                           position_ticket: int | None = None,
+                           comment: str | None = None):
         tick = mt5.symbol_info_tick(self.symbol)
         info = mt5.symbol_info(self.symbol)
         if tick is None or info is None:
@@ -569,7 +538,7 @@ class GoldScalperWorker:
             "price": price,
             "deviation": MAX_SLIPPAGE_POINTS,
             "magic": MAGIC,
-            "comment": "LM-AUTO-GOLD-SCALPER",
+            "comment": str(comment or "LM-AUTO-GOLD-SCALPER")[:31],
             "type_time": mt5.ORDER_TIME_GTC,
             "type_filling": self._type_filling(info),
         }
