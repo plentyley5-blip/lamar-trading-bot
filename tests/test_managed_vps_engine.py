@@ -117,29 +117,29 @@ class ManagedGoldBasketLifecycleTests(unittest.TestCase):
         )
         self.assertEqual(result, "")
 
-    def test_small_positive_combined_net_profit_closes_the_whole_basket(self):
+    def test_small_positive_combined_net_profit_closes_when_followthrough_fades(self):
         result = basket_exit_reason(
-            "SELL", 3.0, 0.15, 0.20, 55, 60, 0.0, 0.10
+            "SELL", 3.0, 0.15, 0.20, 55, 60, 0.0, 0.50
         )
-        self.assertEqual(result, "close_profitable_basket")
+        self.assertEqual(result, "secure_basket_profit_on_weak_followthrough")
 
     def test_positive_basket_closes_on_confirmed_reversal_even_below_target(self):
         result = basket_exit_reason(
             "SELL", 3.0, 0.20, 0.40, 80, 50, 0.0, 0.50
         )
-        self.assertEqual(result, "secure_basket_profit_on_reversal")
+        self.assertEqual(result, "secure_basket_profit_on_weak_followthrough")
 
-    def test_losing_basket_waits_for_six_seconds_and_sustained_adverse_drift(self):
-        early = basket_exit_reason(
-            "SELL", 5.99, -1.0, 0.0, 80, 50, 0.80, 0.10,
-            confirmed_direction=1,
+    def test_losing_basket_waits_for_recovery_window_unless_stop_is_reached(self):
+        before_timeout = basket_exit_reason(
+            "SELL", 59.0, -1.0, 0.0, 80, 50, 0.80, 0.10,
+            confirmed_direction=-1,
         )
-        small_adverse_move = basket_exit_reason(
-            "SELL", 30.0, -1.0, 0.0, 80, 50, 0.24, 0.10,
-            confirmed_direction=1,
+        hard_stop = basket_exit_reason(
+            "SELL", 10.0, -1.0, 0.0, 80, 50, 1.25, 0.10,
+            confirmed_direction=-1,
         )
-        self.assertEqual(early, "")
-        self.assertEqual(small_adverse_move, "")
+        self.assertEqual(before_timeout, "")
+        self.assertEqual(hard_stop, "close_losing_basket_hard_stop")
 
     def test_losing_basket_does_not_close_on_reversal(self):
         result = basket_exit_reason(
@@ -149,7 +149,8 @@ class ManagedGoldBasketLifecycleTests(unittest.TestCase):
 
     def test_basket_protects_positive_profit_after_giveback(self):
         result = basket_exit_reason(
-            "SELL", 15.0, 0.20, 0.80, 55, 60, 0.0, 0.50
+            "SELL", 15.0, 0.20, 0.80, 55, 60, 0.0, 0.50,
+            confirmed_direction=-1,
         )
         self.assertEqual(result, "secure_basket_profit_after_giveback")
 

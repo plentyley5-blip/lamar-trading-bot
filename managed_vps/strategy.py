@@ -378,14 +378,17 @@ def position_exit_reason(
 
 
 
-# Fast scalping cycle: allow a few seconds for the move to develop, secure a
-# small net gain, and cut an aged basket when short-term drift confirms reversal.
+# Profit handling only. Entry cadence and direction selection remain the
+# existing tick-reactive worker behaviour.
 BASKET_MIN_HOLD_SECONDS = 3.0
-BASKET_LOSS_INVALIDATION_SECONDS = 6.0
-BASKET_LOSS_INVALIDATION_ATR = 0.25
+BASKET_MAX_RECOVERY_SECONDS = 60.0
+BASKET_EARLY_LOSS_EXIT_SECONDS = 12.0
+BASKET_EARLY_LOSS_EXIT_ATR = 0.80
+BASKET_HARD_STOP_ATR = 1.25
 BASKET_PROFIT_GIVEBACK_FRACTION = 0.15
 BASKET_PROFIT_LOCK_TRIGGER = 0.10
 
+# Short drift is used only to manage open positions; it never gates entries.
 EXIT_TREND_LOOKBACK_SECONDS = 2.0
 EXIT_TREND_MIN_MOVE_ATR = 0.03
 
@@ -413,67 +416,78 @@ def basket_exit_reason(
     profit_target: float = 0.10,
     confirmed_direction: int = 0,
 ) -> str:
-    """Evaluate same-direction Gold positions as one profit-managed scalping basket.
+    """Manage a Gold basket without changing the aggressive entry engine.
 
-    Ordinary opposite ticks do not close a basket. A profitable basket can be
-    closed after a three-second minimum hold once net profit reaches the small
-    scalp target or a confirmed reversal/giveback calls for protection. A losing
-    basket is cut after six seconds only when >=0.25 ATR adverse movement and a
-    sustained opposite direction are both confirmed. Individual tickets still
-    have no broker-side SL/TP; treat that limitation as material live risk.
+    Losing baskets may recover for up to 60 seconds while the recovery thesis
+    remains valid. A hard ATR stop always wins; a confirmed adverse move can
+    also invalidate recovery earlier. Profitable baskets take the full target
+    when reached, but bank the smaller net gain when follow-through fades.
     """
     age = max(0.0, float(age_seconds))
     net = float(net_profit)
     peak = max(0.0, float(peak_profit))
     adverse = max(0.0, float(adverse_move_atr))
     target = max(0.0, float(profit_target))
+    normalized_side = side.upper()
+    side_direction = 1 if normalized_side == "BUY" else -1 if normalized_side == "SELL" else 0
 
     opposite_direction = (
-        (side.upper() == "BUY" and int(confirmed_direction) < 0)
-        or (side.upper() == "SELL" and int(confirmed_direction) > 0)
+        side_direction != 0 and int(confirmed_direction) == -side_direction
     )
-    if (
-        net < 0.0
-        and opposite_direction
-        and age >= BASKET_LOSS_INVALIDATION_SECONDS
-        and adverse >= BASKET_LOSS_INVALIDATION_ATR
-    ):
-        return "close_losing_basket_on_confirmed_reversal"
-
-    # A single opposite tick is normal market noise for a fast scalper.
-    # The worker passes an exit direction only after a full price-drift window.
-
-    if age < BASKET_MIN_HOLD_SECONDS:
-        return ""
+    recovery_direction = (
+        side_direction != 0 and int(confirmed_direction) == side_direction
+    )
 
     reversed_signal = reversal_from_scores(
-        side,
+        normalized_side,
         buy_score,
         sell_score,
         minimum_reversal_score=60,
         minimum_advantage=8,
     )
 
-    # Close the group together once the combined P/L is positive.
+    # Loss protection is independent of the minimum profitable hold.
+    if net <= 0.0:
+        if adverse >= BASKET_HARD_STOP_ATR:
+            return "close_losing_basket_hard_stop"
+
+        if age >= BASKET_MAX_RECOVERY_SECONDS:
+            return "close_losing_basket_recovery_timeout"
+
+        # Give a losing basket time to return toward its entry zone. Only cut
+        # earlier when price has moved materially against the basket and both
+        # price drift and M1/M5 scores reject the original direction.
+        if (
+            age >= BASKET_EARLY_LOSS_EXIT_SECONDS
+            and adverse >= BASKET_EARLY_LOSS_EXIT_ATR
+            and opposite_direction
+            and reversed_signal
+        ):
+            return "close_losing_basket_on_confirmed_reversal"
+
+        # Otherwise hold for recovery, subject to the hard stop and 60s cap.
+        return ""
+
+    # Winning baskets get a short three-second breathing window, then secure
+    # profits rather than waiting indefinitely for an aspirational target.
+    if age < BASKET_MIN_HOLD_SECONDS:
+        return ""
+
     if net >= target and target > 0.0:
         return "close_profitable_basket"
 
-    if reversed_signal and net > 0.0:
-        return "secure_basket_profit_on_reversal"
+    if net >= BASKET_PROFIT_LOCK_TRIGGER:
+        # If short-term drift no longer agrees with the open direction, or
+        # score momentum has reversed, bank the available small net profit.
+        if opposite_direction or int(confirmed_direction) == 0 or reversed_signal:
+            return "secure_basket_profit_on_weak_followthrough"
 
-    # Arm protection as soon as the basket has earned a small net gain,
-    # not only after it has reached the larger full scalp target. Once armed,
-    # protect at least 75% of the peak by closing after a 25% giveback.
-    lock_trigger = min(target, BASKET_PROFIT_LOCK_TRIGGER) if target > 0.0 else BASKET_PROFIT_LOCK_TRIGGER
-    if (
-        peak >= lock_trigger
-        and net > 0.0
-        and net <= peak * (1.0 - BASKET_PROFIT_GIVEBACK_FRACTION)
-    ):
-        return "secure_basket_profit_after_giveback"
+        if (
+            peak >= BASKET_PROFIT_LOCK_TRIGGER
+            and net <= peak * (1.0 - BASKET_PROFIT_GIVEBACK_FRACTION)
+        ):
+            return "secure_basket_profit_after_giveback"
 
-    # A red basket without the confirmed, aged, adverse reversal conditions
-    # remains open. Broker margin/stop-out rules remain external to this worker.
     return ""
 
 def reversal_from_scores(
