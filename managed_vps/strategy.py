@@ -167,9 +167,9 @@ def position_exit_reason(
 ) -> str:
     """Return software exit signals only for positions already in net profit.
 
-    A reversal while red is deliberately not a close instruction. Broker-side
-    emergency SL/TP remain active because software cannot guarantee loss-free
-    exits during gaps, slippage, or broker-side liquidation.
+    A reversal while red is deliberately not a close instruction. This worker
+    does not attach an individual SL/TP; broker stop-out rules can still liquidate
+    the account when margin is insufficient.
     """
     age = max(0.0, float(age_seconds))
     net = float(net_profit)
@@ -236,7 +236,8 @@ def basket_exit_reason(
     A whole basket may close when its combined net profit reaches the small
     scalp target, a confirmed reversal occurs while net positive, or protected
     basket profit gives back. Individual tickets deliberately have no fixed
-    broker SL/TP; daily-loss and emergency-margin guards protect the account.
+    SL/TP. A red basket remains open; broker stop-out rules are the external
+    liquidation boundary.
     """
     age = max(0.0, float(age_seconds))
     net = float(net_profit)
@@ -270,7 +271,7 @@ def basket_exit_reason(
         return "secure_basket_profit_after_giveback"
 
     # An opposite signal while the basket is red is not a market-close
-    # instruction. Broker-side emergency SL remains the final loss boundary.
+    # instruction. Broker margin/stop-out rules remain external to this worker.
     return ""
 
 def reversal_from_scores(
