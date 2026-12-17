@@ -165,14 +165,12 @@ def position_exit_reason(
     adverse_move_atr: float,
     profit_arm: float = 0.10,
 ) -> str:
-    """Choose a software exit only after the entry has had time to develop.
+    """Return software exit signals only for positions already in net profit.
 
-    Broker-side SL/TP remain active throughout as hard protection. After the
-    eight-second grace period, positive net profit is secured on a confirmed
-    reversal or a meaningful giveback. A losing position is cut only after
-    ten seconds when a strong opposite signal is accompanied by adverse
-    movement, not merely because a fast score briefly changes.
-    """
+    A reversal while red is deliberately not a close instruction. Broker-side
+    emergency SL/TP remain active because software cannot guarantee loss-free
+    exits during gaps, slippage, or broker-side liquidation.
+    
     age = max(0.0, float(age_seconds))
     net = float(net_profit)
     peak = max(0.0, float(peak_profit))
@@ -221,14 +219,14 @@ def basket_exit_reason(
     adverse_move_atr: float,
     profit_target: float = 0.10,
 ) -> str:
-    """Evaluate all same-direction Gold positions as one profit-managed basket.
+    """Evaluate same-direction Gold positions as one profit-managed basket.
 
-    A basket must have no newly-added position younger than eight seconds
-    before software exits are considered. Once eligible, a small positive
-    aggregate net P/L is enough to close the whole basket. A losing basket is
-    only cut after ten seconds when an opposite signal is confirmed and price
-    has moved materially against the basket. Broker SL/TP remain active.
-    """
+    Positive net profit, reversal, or profit giveback can trigger a close
+    request; the worker then filters each ticket and closes only tickets
+    above its net-profit cushion. A losing basket is never market-closed
+    merely because the signal reverses. Broker-side emergency SL/TP remain
+    active.
+    
     age = max(0.0, float(age_seconds))
     net = float(net_profit)
     peak = max(0.0, float(peak_profit))
