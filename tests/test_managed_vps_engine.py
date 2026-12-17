@@ -129,16 +129,16 @@ class ManagedGoldBasketLifecycleTests(unittest.TestCase):
         )
         self.assertEqual(result, "secure_basket_profit_on_weak_followthrough")
 
-    def test_losing_basket_waits_for_recovery_window_unless_stop_is_reached(self):
-        before_timeout = basket_exit_reason(
-            "SELL", 59.0, -1.0, 0.0, 80, 50, 0.80, 0.10,
+    def test_losing_basket_is_not_closed_just_because_sixty_seconds_elapsed(self):
+        after_review = basket_exit_reason(
+            "SELL", 75.0, -1.0, 0.0, 80, 50, 0.80, 0.10,
             confirmed_direction=-1,
         )
         hard_stop = basket_exit_reason(
-            "SELL", 10.0, -1.0, 0.0, 80, 50, 1.25, 0.10,
+            "SELL", 75.0, -1.0, 0.0, 80, 50, 1.25, 0.10,
             confirmed_direction=-1,
         )
-        self.assertEqual(before_timeout, "")
+        self.assertEqual(after_review, "")
         self.assertEqual(hard_stop, "close_losing_basket_hard_stop")
 
     def test_losing_basket_does_not_close_on_reversal(self):
