@@ -92,9 +92,10 @@ class ManagedGoldScoringTests(unittest.TestCase):
         self.assertEqual(direction_from_scores(75, 70), 0)
 
     def test_entry_requires_a_stronger_edge_than_noise_level(self):
-        self.assertEqual(direction_from_scores(61, 50), 0)
-        self.assertEqual(direction_from_scores(70, 62), 0)
-        self.assertEqual(direction_from_scores(70, 60), 1)
+        self.assertEqual(direction_from_scores(59, 50), 0)
+        self.assertEqual(direction_from_scores(61, 55), 0)
+        self.assertEqual(direction_from_scores(61, 53), 1)
+        self.assertEqual(direction_from_scores(70, 62), 1)
 
     def test_confirmed_opposing_score_is_a_reversal(self):
         self.assertTrue(reversal_from_scores("BUY", 55, 75))
