@@ -1,0 +1,22 @@
+name: LM Gold profit-first trial checks
+
+on:
+  push:
+    branches:
+      - lm-gold-profit-first-trial
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  managed-vps-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile managed VPS modules
+        run: python -m compileall -q managed_vps
+      - name: Run profit-first strategy regression tests
+        run: python -m unittest managed_vps.tests.test_profit_first_strategy -v
