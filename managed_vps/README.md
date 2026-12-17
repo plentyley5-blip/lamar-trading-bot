@@ -10,15 +10,23 @@ This service is the runtime behind the existing LM Analyzer mini-app. It impleme
 - `session_stop`
 - `disconnect`
 
-The Android UI remains the existing broker picker → exact MT5 server → login/password → Connect to MT5 flow. The six existing risk controls are passed through unchanged: risk per trade, max daily loss, max open positions, max trades per day, max lot per entry, and session profit target.
+The broker connection flow remains broker picker → exact MT5 server → login/password → Connect to MT5. The connector configuration API supports the basket controls documented below; the Android settings screen itself is not stored in this repository, so its visible controls must be updated in the Android source separately.
 
 ## Runtime behaviour
 
 Each LM Analyzer user receives an isolated worker process. The worker attaches to the broker MT5 terminal already opened and authenticated in the dedicated Windows desktop session. Keep that terminal open while the connector runs. The connector does not create a fresh portable terminal copy, avoiding first-login Python IPC initialization failures.
 
-The worker scans only Gold (XAUUSD and broker suffixes such as XAUUSDm/XAUUSDc). It calculates M1/M5 EMA, RSI, MACD, momentum, ATR and tick acceleration scores, then continuously evaluates BUY/SELL/WAIT. It manages its own positions using positive-net-profit reversal exits, profit-lock trailing, an account-level session target, daily loss guard, broker contract/margin calculations and an emergency broker-side stop. It does not set a fixed take-profit order.
+The worker scans Gold (XAUUSD and broker suffixes such as XAUUSDm/XAUUSDc) using the M1 signal: price crossing EMA 9, RSI above 55 for BUY / below 45 for SELL, and live candle momentum in the same direction. M5 scores are telemetry only and are not entry gates.
 
-The $5 minimum threshold is evaluated in USD-equivalent account equity; USC accounts are converted at 100 USC per USD. Broker minimum volume and free-margin checks still decide whether a trade can be placed.
+When a valid signal appears and there is no open LM basket, the worker submits the configured 5–9 same-direction market orders in one batch. Every ticket uses the same per-ticket lot, the same magic number (`26112701`), and a shared basket comment containing the opening balance. No averaging, grid or add-on entries are made while any LM basket ticket remains open.
+
+There are no individual SL/TP fields on the market orders. The worker totals the open basket's P/L, swap and opening commission and closes all basket positions when the configured fixed-USD or balance-percentage TP is reached, when the balance-percentage basket SL is reached, or when an opposite M1 signal appears (if enabled). The next basket is not sent until MT5 confirms the old basket is flat and the one-second re-entry pause has elapsed.
+
+The manual lot schedule defaults to the balance thresholds supplied for this strategy. Auto-lot can be enabled to use `balance * auto_lot_risk_percent / 1000`; `max_lot` caps either sizing mode. Both sizing modes are rounded down to the broker's volume step and never rounded up to the broker minimum.
+
+A multi-ticket basket requires an MT5 hedging account. MT5 netting/exchange accounts merge same-symbol orders into one position; the connector blocks basket entry on those account modes instead of claiming that multiple tickets are present.
+
+The spread filter and start/stop hour filter apply to new basket entries. Hours use the Windows VPS machine's local timezone. A news-calendar blackout is not currently integrated into this worker. Basket TP/SL and reversal exits are software-managed, not broker-side protective orders; the VPS worker and MT5 connection must remain online for them to execute.
 
 ## Requirements
 
