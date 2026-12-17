@@ -132,7 +132,8 @@ class M1EntrySignalTests(unittest.TestCase):
 
     def test_score_entry_still_rejects_weak_or_tied_scores(self):
         self.assertEqual(direction_from_scores(68, 64, 60, 5), 0)
-        self.assertEqual(direction_from_scores(59, 90, 60, 5), 0)
+        self.assertEqual(direction_from_scores(64, 68, 60, 5), 0)
+        self.assertEqual(direction_from_scores(64, 68, 70, 5), 0)
 
     def test_buy_requires_ema_cross_rsi_and_bullish_candle(self):
         rates, price = trend_rates(1)
