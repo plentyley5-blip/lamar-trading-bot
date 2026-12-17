@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 
 $root = 'C:\Users\Administrator\Downloads\lamar-trading-bot-main\lamar-trading-bot-main'
 $python = Join-Path $root '.venv\Scripts\python.exe'
-$ref = 'c38e199029c2aed7a8842ca64136d8fb9ca2f33b'
+$ref = 'fae455140edafe8876d681e6d3ca80e4a9341763'
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
 $backup = Join-Path $root ('basket-entry-backup-' + $stamp)
 
