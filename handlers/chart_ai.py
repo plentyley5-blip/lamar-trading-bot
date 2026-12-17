@@ -1,5 +1,5 @@
 """Premium LM AI analysis for the currently selected live chart. No order execution."""
-import json, math, re, os, datetime as dt, urllib.error, urllib.parse, urllib.request
+import base64, binascii, json, math, re, os, datetime as dt, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler
 from analysis_common import GEMINI_API_BASE, GEMINI_MODEL, GEMINI_FALLBACK_MODELS, api_key, json_response
@@ -8,7 +8,7 @@ from handlers.subscription_access import has_lm_analyzer_access
 from handlers.market_candles import _candles as fetch_provider_candles, INTERVALS as MARKET_INTERVALS
 from service_cache import read_shared_cache, write_shared_cache, claim_shared_cache_refresh, release_shared_cache_refresh, claim_provider_credits
 
-MAX_BODY=180000
+MAX_BODY=2400000
 MAX_CANDLES=180
 ALLOWED_TIMEFRAMES={"1min","5min","15min","30min","1h","4h","1day"}
 ALLOWED_DRAWINGS={"horizontal_line","trendline","rectangle","text","arrow"}
@@ -55,7 +55,28 @@ def _validate(payload):
         if kind in ALLOWED_DRAWINGS:
             drawings.append({"type":kind,"label":str(d.get("label") or "")[:80],
                              "price":d.get("price"),"anchors":d.get("anchors") if isinstance(d.get("anchors"),list) else []})
-    return symbol,timeframe,candles,question,drawings
+    conversation_context=str(payload.get("conversation_context") or "").strip()
+    if len(conversation_context)>6000: conversation_context=conversation_context[-6000:]
+    image_data_url=str(payload.get("image_data_url") or "").strip()
+    image=None
+    if image_data_url:
+        match=re.fullmatch(r"data:image/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)",image_data_url)
+        if not match: raise ValueError("Attach a valid JPEG, PNG or WebP chart image.")
+        mime_suffix=match.group(1).lower()
+        encoded=match.group(2)
+        try:
+            decoded=base64.b64decode(encoded,validate=True)
+        except (binascii.Error,ValueError):
+            raise ValueError("The attached chart image is not valid base64 data.")
+        if not decoded or len(decoded)>1500000: raise ValueError("The attached chart image must be 1.5 MB or smaller.")
+        valid_signature=(
+            (mime_suffix in {"jpeg","jpg"} and decoded.startswith(b"\\xff\\xd8\\xff")) or
+            (mime_suffix=="png" and decoded.startswith(b"\\x89PNG\\r\\n\\x1a\\n")) or
+            (mime_suffix=="webp" and len(decoded)>=12 and decoded[:4]==b"RIFF" and decoded[8:12]==b"WEBP")
+        )
+        if not valid_signature: raise ValueError("The attached file does not match its image format.")
+        image={"mime_type":"image/jpeg" if mime_suffix in {"jpeg","jpg"} else "image/"+mime_suffix,"data":encoded}
+    return symbol,timeframe,candles,question,drawings,image,conversation_context
 
 def _current_market_candles(symbol, timeframe):
     """Use the same provider/cache as LM Chart and refuse stale AI inputs."""
@@ -98,11 +119,14 @@ def _current_market_candles(symbol, timeframe):
         raise
 
 
-def _ask_gemini(prompt):
+def _ask_gemini(prompt,image=None):
     key=api_key(); models=[]
     for model in (GEMINI_MODEL,)+tuple(GEMINI_FALLBACK_MODELS):
         if model and model not in models: models.append(model)
-    payload={"contents":[{"role":"user","parts":[{"text":prompt}]}],
+    parts=[{"text":prompt}]
+    if isinstance(image,dict) and image.get("data") and image.get("mime_type"):
+        parts.append({"inlineData":{"mimeType":image["mime_type"],"data":image["data"]}})
+    payload={"contents":[{"role":"user","parts":parts}],
              "generationConfig":{"temperature":0.15,"responseMimeType":"application/json"}}
     data=json.dumps(payload,separators=(",",":"),ensure_ascii=False).encode("utf-8")
     last=""
@@ -110,7 +134,7 @@ def _ask_gemini(prompt):
         req=urllib.request.Request(GEMINI_API_BASE+urllib.parse.quote(model,safe="")+":generateContent",data=data,
             headers={"x-goog-api-key":key,"Content-Type":"application/json","Accept":"application/json"},method="POST")
         try:
-            with urllib.request.urlopen(req,timeout=16) as response:
+            with urllib.request.urlopen(req,timeout=28 if image else 16) as response:
                 response_data=json.loads(response.read().decode("utf-8","replace"))
             parts=(((response_data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
             text="\n".join(str(p.get("text") or "") for p in parts if isinstance(p,dict)).strip()
@@ -125,7 +149,7 @@ def _ask_gemini(prompt):
         except (json.JSONDecodeError,RuntimeError) as exc: last=str(exc)[:180]; break
     raise RuntimeError(last or "LM AI could not complete the chart analysis.")
 
-def _clean_result(raw):
+def _clean_result(raw,allowed_times=None):
     bias=str(raw.get("bias") or "NEUTRAL").upper()
     if bias not in {"BULLISH","BEARISH","NEUTRAL"}: bias="NEUTRAL"
     signal=str(raw.get("signal") or "WAIT").upper()
@@ -147,7 +171,7 @@ def _clean_result(raw):
         except (TypeError,ValueError): pass
     if signal in {"BUY","SELL"} and not (entry and stop and targets): signal="WAIT"
     annotations=[]
-    for d in (raw.get("annotations") if isinstance(raw.get("annotations"),list) else [])[:30]:
+    for d in (raw.get("annotations") if isinstance(raw.get("annotations"),list) else [])[:40]:
         if not isinstance(d,dict): continue
         kind=str(d.get("type") or "").lower()
         if kind not in ALLOWED_DRAWINGS: continue
@@ -163,18 +187,33 @@ def _clean_result(raw):
                     if not isinstance(a,dict): continue
                     p=float(a.get("price",0)); t=str(a.get("time") or "")
                     if not math.isfinite(p) or p<=0 or not t: continue
+                    if allowed_times is not None and t not in allowed_times: continue
                     anchors.append({"price":p,"time":t[:48]})
                 item["anchors"]=anchors
+            if d.get("color_hex") is not None:
+                color=str(d.get("color_hex") or "")
+                if re.fullmatch(r"#[0-9A-Fa-f]{6}",color): item["color_hex"]=color.upper()
             if kind=="horizontal_line" and "price" not in item: continue
             if kind in {"trendline","rectangle"} and len(item.get("anchors",[]))!=2: continue
+            if kind in {"text","arrow"} and len(item.get("anchors",[]))<1: continue
             annotations.append(item)
         except (TypeError,ValueError): continue
     reasoning=raw.get("reasoning") if isinstance(raw.get("reasoning"),list) else []
+    indicator=None
+    candidate=raw.get("indicator")
+    if isinstance(candidate,dict):
+        name=str(candidate.get("name") or "").strip()[:80]
+        description=str(candidate.get("description") or "").strip()[:600]
+        rules=candidate.get("rules") if isinstance(candidate.get("rules"),list) else []
+        clean_rules=[str(rule).strip()[:180] for rule in rules[:8] if str(rule).strip()]
+        if name and description:
+            indicator={"name":name,"description":description,"rules":clean_rules}
     return {"bias":bias,"signal":signal,"confidence":confidence,
             "summary":str(raw.get("summary") or "No sufficiently clear setup was identified.")[:1200],
             "reasoning":[str(x)[:500] for x in reasoning[:8]],
             "levels":{"entry":entry,"stop_loss":stop,"targets":targets},
             "annotations":annotations,
+            "indicator":indicator,
             "warning":str(raw.get("warning") or "This is scenario analysis, not a guarantee.")[:500]}
 
 class handler(BaseHTTPRequestHandler):
@@ -186,22 +225,31 @@ class handler(BaseHTTPRequestHandler):
             if not user_id: json_response(self,401,{"error":"Sign in to use LM AI."}); return
             if not is_owner_user(user) and not has_lm_analyzer_access(user_id):
                 json_response(self,403,{"error":"Your LM Analyzer trial has expired. View plans to use LM AI.","code":"subscription_required"}); return
-            symbol,timeframe,client_candles,question,drawings=_validate(_read_body(self))
+            symbol,timeframe,client_candles,question,drawings,image,conversation_context=_validate(_read_body(self))
             market_payload, market_updated_at = _current_market_candles(symbol, timeframe)
             candles = market_payload.get("candles") if isinstance(market_payload, dict) else None
             if not isinstance(candles, list) or len(candles) < 20:
                 raise RuntimeError("The market-data provider did not return enough current candles for a reliable analysis.")
             # Client OHLC is validated for request integrity, but the provider/cache response is authoritative.
-            prompt=("You are LM AI, a cautious chart analysis assistant. Analyse only supplied OHLC and drawings. "
-                "Do not claim hidden order flow, actual order-book liquidity, news or certain future movement. "
-                "Distinguish bias from confirmed entry. Return WAIT unless entry, invalidation stop and at least one justified target exist. "
-                "Never invent missing prices. Return JSON only with bias (BULLISH/BEARISH/NEUTRAL), signal (BUY/SELL/WAIT), confidence (0-100), "
-                "summary, reasoning (array), levels {entry:number|null, stop_loss:number|null, targets:number[]}, annotations (array). "
-                "Allowed annotations: horizontal_line {price,label}, trendline {anchors:[{time,price},{time,price}],label}, "
-                "rectangle {anchors:[{time,price},{time,price}],label}, text and arrow with anchors. Never send orders.\n"
-                "Question: "+question+"\nInstrument: "+symbol+"\nTimeframe: "+timeframe+"\nDrawings: "
-                +json.dumps(drawings,separators=(",",":"))+"\nOHLC oldest-to-newest: "+json.dumps(candles,separators=(",",":")))
-            raw,model=_ask_gemini(prompt); result=_clean_result(raw)
+            indicator_request=bool(re.search(r"\\b(build|create|make|write|generate|indicator|overlay|script)\\b",question,re.I))
+            prompt=("You are LM AI inside the LM Analyzer chart workspace. You are a chart analyst and native chart-indicator builder. "
+                "Use the supplied OHLC as the only authority for actual prices and times. The attached screenshot, if present, is a visual reference for the requested setup or indicator; "
+                "do not copy unverified screenshot prices into the live chart. Do not claim hidden order flow, order-book liquidity, news or certain future movement. "
+                "Distinguish directional bias from a confirmed entry. Return WAIT unless entry, invalidation stop and at least one justified target exist. Never invent prices. "
+                "If the user asks to build/create/write an indicator, return an indicator object with a concise name, description and up to 8 plain-language rules. "
+                "Create native chart overlays as annotations, not executable code. These overlays are bounded drawing instructions that the app renders on the chart. "
+                "Allowed annotations: horizontal_line {price,label,color_hex}, trendline {anchors:[{time,price},{time,price}],label,color_hex}, "
+                "rectangle {anchors:[{time,price},{time,price}],label,color_hex}, text and arrow with anchors. "
+                "For every anchor time, copy an exact timestamp from the supplied OHLC list. Never make up a timestamp. "
+                "For boxes, choose price bounds grounded in OHLC. If a requested session window or pattern is not represented by the loaded candles, say so and do not fabricate the overlay. "
+                "Return JSON only with bias, signal, confidence, summary, reasoning, levels, annotations and indicator (null when no indicator was requested; otherwise {name,description,rules}). "
+                "Never send orders, execute code, or claim that an indicator is installed until the user applies the overlays.\n"
+                "Indicator requested: "+str(indicator_request)+"\n"
+                "Question: "+question+"\nConversation so far: "+conversation_context+"\n"
+                "Instrument: "+symbol+"\nTimeframe: "+timeframe+"\nChart candle timestamps are UTC; respect any explicit session timezone in the user's request. "
+                "Existing drawings: "+json.dumps(drawings,separators=(",",":"))+"\nOHLC oldest-to-newest: "+json.dumps(candles,separators=(",",":")))
+            raw,model=_ask_gemini(prompt,image)
+            result=_clean_result(raw,{str(c.get("time") or "") for c in candles})
             json_response(self,200,{"symbol":symbol,"timeframe":timeframe,"model":model,
                 "market_data_provider":"Twelve Data","market_data_updated_at":market_updated_at,
                 "server_time":datetime.now(timezone.utc).isoformat(),"analysis":result})
