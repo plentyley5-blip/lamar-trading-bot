@@ -23,7 +23,7 @@ from .strategy import (
     EXIT_TREND_LOOKBACK_SECONDS,
     EXIT_TREND_MIN_MOVE_ATR,
     BASKET_MIN_HOLD_SECONDS,
-    BASKET_MAX_RECOVERY_SECONDS,
+    BASKET_RECOVERY_REVIEW_SECONDS,
     BASKET_EARLY_LOSS_EXIT_SECONDS,
     BASKET_EARLY_LOSS_EXIT_ATR,
     BASKET_HARD_STOP_ATR,
@@ -727,8 +727,6 @@ class GoldScalperWorker:
                         "confirmed adverse price drift and score reversal; stop the losing basket",
                     "close_losing_basket_hard_stop":
                         "basket hard stop reached at the ATR risk limit",
-                    "close_losing_basket_recovery_timeout":
-                        "60-second recovery window expired; close the remaining losing basket",
                 }
                 reason = labels.get(exit_reason, exit_reason)
                 total_close_floor = sum(
@@ -1050,7 +1048,7 @@ class GoldScalperWorker:
             "exit_signal": "BUY" if exit_direction > 0 else "SELL" if exit_direction < 0 else "WAIT",
             "minimum_basket_hold_seconds": BASKET_MIN_HOLD_SECONDS,
             "loss_exit_minimum_age_seconds": BASKET_EARLY_LOSS_EXIT_SECONDS,
-            "maximum_recovery_seconds": BASKET_MAX_RECOVERY_SECONDS,
+            "recovery_review_seconds": BASKET_RECOVERY_REVIEW_SECONDS,
             "hard_stop_atr": BASKET_HARD_STOP_ATR,
             "atr": float(atr), "spread_points": round(spread_points, 1),
             "spread_price": round(float(tick.ask) - float(tick.bid), 5),
