@@ -305,7 +305,6 @@ class GoldScalperWorker:
             return {"ok": True, "data": {"session": {"status": "active", "active": True},
                                           "message": "LM AUTO TRADER aggressive Gold basket session started and verified."}}
         if action == "stop":
-        if action == "stop":
             self.session_active = False
             self.session_stop_reason = "Stopped by user."
             return {"ok": True, "data": {"session": {"status": "stopped", "active": False},
