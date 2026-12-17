@@ -476,7 +476,7 @@ def basket_exit_reason(
     if net >= target and target > 0.0:
         return "close_profitable_basket"
 
-    if net > 0.0:
+    if net >= BASKET_PROFIT_LOCK_TRIGGER:
         # If short-term drift no longer agrees with the open direction, or
         # score momentum has reversed, bank the available small net profit.
         if opposite_direction or int(confirmed_direction) == 0 or reversed_signal:
