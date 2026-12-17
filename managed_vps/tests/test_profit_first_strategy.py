@@ -6,9 +6,24 @@ from managed_vps.strategy import (
     balance_equity_entry_plan,
     basket_exit_reason,
     basket_profit_exit_allowed,
+    direction_from_tick_delta,
     position_exit_reason,
 )
 
+
+
+class TickReactiveSignalTests(unittest.TestCase):
+    def test_positive_tick_selects_buy(self):
+        self.assertEqual(direction_from_tick_delta(0.01), 1)
+
+    def test_negative_tick_selects_sell(self):
+        self.assertEqual(direction_from_tick_delta(-0.01), -1)
+
+    def test_unchanged_tick_waits(self):
+        self.assertEqual(direction_from_tick_delta(0.0), 0)
+
+    def test_invalid_tick_waits(self):
+        self.assertEqual(direction_from_tick_delta(float("nan")), 0)
 
 
 class BalanceEquityLotSizingTests(unittest.TestCase):
@@ -138,6 +153,20 @@ class ProfitFirstExitTests(unittest.TestCase):
             profit_target=0.10,
         )
         self.assertEqual(reason, "")
+
+    def test_opposite_tick_closes_basket_after_one_second_even_when_red(self):
+        result = basket_exit_reason(
+            "BUY", 1.0, -0.05, 0.0, 50, 50, 0.0, 0.10,
+            confirmed_direction=-1,
+        )
+        self.assertEqual(result, "close_basket_on_tick_reversal")
+
+    def test_opposite_tick_waits_until_one_second_basket_age(self):
+        result = basket_exit_reason(
+            "BUY", 0.99, -0.05, 0.0, 50, 50, 0.0, 0.10,
+            confirmed_direction=-1,
+        )
+        self.assertEqual(result, "")
 
     def test_red_basket_closes_after_confirmed_fast_reversal(self):
         result = basket_exit_reason(
