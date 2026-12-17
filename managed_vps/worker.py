@@ -660,7 +660,7 @@ class GoldScalperWorker:
                 "projected_virtual_loss_account": round(loss_account, 6) if loss_account is not None else None,
                 "projected_virtual_loss_usd": round(loss_usd, 6) if loss_usd is not None else None,
                 "entry_price": round(float(entry), int(info.digits)),
-                "stop_loss_price": round(float(final_stop), int(info.digits)),
+                "virtual_risk_price": round(float(final_stop), int(info.digits)),
                 "volume_checked": float(volume),
             })
             self.last_error = (
@@ -1348,7 +1348,7 @@ class GoldScalperWorker:
                 break
 
             projected = mt5.order_calc_profit(
-                order_type, self.symbol, float(volume), entry, float(stop)
+                order_type, self.symbol, float(volume), entry, float(virtual_risk_price)
             )
             if (
                 projected is None
