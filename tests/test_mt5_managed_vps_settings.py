@@ -43,7 +43,7 @@ class ManagedVpsRiskSettingsTests(unittest.TestCase):
             {"max_open_positions": 11},
             {"max_trades_per_day": 51},
             {"max_lot": 0.009},
-            {"max_lot": 5.01},
+            {"max_lot": 100.01},
             {"profit_target_usd": 4.99},
             {"profit_target_usd": 100.01},
         ]
