@@ -170,7 +170,7 @@ def position_exit_reason(
     A reversal while red is deliberately not a close instruction. Broker-side
     emergency SL/TP remain active because software cannot guarantee loss-free
     exits during gaps, slippage, or broker-side liquidation.
-    
+    """
     age = max(0.0, float(age_seconds))
     net = float(net_profit)
     peak = max(0.0, float(peak_profit))
@@ -226,7 +226,7 @@ def basket_exit_reason(
     above its net-profit cushion. A losing basket is never market-closed
     merely because the signal reverses. Broker-side emergency SL/TP remain
     active.
-    
+    """
     age = max(0.0, float(age_seconds))
     net = float(net_profit)
     peak = max(0.0, float(peak_profit))
