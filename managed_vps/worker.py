@@ -17,7 +17,6 @@ from .settings import validate_risk_settings
 from .strategy import (
     basket_exit_reason,
     basket_profit_exit_allowed,
-    configurable_basket_exit_reason,
     lot_size_for_balance,
     market_scores,
     direction_from_scores,
@@ -302,13 +301,21 @@ class GoldScalperWorker:
             self.session_started = datetime.now(timezone.utc)
             self.session_stop_reason = ""
             self.last_error = ""
+            self.last_decision = 0.0
+            # Evaluate the live market immediately on the Start command. The
+            # unchanged M1/M5 signal, spread, margin and broker checks still
+            # decide whether an order is eligible; never force a blind entry.
+            try:
+                self.step()
+            except Exception as exc:
+                self.last_error = "Immediate start scan failed: " + str(exc)[:200]
             return {"ok": True, "data": {"session": {"status": "active", "active": True},
-                                          "message": "LM AUTO TRADER aggressive Gold basket session started and verified."}}
+                                          "message": "Gold Bot started. Immediate market scan requested; qualifying baskets open automatically."}}
         if action == "stop":
             self.session_active = False
             self.session_stop_reason = "Stopped by user."
             return {"ok": True, "data": {"session": {"status": "stopped", "active": False},
-                                          "message": "New entries stopped. Existing LM Gold positions remain under basket profit-recovery management."}}
+                                          "message": "New entries stopped. Existing LM Gold positions remain under dynamic scalping exit management."}}
         if action == "disconnect":
             self.session_active = False
             if self.disconnected:
@@ -653,7 +660,7 @@ class GoldScalperWorker:
                 buy_score=buy_score,
                 sell_score=sell_score,
                 adverse_move_atr=adverse_move_atr,
-                profit_target=profit_target,
+                profit_target=0.0,
                 confirmed_direction=confirmed_direction,
             )
             if not exit_reason:
@@ -671,7 +678,7 @@ class GoldScalperWorker:
                 continue
 
             labels = {
-                "close_profitable_basket": "legacy basket reached its combined scalp target",
+                "close_profitable_basket": "legacy basket reached a dynamic scalp exit",
                 "secure_basket_profit_on_weak_followthrough": "legacy basket follow-through faded; securing its net profit",
                 "secure_basket_profit_after_giveback": "legacy basket profit protection after giveback",
                 "close_losing_basket_on_confirmed_reversal": "legacy basket confirmed adverse reversal; cutting the loss",
@@ -703,16 +710,13 @@ class GoldScalperWorker:
         atr: float,
         current_signal: int = 0,
     ):
-        """Manage the whole same-side basket as one unit; never add to an open basket."""
+        """Run dynamic scalping exits; never use fixed basket TP/SL thresholds."""
         positions = self._managed_positions()
         active_tickets = {int(position.ticket) for position in positions}
         for ticket in list(self.entry_commission_cache):
             if ticket not in active_tickets:
                 self.entry_commission_cache.pop(ticket, None)
 
-        # Older tickets lack the LMB:<opening-balance>:<basket-id> tag. Keep
-        # their original exit model until they are flat; never infer their
-        # opening balance from today's balance and apply new percentage rules.
         has_legacy_tickets = any(
             not str(getattr(position, "comment", "") or "").startswith("LMB:")
             for position in positions
@@ -736,9 +740,11 @@ class GoldScalperWorker:
 
         account = mt5.account_info()
         if account is None:
-            self.last_error = "Basket management paused: MT5 account information is unavailable."
+            self.last_error = "Dynamic basket management paused: MT5 account information is unavailable."
             return
 
+        tick = mt5.symbol_info_tick(self.symbol)
+        now_epoch = time.time()
         for side, basket in grouped.items():
             if not basket:
                 self.peak_basket_profit.pop(side, None)
@@ -746,56 +752,83 @@ class GoldScalperWorker:
 
             reference_balance = self._basket_reference_balance(basket, account)
             if reference_balance <= 0:
-                self.last_error = "Basket protection paused: starting account balance could not be recovered."
+                self.last_error = "Basket management paused: starting account balance could not be recovered."
                 continue
-            self.basket_reference_balance = reference_balance
-            self.active_basket_comment = str(getattr(basket[0], "comment", "") or "")
 
             basket_net = sum(self._position_net(item) for item in basket)
+            peak = max(float(self.peak_basket_profit.get(side, basket_net)), basket_net)
+            self.peak_basket_profit[side] = peak
             close_costs = sum(self._position_close_floor(item) for item in basket)
 
-            if str(self.risk["basket_tp_mode"]).upper() == "PERCENT":
-                target_amount = reference_balance * float(self.risk["basket_tp_percent"]) / 100.0
-            else:
-                converted_target = self._usd_to_account(float(self.risk["basket_tp_usd"]))
-                target_amount = float(converted_target) if converted_target is not None else 0.0
-                if converted_target is None:
-                    self.last_error = "Fixed-USD basket TP is waiting for a valid account-currency conversion quote."
+            ages = [
+                max(0.0, now_epoch - float(getattr(item, "time", now_epoch)))
+                for item in basket
+            ]
+            basket_age = min(ages) if ages else 0.0
 
-            stop_amount = reference_balance * float(self.risk["basket_sl_percent"]) / 100.0
-            opposite_signal = (
-                (side == "BUY" and int(current_signal) < 0)
-                or (side == "SELL" and int(current_signal) > 0)
-            )
-            exit_reason = configurable_basket_exit_reason(
+            adverse_move_atr = 0.0
+            if tick is not None and atr > 0.0:
+                basket_volume = sum(max(0.0, float(item.volume)) for item in basket)
+                if basket_volume > 0.0:
+                    weighted_entry = sum(
+                        float(item.price_open) * max(0.0, float(item.volume))
+                        for item in basket
+                    ) / basket_volume
+                    executable = float(tick.bid if side == "BUY" else tick.ask)
+                    adverse_distance = (
+                        max(0.0, weighted_entry - executable)
+                        if side == "BUY"
+                        else max(0.0, executable - weighted_entry)
+                    )
+                    adverse_move_atr = adverse_distance / float(atr)
+
+            # A zero target disables fixed-profit take-profit behaviour.
+            # Profits are banked dynamically on fading follow-through or
+            # a meaningful giveback; losing baskets use ATR/reversal protection.
+            exit_reason = basket_exit_reason(
+                side=side,
+                age_seconds=basket_age,
                 net_profit=basket_net,
-                take_profit_amount=(target_amount + close_costs) if target_amount > 0 else 0.0,
-                stop_loss_amount=stop_amount,
-                opposite_signal=opposite_signal,
-                close_on_opposite_signal=bool(self.risk["close_on_opposite_signal"]),
+                peak_profit=peak,
+                buy_score=buy_score,
+                sell_score=sell_score,
+                adverse_move_atr=adverse_move_atr,
+                profit_target=0.0,
+                confirmed_direction=current_signal,
             )
 
+            self.basket_reference_balance = reference_balance
+            self.active_basket_comment = str(getattr(basket[0], "comment", "") or "")
             self.last_market_scan.update({
                 "basket_side": side,
                 "basket_positions": len(basket),
                 "basket_volume": round(sum(float(item.volume) for item in basket), 4),
                 "basket_net_profit": round(basket_net, 2),
-                "basket_reference_balance": round(reference_balance, 2),
-                "basket_tp_mode": str(self.risk["basket_tp_mode"]),
-                "basket_tp_amount": round(target_amount, 2),
-                "basket_sl_amount": round(stop_amount, 2),
-                "basket_close_cost_estimate": round(close_costs, 2),
+                "basket_peak_profit": round(peak, 2),
+                "basket_age_seconds": round(basket_age, 1),
+                "basket_adverse_move_atr": round(adverse_move_atr, 3),
+                "basket_exit_policy": "DYNAMIC_PROFIT_LOCK_FOLLOWTHROUGH_REVERSAL_ATR_GUARD",
+                "fixed_basket_tp_enabled": False,
+                "fixed_basket_sl_enabled": False,
             })
 
             if not exit_reason:
                 continue
 
             labels = {
-                "close_basket_take_profit": "combined basket TP reached; closing every basket ticket",
-                "close_basket_stop_loss": "configured balance-percentage basket SL reached; closing every basket ticket",
-                "close_basket_on_opposite_signal": "opposite M1 EMA/RSI momentum signal; closing the old basket before reversal",
+                "close_losing_basket_on_confirmed_reversal": "confirmed adverse momentum reversal; closing the losing basket",
+                "close_losing_basket_hard_stop": "dynamic ATR emergency protection reached; closing the losing basket",
+                "close_profitable_basket": "dynamic scalp profit condition reached; closing the basket",
+                "secure_basket_profit_on_weak_followthrough": "M1/M5 follow-through weakened; securing available basket profit",
+                "secure_basket_profit_after_giveback": "basket gave back its protected profit; securing the remainder",
             }
             reason = labels.get(exit_reason, exit_reason)
+            force_loss_cut = exit_reason.startswith("close_losing_basket_")
+            if not force_loss_cut and not basket_profit_exit_allowed(
+                basket_net, close_costs, minimum_profit=0.10
+            ):
+                continue
+
             for position in list(basket):
                 self._close_position(position, reason)
 
@@ -809,16 +842,14 @@ class GoldScalperWorker:
             ]
             if remaining:
                 self.last_error = (
-                    "Basket exit started but MT5 has not confirmed all {} tickets closed. "
+                    "Dynamic basket exit started but MT5 has not confirmed all {} tickets closed. "
                     "No replacement basket will open until the old basket is flat."
                 ).format(len(remaining))
             else:
                 self.peak_basket_profit.pop(side, None)
-                self.last_error = "{}. Realized basket P/L before final close costs: {:.2f} {}.".format(
+                self.last_error = "{}. Basket P/L before final close costs: {:.2f} {}.".format(
                     reason, basket_net, str(getattr(account, "currency", ""))
                 )
-
-
 
     def _open_basket(self, direction: int, signal_bar: int) -> bool:
         """Open one batch of equal-size same-magic Gold trades; never grid or pyramid."""
@@ -989,7 +1020,7 @@ class GoldScalperWorker:
         if filled == order_count:
             self.last_error = (
                 "Complete {} basket opened: {} x {:.2f} lots, all with Magic {}. "
-                "No individual SL/TP; basket-level TP/SL is active."
+                "No fixed per-ticket SL/TP; dynamic basket profit and reversal exits are active."
             ).format("BUY" if is_buy else "SELL", filled, volume, MAGIC)
             return True
 
@@ -1183,7 +1214,7 @@ class GoldScalperWorker:
             ),
         }
 
-        # Whole-basket TP/SL and reversal handling must keep running even when
+        # Dynamic whole-basket profit and reversal management must keep running even when
         # the user has stopped new entries or the M1 candle feed is stale.
         self._manage_positions(
             buy_score, sell_score, atr, current_signal=direction
@@ -1312,7 +1343,7 @@ class GoldScalperWorker:
             "executions": [],
             "ai_decisions": [],
             "market_scan": dict(self.last_market_scan),
-            "message": self.last_error or self.session_stop_reason or "Managed XAUUSD basket scalper is connected and scanning M1 EMA/RSI/candle momentum.",
+            "message": self.last_error or self.session_stop_reason or "Managed XAUUSD aggressive scalper is connected and scanning live M1/M5 momentum with dynamic exits.",
         }
 
     def close(self):
