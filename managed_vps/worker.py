@@ -26,6 +26,7 @@ MAGIC = 26112701
 DECISION_INTERVAL = 0.25
 REENTRY_COOLDOWN = 2.0
 MAX_SLIPPAGE_POINTS = 25
+FAST_SIGNAL_CONFIRM_SECONDS = 0.50
 
 
 def _as_dict(value: Any) -> dict:
@@ -64,6 +65,8 @@ class GoldScalperWorker:
         self.last_heartbeat = 0.0
         self.previous_bid = 0.0
         self.previous_delta = 0.0
+        self.signal_candidate = 0
+        self.signal_candidate_since = 0.0
         self.peak_profit = {}
         self.peak_basket_profit = {}
         self.entry_commission_cache = {}
@@ -611,7 +614,29 @@ class GoldScalperWorker:
         """Estimate remaining close-side commission without adding a per-ticket profit hurdle."""
         return self._position_entry_commission(position)
 
-    def _manage_positions(self, buy_score: int, sell_score: int, atr: float):
+    def _confirmed_signal_direction(self, buy_score: int, sell_score: int) -> int:
+        """Confirm a faster M1-led direction only after it persists briefly."""
+        raw_direction = direction_from_scores(buy_score, sell_score)
+        now = time.monotonic()
+        if raw_direction == 0:
+            self.signal_candidate = 0
+            self.signal_candidate_since = 0.0
+            return 0
+        if raw_direction != self.signal_candidate:
+            self.signal_candidate = raw_direction
+            self.signal_candidate_since = now
+            return 0
+        if now - self.signal_candidate_since < FAST_SIGNAL_CONFIRM_SECONDS:
+            return 0
+        return raw_direction
+
+    def _manage_positions(
+        self,
+        buy_score: int,
+        sell_score: int,
+        atr: float,
+        confirmed_direction: int = 0,
+    ):
         positions = self._managed_positions()
         active_tickets = {int(position.ticket) for position in positions}
         for ticket in list(self.entry_commission_cache):
@@ -682,6 +707,7 @@ class GoldScalperWorker:
                 sell_score=sell_score,
                 adverse_move_atr=adverse_move_atr,
                 profit_target=profit_target,
+                confirmed_direction=confirmed_direction,
             )
 
             if exit_reason:
@@ -692,18 +718,23 @@ class GoldScalperWorker:
                         "confirmed opposing signal; secure combined basket profit",
                     "secure_basket_profit_after_giveback":
                         "combined basket profit protection after giveback",
+                    "close_losing_basket_on_confirmed_reversal":
+                        "confirmed fast M1 reversal; cut the losing basket before changing direction",
                 }
                 reason = labels.get(exit_reason, exit_reason)
                 total_close_floor = sum(
                     self._position_close_floor(position) for position in basket
                 )
-                if basket_profit_exit_allowed(
+                force_loss_cut = exit_reason == "close_losing_basket_on_confirmed_reversal"
+                can_close = force_loss_cut or basket_profit_exit_allowed(
                     basket_net,
                     total_close_floor,
                     profit_target,
-                ):
-                    # Close the whole same-direction group together. This
-                    # prevents green tickets leaving isolated red leftovers.
+                )
+                if can_close:
+                    # A confirmed fast reversal is the one deliberate exception
+                    # to waiting for a red basket to recover. Do not open the
+                    # opposite direction until MT5 confirms this basket is flat.
                     for position in list(basket):
                         self._close_position(position, reason)
 
@@ -719,6 +750,16 @@ class GoldScalperWorker:
                     ]
                     if not remaining_side:
                         self.peak_basket_profit.pop(side, None)
+                        if force_loss_cut:
+                            self.last_error = (
+                                "Fast reversal confirmed: closed the {} basket at combined net P/L {:.2f}. "
+                                "The opposite entry is now eligible after the normal entry cooldown."
+                            ).format(side, basket_net)
+                    elif force_loss_cut:
+                        self.last_error = (
+                            "Fast reversal confirmed, but {} basket closure is incomplete. "
+                            "No opposite-direction entry will be sent until all old positions are closed."
+                        ).format(side)
                 else:
                     account = mt5.account_info()
                     currency = account.currency if account is not None else ""
@@ -963,29 +1004,34 @@ class GoldScalperWorker:
             (float(tick.ask) - float(tick.bid)) / float(info.point)
             if info is not None and float(info.point or 0) > 0 else 0.0
         )
-        direction = direction_from_scores(buy, sell)
+        raw_direction = direction_from_scores(buy, sell)
+        direction = self._confirmed_signal_direction(buy, sell)
         self.last_market_scan = {
             "buy_score": int(buy), "sell_score": int(sell),
+            "raw_signal": "BUY" if raw_direction > 0 else "SELL" if raw_direction < 0 else "WAIT",
+            "signal_confirmation_seconds": FAST_SIGNAL_CONFIRM_SECONDS,
             "atr": float(atr), "spread_points": round(spread_points, 1),
             "spread_price": round(float(tick.ask) - float(tick.bid), 5),
             "signal": "BUY" if direction > 0 else "SELL" if direction < 0 else "WAIT",
             "entry_block": "Signal found; submitting broker market order" if direction else
                 "No directional edge yet; continuously scanning developing price movement",
         }
-        self._manage_positions(buy, sell, atr)
+        self._manage_positions(buy, sell, atr, confirmed_direction=direction)
         self._apply_limits()
         if self.disconnect_pending and not self._managed_positions():
             mt5.shutdown()
             self.disconnected = True
             return
         if self.session_active:
-            direction = direction_from_scores(buy, sell)
             if direction:
                 opened = self._open_position(direction, atr)
                 if not opened:
                     self.last_market_scan["entry_block"] = self.last_error or "Entry conditions not satisfied"
             else:
-                self.last_error = "Scanning: BUY {} / SELL {}. No developing directional edge yet.".format(buy, sell)
+                self.last_error = (
+                    "Waiting for a directional impulse to remain confirmed for {:.2f}s. "
+                    "BUY {} / SELL {}."
+                ).format(FAST_SIGNAL_CONFIRM_SECONDS, buy, sell)
                 self.last_market_scan["entry_block"] = self.last_error
         self._heartbeat()
 
