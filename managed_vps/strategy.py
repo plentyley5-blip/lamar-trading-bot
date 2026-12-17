@@ -190,12 +190,82 @@ def direction_from_scores(
     minimum_entry_score: int = 60,
     minimum_advantage: int = 8,
 ) -> int:
-    """Return 1 for BUY, -1 for SELL, or 0 when M1 has no clear impulse."""
+    """Return BUY/SELL only when M1/M5 impulse scores show a meaningful edge."""
     if buy_score >= minimum_entry_score and buy_score - sell_score >= minimum_advantage:
         return 1
     if sell_score >= minimum_entry_score and sell_score - buy_score >= minimum_advantage:
         return -1
     return 0
+
+
+ENTRY_CONFIRMATION_SECONDS = 0.75
+ENTRY_CONFIRMATION_MIN_SAMPLES = 3
+ENTRY_PRICE_CONFIRMATION_SECONDS = 1.0
+ENTRY_PRICE_MIN_MOVE_ATR = 0.03
+MAX_ENTRY_SPREAD_ATR = 0.35
+
+
+def direction_from_confirmed_scores(
+    samples: Sequence[tuple[float, int]],
+    now: float,
+    confirmation_seconds: float = ENTRY_CONFIRMATION_SECONDS,
+    minimum_samples: int = ENTRY_CONFIRMATION_MIN_SAMPLES,
+) -> int:
+    """Require one uninterrupted score direction over a short confirmation window.
+
+    Samples are (monotonic_time, direction). A neutral or opposite sample breaks
+    the sequence; stale data cannot authorize a new market order.
+    """
+    try:
+        current_time = float(now)
+        window = float(confirmation_seconds)
+        required = max(2, int(minimum_samples))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    if not isfinite(current_time) or not isfinite(window) or window <= 0:
+        return 0
+
+    valid = []
+    for sample in samples:
+        try:
+            stamp, direction = float(sample[0]), int(sample[1])
+        except (TypeError, ValueError, OverflowError, IndexError):
+            continue
+        if isfinite(stamp) and direction in (-1, 0, 1) and stamp <= current_time:
+            valid.append((stamp, direction))
+    valid.sort(key=lambda item: item[0])
+    if len(valid) < required:
+        return 0
+
+    latest_time, direction = valid[-1]
+    if direction == 0 or current_time - latest_time > 0.60:
+        return 0
+
+    cutoff = current_time - window
+    recent = [item for item in valid if item[0] >= cutoff]
+    if len(recent) < required or recent[0][0] > cutoff + 0.15:
+        return 0
+    if latest_time - recent[0][0] < window - 0.15:
+        return 0
+    if any(item[1] != direction for item in recent):
+        return 0
+    return direction
+
+
+def entry_spread_allowed(spread: float, atr_value: float,
+                         maximum_spread_atr: float = MAX_ENTRY_SPREAD_ATR) -> bool:
+    """Reject entries when transaction spread is too large relative to M1 volatility."""
+    try:
+        spread_value = float(spread)
+        atr = float(atr_value)
+        maximum = float(maximum_spread_atr)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return (
+        isfinite(spread_value) and isfinite(atr) and isfinite(maximum)
+        and spread_value >= 0.0 and atr > 0.0 and maximum > 0.0
+        and spread_value / atr <= maximum
+    )
 
 
 def direction_from_recent_price_drift(
@@ -308,17 +378,16 @@ def position_exit_reason(
 
 
 
-# Video-matched basket management: hold through ordinary tick noise, let the
-# position develop, and only treat a sustained five-second adverse drift as a
-# possible loss invalidation. These are minimums, not guaranteed exit times.
-BASKET_MIN_HOLD_SECONDS = 15.0
-BASKET_LOSS_INVALIDATION_SECONDS = 25.0
-BASKET_LOSS_INVALIDATION_ATR = 0.35
-BASKET_PROFIT_GIVEBACK_FRACTION = 0.25
+# Fast scalping cycle: allow a few seconds for the move to develop, secure a
+# small net gain, and cut an aged basket when short-term drift confirms reversal.
+BASKET_MIN_HOLD_SECONDS = 3.0
+BASKET_LOSS_INVALIDATION_SECONDS = 6.0
+BASKET_LOSS_INVALIDATION_ATR = 0.25
+BASKET_PROFIT_GIVEBACK_FRACTION = 0.15
 BASKET_PROFIT_LOCK_TRIGGER = 0.10
 
-EXIT_TREND_LOOKBACK_SECONDS = 5.0
-EXIT_TREND_MIN_MOVE_ATR = 0.05
+EXIT_TREND_LOOKBACK_SECONDS = 2.0
+EXIT_TREND_MIN_MOVE_ATR = 0.03
 
 
 def basket_profit_exit_allowed(
@@ -346,11 +415,12 @@ def basket_exit_reason(
 ) -> str:
     """Evaluate same-direction Gold positions as one profit-managed scalping basket.
 
-    Ordinary opposite ticks do not close a basket. Profit exits are delayed until
-    the youngest ticket has been held for at least 15 seconds. A losing basket is
-    cut only after at least 25 seconds, >=0.35 ATR adverse movement, and a
-    sustained opposite direction supplied by the five-second price-drift filter.
-    Individual tickets deliberately have no fixed SL/TP.
+    Ordinary opposite ticks do not close a basket. A profitable basket can be
+    closed after a three-second minimum hold once net profit reaches the small
+    scalp target or a confirmed reversal/giveback calls for protection. A losing
+    basket is cut after six seconds only when >=0.25 ATR adverse movement and a
+    sustained opposite direction are both confirmed. Individual tickets still
+    have no broker-side SL/TP; treat that limitation as material live risk.
     """
     age = max(0.0, float(age_seconds))
     net = float(net_profit)

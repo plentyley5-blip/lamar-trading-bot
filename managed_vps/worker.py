@@ -18,10 +18,19 @@ from .strategy import (
     balance_equity_entry_plan,
     basket_exit_reason,
     basket_profit_exit_allowed,
-    direction_from_tick_delta,
+    direction_from_confirmed_scores,
+    direction_from_scores,
+    entry_spread_allowed,
+    ENTRY_CONFIRMATION_SECONDS,
+    ENTRY_CONFIRMATION_MIN_SAMPLES,
+    ENTRY_PRICE_CONFIRMATION_SECONDS,
+    ENTRY_PRICE_MIN_MOVE_ATR,
+    MAX_ENTRY_SPREAD_ATR,
     direction_from_recent_price_drift,
     EXIT_TREND_LOOKBACK_SECONDS,
     EXIT_TREND_MIN_MOVE_ATR,
+    BASKET_MIN_HOLD_SECONDS,
+    BASKET_LOSS_INVALIDATION_SECONDS,
     market_scores,
 )
 
@@ -67,6 +76,7 @@ class GoldScalperWorker:
         self.last_heartbeat = 0.0
         self.previous_bid = 0.0
         self.previous_delta = 0.0
+        self.entry_signal_samples = []
         self.exit_price_samples = []
         self.peak_profit = {}
         self.peak_basket_profit = {}
@@ -691,7 +701,10 @@ class GoldScalperWorker:
             # protection floor much earlier. Both values scale with basket
             # volume and are converted to the account currency.
             basket_volume = sum(max(0.0, float(item.volume)) for item in basket)
-            target_usd = max(0.50, basket_volume * 50.0)
+            # Bank a small net scalp as soon as it covers the close-cost estimate.
+            # Keep the account-tier volume sizing; remove the larger
+            # $0.50-per-0.01-lot target that delayed profit-taking.
+            target_usd = max(0.10, basket_volume * 10.0)
             lock_usd = max(0.10, basket_volume * 10.0)
             target = self._usd_to_account(target_usd)
             lock_target = self._usd_to_account(lock_usd)
@@ -838,6 +851,23 @@ class GoldScalperWorker:
             )
             return False
 
+        same_side = [
+            position for position in managed
+            if (
+                is_buy and int(position.type) == int(mt5.POSITION_TYPE_BUY)
+            ) or (
+                not is_buy and int(position.type) == int(mt5.POSITION_TYPE_SELL)
+            )
+        ]
+        if same_side:
+            existing_basket_net = sum(self._position_net(position) for position in same_side)
+            if existing_basket_net <= 0.0:
+                self.last_error = (
+                    "Pyramiding paused: the existing {} basket is not yet net profitable. "
+                    "No averaging down; waiting for recovery or a protected exit."
+                ).format("BUY" if is_buy else "SELL")
+                return False
+
         cooldown_left = REENTRY_COOLDOWN - (
             time.monotonic() - max(self.last_entry, self.last_exit)
         )
@@ -981,10 +1011,12 @@ class GoldScalperWorker:
             self._heartbeat()
             return
 
-        # Keep a short monotonic bid history for EXIT confirmation only.
-        # New entries remain tick-reactive; basket exits use five-second drift.
+        # Keep short price history for both entry confirmation and basket exits.
         self.exit_price_samples.append((now, float(tick.bid)))
-        history_cutoff = now - (EXIT_TREND_LOOKBACK_SECONDS + 2.0)
+        history_cutoff = now - max(
+            EXIT_TREND_LOOKBACK_SECONDS + 2.0,
+            ENTRY_PRICE_CONFIRMATION_SECONDS + 1.0,
+        )
         self.exit_price_samples = [
             sample for sample in self.exit_price_samples
             if sample[0] >= history_cutoff
@@ -1022,8 +1054,36 @@ class GoldScalperWorker:
             (float(tick.ask) - float(tick.bid)) / float(info.point)
             if info is not None and float(info.point or 0) > 0 else 0.0
         )
-        raw_direction = direction_from_tick_delta(self.previous_delta)
-        direction = raw_direction
+        score_direction = direction_from_scores(
+            buy, sell, minimum_entry_score=64, minimum_advantage=12
+        )
+        self.entry_signal_samples.append((now, score_direction))
+        score_cutoff = now - (ENTRY_CONFIRMATION_SECONDS + 0.50)
+        self.entry_signal_samples = [
+            sample for sample in self.entry_signal_samples
+            if sample[0] >= score_cutoff
+        ]
+        stable_direction = direction_from_confirmed_scores(
+            self.entry_signal_samples,
+            now=now,
+            confirmation_seconds=ENTRY_CONFIRMATION_SECONDS,
+            minimum_samples=ENTRY_CONFIRMATION_MIN_SAMPLES,
+        )
+        entry_price_direction = direction_from_recent_price_drift(
+            self.exit_price_samples,
+            now=now,
+            lookback_seconds=ENTRY_PRICE_CONFIRMATION_SECONDS,
+            minimum_move=float(atr) * ENTRY_PRICE_MIN_MOVE_ATR,
+        )
+        spread_price = float(tick.ask) - float(tick.bid)
+        spread_ok = entry_spread_allowed(
+            spread_price, float(atr), MAX_ENTRY_SPREAD_ATR
+        )
+        direction = (
+            stable_direction
+            if stable_direction != 0 and stable_direction == entry_price_direction and spread_ok
+            else 0
+        )
         exit_direction = direction_from_recent_price_drift(
             self.exit_price_samples,
             now=now,
@@ -1032,21 +1092,29 @@ class GoldScalperWorker:
         )
         self.last_market_scan = {
             "buy_score": int(buy), "sell_score": int(sell),
-            "signal_source": "latest_observed_bid_tick",
+            "signal_source": "M1_M5_scores_plus_stable_score_and_bid_confirmation",
+            "score_candidate": "BUY" if score_direction > 0 else "SELL" if score_direction < 0 else "WAIT",
+            "confirmed_score_signal": "BUY" if stable_direction > 0 else "SELL" if stable_direction < 0 else "WAIT",
+            "entry_price_confirmation": "BUY" if entry_price_direction > 0 else "SELL" if entry_price_direction < 0 else "WAIT",
             "tick_delta": float(self.previous_delta),
-            "raw_signal": "BUY" if raw_direction > 0 else "SELL" if raw_direction < 0 else "WAIT",
-            "signal_confirmation_seconds": 0.0,
+            "signal_confirmation_seconds": ENTRY_CONFIRMATION_SECONDS,
+            "entry_price_confirmation_seconds": ENTRY_PRICE_CONFIRMATION_SECONDS,
             "entry_pause_seconds": REENTRY_COOLDOWN,
-            "exit_signal_source": "five_second_bid_price_drift",
+            "exit_signal_source": "two_second_bid_price_drift",
             "exit_confirmation_seconds": EXIT_TREND_LOOKBACK_SECONDS,
             "exit_signal": "BUY" if exit_direction > 0 else "SELL" if exit_direction < 0 else "WAIT",
-            "minimum_basket_hold_seconds": 15.0,
-            "loss_exit_minimum_age_seconds": 25.0,
+            "minimum_basket_hold_seconds": BASKET_MIN_HOLD_SECONDS,
+            "loss_exit_minimum_age_seconds": BASKET_LOSS_INVALIDATION_SECONDS,
             "atr": float(atr), "spread_points": round(spread_points, 1),
-            "spread_price": round(float(tick.ask) - float(tick.bid), 5),
+            "spread_price": round(spread_price, 5),
+            "spread_atr_ratio": round(spread_price / float(atr), 4) if atr > 0 else None,
+            "spread_allowed": bool(spread_ok),
             "signal": "BUY" if direction > 0 else "SELL" if direction < 0 else "WAIT",
-            "entry_block": "Signal found; submitting broker market order" if direction else
-                "No directional edge yet; continuously scanning developing price movement",
+            "entry_block": (
+                "Confirmed M1/M5 direction and one-second bid movement; submitting broker market order"
+                if direction else
+                "Waiting for aligned M1/M5 score consensus, one-second price confirmation, and acceptable spread"
+            ),
         }
         self._manage_positions(buy, sell, atr, confirmed_direction=exit_direction)
         self._apply_limits()
@@ -1061,7 +1129,7 @@ class GoldScalperWorker:
                     self.last_market_scan["entry_block"] = self.last_error or "Entry conditions not satisfied"
             else:
                 self.last_error = (
-                    "Waiting for the next observed Gold tick to choose direction. "
+                    "Waiting for confirmed M1/M5 directional scores and one-second Gold price movement. "
                     "BUY score {} / SELL score {}."
                 ).format(buy, sell)
                 self.last_market_scan["entry_block"] = self.last_error

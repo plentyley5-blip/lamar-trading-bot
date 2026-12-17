@@ -7,6 +7,9 @@ from managed_vps.strategy import (
     basket_exit_reason,
     basket_profit_exit_allowed,
     direction_from_tick_delta,
+    direction_from_scores,
+    direction_from_confirmed_scores,
+    entry_spread_allowed,
     direction_from_recent_price_drift,
     position_exit_reason,
 )
@@ -14,6 +17,34 @@ from managed_vps.strategy import (
 
 
 class TickReactiveSignalTests(unittest.TestCase):
+    def test_score_direction_requires_a_real_score_edge(self):
+        self.assertEqual(direction_from_scores(76, 60, 64, 12), 1)
+        self.assertEqual(direction_from_scores(65, 55, 64, 12), 0)
+        self.assertEqual(direction_from_scores(58, 75, 64, 12), -1)
+
+    def test_score_direction_requires_stable_consensus_over_confirmation_window(self):
+        stable = [(0.00, 1), (0.25, 1), (0.50, 1), (0.75, 1)]
+        interrupted = [(0.00, 1), (0.25, 1), (0.50, -1), (0.75, 1)]
+        self.assertEqual(direction_from_confirmed_scores(stable, 0.75), 1)
+        self.assertEqual(direction_from_confirmed_scores(interrupted, 0.75), 0)
+
+    def test_score_confirmation_rejects_stale_or_incomplete_samples(self):
+        self.assertEqual(
+            direction_from_confirmed_scores([(0.0, -1), (0.25, -1)], 0.25),
+            0,
+        )
+        self.assertEqual(
+            direction_from_confirmed_scores(
+                [(0.0, -1), (0.25, -1), (0.50, -1)], 1.5
+            ),
+            0,
+        )
+
+    def test_entry_spread_must_be_small_relative_to_atr(self):
+        self.assertTrue(entry_spread_allowed(0.10, 1.0))
+        self.assertFalse(entry_spread_allowed(0.40, 1.0))
+        self.assertFalse(entry_spread_allowed(0.01, 0.0))
+
     def test_positive_tick_selects_buy(self):
         self.assertEqual(direction_from_tick_delta(0.01), 1)
 
@@ -149,26 +180,26 @@ class ProfitFirstExitTests(unittest.TestCase):
         )
         self.assertEqual(reason, "")
 
-    def test_small_positive_basket_waits_until_fifteen_second_minimum_hold(self):
+    def test_small_positive_basket_waits_until_three_second_minimum_hold(self):
         early = basket_exit_reason(
             side="BUY",
-            age_seconds=14.99,
-            net_profit=0.60,
-            peak_profit=0.60,
+            age_seconds=2.99,
+            net_profit=0.15,
+            peak_profit=0.15,
             buy_score=70,
             sell_score=48,
             adverse_move_atr=0.0,
-            profit_target=0.50,
+            profit_target=0.10,
         )
         ready = basket_exit_reason(
             side="BUY",
-            age_seconds=15.0,
-            net_profit=0.60,
-            peak_profit=0.60,
+            age_seconds=3.0,
+            net_profit=0.15,
+            peak_profit=0.15,
             buy_score=70,
             sell_score=48,
             adverse_move_atr=0.0,
-            profit_target=0.50,
+            profit_target=0.10,
         )
         self.assertEqual(early, "")
         self.assertEqual(ready, "close_profitable_basket")
@@ -218,31 +249,31 @@ class ProfitFirstExitTests(unittest.TestCase):
         )
         self.assertEqual(result, "")
 
-    def test_red_basket_closes_only_after_aged_adverse_move_and_sustained_drift(self):
+    def test_red_basket_closes_after_six_seconds_and_confirmed_adverse_move(self):
         result = basket_exit_reason(
             side="BUY",
-            age_seconds=25.0,
+            age_seconds=6.0,
             net_profit=-1.0,
             peak_profit=0.0,
             buy_score=50,
             sell_score=80,
-            adverse_move_atr=0.35,
-            profit_target=0.50,
+            adverse_move_atr=0.25,
+            profit_target=0.10,
             confirmed_direction=-1,
         )
         self.assertEqual(result, "close_losing_basket_on_confirmed_reversal")
 
     def test_red_basket_does_not_cut_before_age_or_adverse_threshold(self):
         too_young = basket_exit_reason(
-            "BUY", 24.99, -1.0, 0.0, 50, 80, 0.80, 0.50,
+            "BUY", 5.99, -1.0, 0.0, 50, 80, 0.80, 0.10,
             confirmed_direction=-1,
         )
         small_move = basket_exit_reason(
-            "BUY", 30.0, -1.0, 0.0, 50, 80, 0.34, 0.50,
+            "BUY", 30.0, -1.0, 0.0, 50, 80, 0.24, 0.10,
             confirmed_direction=-1,
         )
         no_sustained_drift = basket_exit_reason(
-            "BUY", 30.0, -1.0, 0.0, 50, 80, 0.80, 0.50,
+            "BUY", 30.0, -1.0, 0.0, 50, 80, 0.80, 0.10,
             confirmed_direction=0,
         )
         self.assertEqual(too_young, "")
