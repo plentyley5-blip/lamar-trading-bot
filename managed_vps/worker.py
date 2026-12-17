@@ -476,8 +476,6 @@ class GoldScalperWorker:
         )
 
     def _heartbeat(self):
-
-    def _heartbeat(self):
         now = time.monotonic()
         if now - self.last_heartbeat < 5.0:
             return
@@ -539,8 +537,6 @@ class GoldScalperWorker:
             "entry_volume_step": step,
         })
         return volume, 0.0
-
-    def _type_filling(self, info):
 
     def _type_filling(self, info):
         flags = int(getattr(info, "filling_mode", 0))
@@ -862,8 +858,6 @@ class GoldScalperWorker:
         return True
 
     def _sync_broker_exit_history(self):
-
-    def _sync_broker_exit_history(self):
         """Apply a cooldown when MT5 closes a managed position broker-side.
 
         A broker SL does not pass through _close_position(), so the old
@@ -928,8 +922,6 @@ class GoldScalperWorker:
         # Deliberately do not stop the session, flatten baskets, enforce daily
         # loss limits, or reserve margin. Broker-side margin and stop-out rules
         # remain the only margin enforcement.
-
-    def step(self):
 
     def step(self):
         terminal = mt5.terminal_info()
