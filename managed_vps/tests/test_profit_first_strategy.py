@@ -30,6 +30,19 @@ class ProfitFirstExitTests(unittest.TestCase):
         )
         self.assertEqual(reason, "")
 
+    def test_small_positive_basket_closes_after_short_scalping_hold(self):
+        reason = basket_exit_reason(
+            side="BUY",
+            age_seconds=2.5,
+            net_profit=0.06,
+            peak_profit=0.06,
+            buy_score=70,
+            sell_score=48,
+            adverse_move_atr=0.0,
+            profit_target=0.05,
+        )
+        self.assertEqual(reason, "close_profitable_basket")
+
     def test_positive_basket_can_close_at_profit_target(self):
         reason = basket_exit_reason(
             side="BUY",
