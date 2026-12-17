@@ -59,7 +59,7 @@ class ChartAiRequestValidationTests(unittest.TestCase):
 
     def test_reference_jpeg_is_accepted_and_conversation_context_is_returned(self):
         import base64
-        image_bytes = b"\\xff\\xd8\\xff" + b"chart-reference"
+        image_bytes = b"\xff\xd8\xff" + b"chart-reference"
         data_url = "data:image/jpeg;base64," + base64.b64encode(image_bytes).decode("ascii")
         result = _validate({
             "symbol": "EURUSD", "timeframe": "15min", "candles": candles(),
