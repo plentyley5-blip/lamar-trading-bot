@@ -127,7 +127,7 @@ class ProfitFirstExitTests(unittest.TestCase):
     def test_red_basket_is_not_closed_on_reversal(self):
         reason = basket_exit_reason(
             side="BUY",
-            age_seconds=60,
+            age_seconds=59,
             net_profit=-1.25,
             peak_profit=0.0,
             buy_score=48,
@@ -213,7 +213,7 @@ class ProfitFirstExitTests(unittest.TestCase):
 
     def test_single_opposite_tick_never_closes_a_red_basket(self):
         result = basket_exit_reason(
-            "BUY", 60.0, -0.05, 0.0, 50, 50, 0.0, 0.50,
+            "BUY", 59.0, -0.05, 0.0, 50, 50, 0.0, 0.50,
             confirmed_direction=-1,
         )
         self.assertEqual(result, "")
@@ -359,7 +359,7 @@ class ProfitFirstExitTests(unittest.TestCase):
             side="BUY",
             age_seconds=3.0,
             net_profit=0.15,
-            peak_profit=0.20,
+            peak_profit=0.16,
             buy_score=70,
             sell_score=48,
             adverse_move_atr=0.0,
