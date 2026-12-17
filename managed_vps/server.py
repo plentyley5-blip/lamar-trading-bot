@@ -458,9 +458,11 @@ Get-CimInstance Win32_Process -Filter "Name='terminal64.exe'" |
 
         worker = self._worker(user_id)
         if action == "configure":
-            risk = validate_risk_settings(payload)
-            data = worker.request("configure", risk)
             record = self.store.load(user_id)
+            existing = record.get("risk_config") if record else None
+            merged = {**(existing or RISK_DEFAULTS), **payload}
+            risk = validate_risk_settings(merged)
+            data = worker.request("configure", risk)
             if record:
                 self.store.save(user_id, record["account"], record["password"], data["risk_config"])
             return data
