@@ -232,8 +232,8 @@ class ProfitFirstExitTests(unittest.TestCase):
         )
         self.assertEqual(result, "")
 
-    def test_losing_basket_is_closed_after_sixty_second_recovery_window(self):
-        result = basket_exit_reason(
+    def test_losing_basket_is_not_liquidated_by_sixty_second_clock(self):
+        result_at_review = basket_exit_reason(
             side="BUY",
             age_seconds=60.0,
             net_profit=-0.30,
@@ -244,7 +244,19 @@ class ProfitFirstExitTests(unittest.TestCase):
             profit_target=0.10,
             confirmed_direction=1,
         )
-        self.assertEqual(result, "close_losing_basket_recovery_timeout")
+        result_after_review = basket_exit_reason(
+            side="BUY",
+            age_seconds=90.0,
+            net_profit=-0.25,
+            peak_profit=0.0,
+            buy_score=70,
+            sell_score=48,
+            adverse_move_atr=0.45,
+            profit_target=0.10,
+            confirmed_direction=1,
+        )
+        self.assertEqual(result_at_review, "")
+        self.assertEqual(result_after_review, "")
 
     def test_hard_stop_overrides_recovery_window(self):
         result = basket_exit_reason(
