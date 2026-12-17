@@ -698,7 +698,7 @@ class GoldScalperWorker:
             # Bank a small net scalp as soon as it covers the close-cost estimate.
             # Keep the account-tier volume sizing; remove the larger
             # $0.50-per-0.01-lot target that delayed profit-taking.
-            target_usd = max(0.10, basket_volume * 10.0)
+            target_usd = max(0.50, basket_volume * 50.0)
             lock_usd = max(0.10, basket_volume * 10.0)
             target = self._usd_to_account(target_usd)
             lock_target = self._usd_to_account(lock_usd)
