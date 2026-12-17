@@ -1,7 +1,7 @@
 """Regression tests for the LM Gold profit-first exit policy."""
 import unittest
 
-from managed_vps.strategy import basket_exit_reason, position_exit_reason
+from managed_vps.strategy import basket_exit_reason, basket_profit_exit_allowed, position_exit_reason
 
 
 class ProfitFirstExitTests(unittest.TestCase):
@@ -67,6 +67,27 @@ class ProfitFirstExitTests(unittest.TestCase):
             profit_target=0.10,
         )
         self.assertEqual(reason, "")
+
+    def test_whole_basket_closes_when_combined_profit_covers_all_costs(self):
+        self.assertTrue(basket_profit_exit_allowed(
+            net_profit=2.40,
+            estimated_close_costs=1.75,
+            minimum_profit=0.10,
+        ))
+
+    def test_whole_basket_waits_when_net_profit_does_not_cover_all_costs(self):
+        self.assertFalse(basket_profit_exit_allowed(
+            net_profit=1.20,
+            estimated_close_costs=1.75,
+            minimum_profit=0.10,
+        ))
+
+    def test_whole_basket_waits_for_minimum_scalp_profit(self):
+        self.assertFalse(basket_profit_exit_allowed(
+            net_profit=0.05,
+            estimated_close_costs=0.02,
+            minimum_profit=0.10,
+        ))
 
 
 if __name__ == "__main__":
