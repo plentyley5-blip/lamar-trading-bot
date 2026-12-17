@@ -24,7 +24,7 @@ There are no individual SL/TP fields on the market orders. The worker totals the
 
 The manual lot schedule defaults to the balance thresholds supplied for this strategy. Auto-lot can be enabled to use `balance * auto_lot_risk_percent / 1000`; `max_lot` caps either sizing mode. Both sizing modes are rounded down to the broker's volume step and never rounded up to the broker minimum.
 
-A multi-ticket basket requires an MT5 hedging account. MT5 netting/exchange accounts merge same-symbol orders into one position; the connector blocks basket entry on those account modes instead of claiming that multiple tickets are present.
+A multi-ticket basket requires an MT5 hedging account. MT5 netting/exchange accounts merge same-symbol orders into one position; the connector blocks basket entry on those account modes instead of claiming that multiple tickets are present. Before sending the batch, the worker estimates margin for all requested tickets and requires free margin to cover the estimate with a 10% reserve. If the broker partially fills one ticket, the worker stops sending the rest rather than intentionally creating a basket with different ticket sizes. Existing positions opened before the basket-tag rollout retain the previous profit/recovery manager until those legacy positions are flat.
 
 The spread filter and start/stop hour filter apply to new basket entries. Hours use the Windows VPS machine's local timezone. A news-calendar blackout is not currently integrated into this worker. Basket TP/SL and reversal exits are software-managed, not broker-side protective orders; the VPS worker and MT5 connection must remain online for them to execute.
 
