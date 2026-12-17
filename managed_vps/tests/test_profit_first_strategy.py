@@ -322,6 +322,7 @@ class ProfitFirstExitTests(unittest.TestCase):
             sell_score=48,
             adverse_move_atr=0.0,
             profit_target=0.50,
+            confirmed_direction=1,
         )
         self.assertEqual(result, "secure_basket_profit_after_giveback")
 
@@ -335,6 +336,7 @@ class ProfitFirstExitTests(unittest.TestCase):
             sell_score=48,
             adverse_move_atr=0.0,
             profit_target=0.50,
+            confirmed_direction=0,
         )
         self.assertEqual(result, "")
 
