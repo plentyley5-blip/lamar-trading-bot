@@ -110,9 +110,9 @@ class ManagedGoldBasketLifecycleTests(unittest.TestCase):
         )
         self.assertEqual(result, "")
 
-    def test_basket_waits_until_newest_position_has_held_eight_seconds(self):
+    def test_basket_waits_until_newest_position_has_held_two_seconds(self):
         result = basket_exit_reason(
-            "SELL", 7.99, 10.0, 10.0, 50, 80, 0.0, 0.10
+            "SELL", 1.99, 10.0, 10.0, 50, 80, 0.0, 0.10
         )
         self.assertEqual(result, "")
 
