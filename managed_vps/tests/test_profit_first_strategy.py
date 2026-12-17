@@ -2,6 +2,7 @@
 import unittest
 
 from managed_vps.strategy import (
+    account_tier_slots_used,
     balance_equity_entry_plan,
     basket_exit_reason,
     basket_profit_exit_allowed,
@@ -36,6 +37,16 @@ class BalanceEquityLotSizingTests(unittest.TestCase):
                     balance_equity_entry_plan(capital, capital),
                     (expected_lot, expected_positions),
                 )
+
+
+    def test_position_ceiling_counts_separate_hedging_positions(self):
+        self.assertEqual(account_tier_slots_used(2, 0.02, 0.01), 2)
+
+    def test_position_ceiling_counts_accumulated_volume_on_netting_accounts(self):
+        self.assertEqual(account_tier_slots_used(1, 0.03, 0.01), 3)
+
+    def test_larger_tier_reinterprets_existing_smaller_entries_as_slots(self):
+        self.assertEqual(account_tier_slots_used(1, 0.02, 0.03), 1)
 
     def test_equity_drawdown_selects_the_lower_account_tier(self):
         self.assertEqual(balance_equity_entry_plan(100.00, 75.00), (0.03, 4))
