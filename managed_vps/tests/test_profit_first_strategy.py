@@ -366,6 +366,20 @@ class ProfitFirstExitTests(unittest.TestCase):
         )
         self.assertEqual(result, "secure_basket_profit_on_weak_followthrough")
 
+    def test_dynamic_scalper_does_not_use_a_fixed_profit_target(self):
+        result = basket_exit_reason(
+            side="BUY",
+            age_seconds=30.0,
+            net_profit=8.50,
+            peak_profit=8.50,
+            buy_score=78,
+            sell_score=42,
+            adverse_move_atr=0.0,
+            profit_target=0.0,
+            confirmed_direction=1,
+        )
+        self.assertEqual(result, "")
+
     def test_small_positive_profit_holds_while_directional_followthrough_remains(self):
         result = basket_exit_reason(
             side="BUY",
