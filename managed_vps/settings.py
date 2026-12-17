@@ -155,9 +155,5 @@ def validate_risk_settings(value: dict | None, *, partial: bool = False) -> dict
                 result[key] = RISK_DEFAULTS[key]
         if result["entry_rsi_buy"] <= result["entry_rsi_sell"]:
             raise ValueError("entry_rsi_buy must be greater than entry_rsi_sell.")
-        if result["manual_lot_steps"][-1]["lot"] > result["max_lot"]:
-            # Keep the saved schedule intact but require the cap to be high enough
-            # to honour its final configured tier.
-            raise ValueError("max_lot must be at least the largest manual lot step.")
 
     return result
