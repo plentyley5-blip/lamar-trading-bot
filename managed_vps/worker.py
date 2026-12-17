@@ -18,15 +18,14 @@ from .strategy import (
     balance_equity_entry_plan,
     basket_exit_reason,
     basket_profit_exit_allowed,
-    direction_from_scores,
+    direction_from_tick_delta,
     market_scores,
 )
 
 MAGIC = 26112701
 DECISION_INTERVAL = 0.25
-REENTRY_COOLDOWN = 2.0
+REENTRY_COOLDOWN = 1.0
 MAX_SLIPPAGE_POINTS = 25
-FAST_SIGNAL_CONFIRM_SECONDS = 0.50
 
 
 def _as_dict(value: Any) -> dict:
@@ -65,8 +64,6 @@ class GoldScalperWorker:
         self.last_heartbeat = 0.0
         self.previous_bid = 0.0
         self.previous_delta = 0.0
-        self.signal_candidate = 0
-        self.signal_candidate_since = 0.0
         self.peak_profit = {}
         self.peak_basket_profit = {}
         self.entry_commission_cache = {}
@@ -614,22 +611,6 @@ class GoldScalperWorker:
         """Estimate remaining close-side commission without adding a per-ticket profit hurdle."""
         return self._position_entry_commission(position)
 
-    def _confirmed_signal_direction(self, buy_score: int, sell_score: int) -> int:
-        """Confirm a faster M1-led direction only after it persists briefly."""
-        raw_direction = direction_from_scores(buy_score, sell_score)
-        now = time.monotonic()
-        if raw_direction == 0:
-            self.signal_candidate = 0
-            self.signal_candidate_since = 0.0
-            return 0
-        if raw_direction != self.signal_candidate:
-            self.signal_candidate = raw_direction
-            self.signal_candidate_since = now
-            return 0
-        if now - self.signal_candidate_since < FAST_SIGNAL_CONFIRM_SECONDS:
-            return 0
-        return raw_direction
-
     def _manage_positions(
         self,
         buy_score: int,
@@ -720,12 +701,17 @@ class GoldScalperWorker:
                         "combined basket profit protection after giveback",
                     "close_losing_basket_on_confirmed_reversal":
                         "confirmed fast M1 reversal; cut the losing basket before changing direction",
+                    "close_basket_on_tick_reversal":
+                        "opposite observed Gold tick; close the old basket before switching direction",
                 }
                 reason = labels.get(exit_reason, exit_reason)
                 total_close_floor = sum(
                     self._position_close_floor(position) for position in basket
                 )
-                force_loss_cut = exit_reason == "close_losing_basket_on_confirmed_reversal"
+                force_loss_cut = exit_reason in (
+                    "close_losing_basket_on_confirmed_reversal",
+                    "close_basket_on_tick_reversal",
+                )
                 can_close = force_loss_cut or basket_profit_exit_allowed(
                     basket_net,
                     total_close_floor,
@@ -752,8 +738,8 @@ class GoldScalperWorker:
                         self.peak_basket_profit.pop(side, None)
                         if force_loss_cut:
                             self.last_error = (
-                                "Fast reversal confirmed: closed the {} basket at combined net P/L {:.2f}. "
-                                "The opposite entry is now eligible after the normal entry cooldown."
+                                "Opposite tick confirmed: closed the {} basket at combined net P/L {:.2f}. "
+                                "The other direction can enter after the 1-second order pause."
                             ).format(side, basket_net)
                     elif force_loss_cut:
                         self.last_error = (
@@ -1004,12 +990,15 @@ class GoldScalperWorker:
             (float(tick.ask) - float(tick.bid)) / float(info.point)
             if info is not None and float(info.point or 0) > 0 else 0.0
         )
-        raw_direction = direction_from_scores(buy, sell)
-        direction = self._confirmed_signal_direction(buy, sell)
+        raw_direction = direction_from_tick_delta(self.previous_delta)
+        direction = raw_direction
         self.last_market_scan = {
             "buy_score": int(buy), "sell_score": int(sell),
+            "signal_source": "latest_observed_bid_tick",
+            "tick_delta": float(self.previous_delta),
             "raw_signal": "BUY" if raw_direction > 0 else "SELL" if raw_direction < 0 else "WAIT",
-            "signal_confirmation_seconds": FAST_SIGNAL_CONFIRM_SECONDS,
+            "signal_confirmation_seconds": 0.0,
+            "entry_pause_seconds": REENTRY_COOLDOWN,
             "atr": float(atr), "spread_points": round(spread_points, 1),
             "spread_price": round(float(tick.ask) - float(tick.bid), 5),
             "signal": "BUY" if direction > 0 else "SELL" if direction < 0 else "WAIT",
@@ -1029,9 +1018,9 @@ class GoldScalperWorker:
                     self.last_market_scan["entry_block"] = self.last_error or "Entry conditions not satisfied"
             else:
                 self.last_error = (
-                    "Waiting for a directional impulse to remain confirmed for {:.2f}s. "
-                    "BUY {} / SELL {}."
-                ).format(FAST_SIGNAL_CONFIRM_SECONDS, buy, sell)
+                    "Waiting for the next observed Gold tick to choose direction. "
+                    "BUY score {} / SELL score {}."
+                ).format(buy, sell)
                 self.last_market_scan["entry_block"] = self.last_error
         self._heartbeat()
 

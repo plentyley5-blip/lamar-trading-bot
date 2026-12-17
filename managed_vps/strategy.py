@@ -173,6 +173,17 @@ def market_scores(
     return min(100, buy), min(100, sell), atr_value, float(bid), tick_delta
 
 
+def direction_from_tick_delta(tick_delta: float) -> int:
+    """Return the direction of the most recently observed bid-price change."""
+    try:
+        delta = float(tick_delta)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    if not isfinite(delta) or delta == 0.0:
+        return 0
+    return 1 if delta > 0.0 else -1
+
+
 def direction_from_scores(
     buy_score: int,
     sell_score: int,
@@ -242,6 +253,7 @@ def position_exit_reason(
 
 
 BASKET_MIN_HOLD_SECONDS = 2.0
+TICK_REVERSAL_MIN_HOLD_SECONDS = 1.0
 BASKET_LOSS_INVALIDATION_SECONDS = 10.0
 BASKET_LOSS_INVALIDATION_ATR = 0.20
 BASKET_PROFIT_GIVEBACK_FRACTION = 0.40
@@ -272,11 +284,9 @@ def basket_exit_reason(
 ) -> str:
     """Evaluate same-direction Gold positions as one profit-managed scalping basket.
 
-    A whole basket may close when its combined net profit reaches the small
-    scalp target, a confirmed reversal occurs while net positive, or protected
-    basket profit gives back. A red basket is cut only after a confirmed
-    opposite M1-led signal, a minimum age, and a minimum adverse ATR move.
-    Individual tickets deliberately have no fixed SL/TP.
+    A whole basket may close at its combined profit target, protected profit
+    giveback, or immediately on an observed opposite tick after the one-second
+    minimum basket age. Individual tickets deliberately have no fixed SL/TP.
     """
     age = max(0.0, float(age_seconds))
     net = float(net_profit)
@@ -284,16 +294,6 @@ def basket_exit_reason(
     adverse = max(0.0, float(adverse_move_atr))
     target = max(0.0, float(profit_target))
 
-    if age < BASKET_MIN_HOLD_SECONDS:
-        return ""
-
-    reversed_signal = reversal_from_scores(
-        side,
-        buy_score,
-        sell_score,
-        minimum_reversal_score=60,
-        minimum_advantage=8,
-    )
     opposite_direction = (
         (side.upper() == "BUY" and int(confirmed_direction) < 0)
         or (side.upper() == "SELL" and int(confirmed_direction) > 0)
@@ -305,6 +305,20 @@ def basket_exit_reason(
         and adverse >= BASKET_LOSS_INVALIDATION_ATR
     ):
         return "close_losing_basket_on_confirmed_reversal"
+
+    if opposite_direction and age >= TICK_REVERSAL_MIN_HOLD_SECONDS:
+        return "close_basket_on_tick_reversal"
+
+    if age < BASKET_MIN_HOLD_SECONDS:
+        return ""
+
+    reversed_signal = reversal_from_scores(
+        side,
+        buy_score,
+        sell_score,
+        minimum_reversal_score=60,
+        minimum_advantage=8,
+    )
 
     # Close the group together once the combined P/L is positive.
     if net >= target and target > 0.0:
