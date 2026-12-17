@@ -15,10 +15,30 @@ from handlers.mt5_trader import (
     _set_user_session,
     _single_price,
     _user_symbol_spec,
+    _vps_risk_settings,
 )
 
 
 class MT5SignalValidationTests(unittest.TestCase):
+    def test_vps_configure_action_is_not_validated_as_a_risk_setting(self):
+        result = _vps_risk_settings({
+            "action": "vps_configure",
+            "spread_filter_points": 250,
+            "basket_order_count": 5,
+        })
+        self.assertEqual(result["spread_filter_points"], 250)
+        self.assertEqual(result["basket_order_count"], 5)
+        self.assertNotIn("action", result)
+
+    def test_vps_configure_still_rejects_unknown_actual_setting_names(self):
+        with self.assertRaises(RequestError):
+            _vps_risk_settings({
+                "action": "vps_configure",
+                "spread_filter_points": 250,
+                "unknown_setting": True,
+            })
+
+
     def test_single_exact_price_is_accepted(self):
         self.assertEqual(_single_price("1.09450"), 1.0945)
 
