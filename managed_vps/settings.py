@@ -18,7 +18,7 @@ RISK_DEFAULTS = {
     "basket_tp_mode": "USD",
     "basket_tp_usd": 1.65,
     "basket_tp_percent": 1.0,
-    "basket_sl_percent": 5.0,
+    "basket_sl_percent": 20.0,
     "close_on_opposite_signal": True,
 
     # The example schedule supplied for manual balance-to-lot sizing.
