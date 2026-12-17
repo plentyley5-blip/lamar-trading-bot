@@ -689,8 +689,8 @@ class GoldScalperWorker:
             "comment": "LM-AUTO-GOLD-SCALPER-CHECK",
             "type_time": mt5.ORDER_TIME_GTC,
             "type_filling": self._type_filling(info),
-            "sl": float(final_stop),
         }
+        # OrderCheck mirrors the actual order: no fixed SL or TP fields.
         check_result = mt5.order_check(check_request)
         if check_result is None:
             self.last_error = (
@@ -857,153 +857,6 @@ class GoldScalperWorker:
         # Net P/L already contains the opening commission; add an estimate of
         # the closing-side commission so the exit is not triggered at gross BE.
         return cushion + self._position_entry_commission(position)
-
-    def _minimum_profit_stop(self, position) -> float | None:
-        """Calculate a broker-side stop whose projected profit covers a net cushion."""
-        info = mt5.symbol_info(self.symbol)
-        if info is None:
-            return None
-        point = float(info.point or 0)
-        if point <= 0:
-            return None
-
-        is_buy = int(position.type) == int(mt5.POSITION_TYPE_BUY)
-        entry = float(position.price_open)
-        order_type = mt5.ORDER_TYPE_BUY if is_buy else mt5.ORDER_TYPE_SELL
-        probe = entry + 1.0 if is_buy else entry - 1.0
-        probe_profit = mt5.order_calc_profit(
-            order_type, self.symbol, float(position.volume), entry, probe
-        )
-        if (
-            probe_profit is None
-            or not math.isfinite(float(probe_profit))
-            or float(probe_profit) <= 0
-        ):
-            return None
-
-        # Position P/L already reflects recorded entry commission and swap.
-        # Add a further buffer for likely close-side costs before moving SL.
-        required_gross = (
-            self._position_close_floor(position)
-            + self._position_entry_commission(position)
-            + max(0.0, -float(getattr(position, "swap", 0.0) or 0.0))
-        )
-        price_distance = required_gross / abs(float(probe_profit))
-        broker_distance = max(
-            point * 2.0,
-            float(info.trade_stops_level or 0) * point,
-            float(getattr(info, "trade_freeze_level", 0) or 0) * point,
-        )
-        distance = max(price_distance, broker_distance)
-        scale = 10 ** int(info.digits)
-        raw = entry + distance if is_buy else entry - distance
-        return (
-            math.ceil(raw * scale - 1e-10) / scale
-            if is_buy else math.floor(raw * scale + 1e-10) / scale
-        )
-
-    def _move_to_break_even(self, position, net_profit: float) -> bool:
-        """Move the broker-side SL beyond entry only after a net-profit buffer."""
-        if net_profit < self._position_close_floor(position):
-            return False
-
-        info = mt5.symbol_info(self.symbol)
-        tick = mt5.symbol_info_tick(self.symbol)
-        if info is None or tick is None:
-            return False
-        point = float(info.point or 0)
-        if point <= 0:
-            return False
-
-        is_buy = int(position.type) == int(mt5.POSITION_TYPE_BUY)
-        target_sl = self._minimum_profit_stop(position)
-        if target_sl is None or target_sl <= 0:
-            return False
-        current_price = float(tick.bid if is_buy else tick.ask)
-        minimum_gap = max(
-            float(info.trade_stops_level or 0),
-            float(getattr(info, "trade_freeze_level", 0) or 0),
-        ) * point
-        if is_buy and current_price - target_sl < minimum_gap:
-            return False
-        if not is_buy and target_sl - current_price < minimum_gap:
-            return False
-
-        old_sl = float(position.sl or 0)
-        if is_buy and old_sl >= target_sl - point:
-            return True
-        if not is_buy and old_sl > 0 and old_sl <= target_sl + point:
-            return True
-
-        request = {
-            "action": mt5.TRADE_ACTION_SLTP,
-            "symbol": self.symbol,
-            "position": int(position.ticket),
-            "sl": target_sl,
-            "tp": float(position.tp or 0),
-        }
-        result = mt5.order_send(request)
-        if result is not None and int(result.retcode) in (
-            int(mt5.TRADE_RETCODE_DONE),
-            int(getattr(mt5, "TRADE_RETCODE_NO_CHANGES", 10025)),
-        ):
-            return True
-        if result is not None:
-            self.last_error = "Break-even stop update rejected by MT5: {}".format(result.retcode)
-        return False
-
-    def _trail_position(self, position, atr: float, net_profit: float) -> bool:
-        """Ratchet the broker-side stop behind favourable live price movement."""
-        arm = self._usd_to_account(TRAIL_ARM_USD)
-        if arm is None or net_profit < arm or atr <= 0:
-            return False
-        info = mt5.symbol_info(self.symbol)
-        tick = mt5.symbol_info_tick(self.symbol)
-        if info is None or tick is None:
-            return False
-        point = float(info.point or 0)
-        if point <= 0:
-            return False
-        is_buy = int(position.type) == int(mt5.POSITION_TYPE_BUY)
-        current = float(tick.bid if is_buy else tick.ask)
-        gap = max(
-            atr * TRAIL_DISTANCE_ATR,
-            float(info.trade_stops_level or 0) * point,
-            float(getattr(info, "trade_freeze_level", 0) or 0) * point,
-        )
-        candidate = current - gap if is_buy else current + gap
-        minimum_profit_stop = self._minimum_profit_stop(position)
-        if minimum_profit_stop is None:
-            return False
-        candidate = (
-            max(candidate, minimum_profit_stop)
-            if is_buy else min(candidate, minimum_profit_stop)
-        )
-        candidate = round(candidate, int(info.digits))
-        old_sl = float(position.sl or 0)
-        # A trailing stop may only tighten protection; it must never widen risk.
-        if is_buy:
-            if candidate <= 0 or candidate >= current or (old_sl > 0 and candidate <= old_sl + point):
-                return False
-        else:
-            if candidate <= current or (old_sl > 0 and candidate >= old_sl - point):
-                return False
-        request = {
-            "action": mt5.TRADE_ACTION_SLTP,
-            "symbol": self.symbol,
-            "position": int(position.ticket),
-            "sl": candidate,
-            "tp": float(position.tp or 0),
-        }
-        result = mt5.order_send(request)
-        if result is not None and int(result.retcode) in (
-            int(mt5.TRADE_RETCODE_DONE),
-            int(getattr(mt5, "TRADE_RETCODE_NO_CHANGES", 10025)),
-        ):
-            return True
-        if result is not None:
-            self.last_error = "Trailing stop update rejected by MT5: {}".format(result.retcode)
-        return False
 
     def _manage_positions(self, buy_score: int, sell_score: int, atr: float):
         positions = self._managed_positions()
@@ -1198,16 +1051,19 @@ class GoldScalperWorker:
             )
             return False
         is_buy = direction > 0
-        # On netting accounts, an opposite order would reduce/reverse the same
-        # broker position. Wait for the old side to flatten; hedging accounts
-        # may hold both sides while an old losing trade remains protected.
+        # Operate one directional Gold basket at a time on both hedging and
+        # netting accounts. A confirmed opposite signal must first allow the
+        # existing basket to exit as a whole; do not hedge or stack both sides.
         hedging = int(account.margin_mode) == int(mt5.ACCOUNT_MARGIN_MODE_RETAIL_HEDGING)
-        if not hedging and any(
+        if any(
             (is_buy and int(p.type) == int(mt5.POSITION_TYPE_SELL))
             or (not is_buy and int(p.type) == int(mt5.POSITION_TYPE_BUY))
             for p in managed
         ):
-            self.last_error = "Entry blocked: netting account must flatten the opposite Gold position first."
+            self.last_error = (
+                "Entry blocked: waiting for the current opposite-direction Gold "
+                "basket to exit before reversing."
+            )
             return False
 
         # Respect the existing max-position and max-trades controls, but on
