@@ -7,9 +7,6 @@ from managed_vps.strategy import (
     basket_exit_reason,
     basket_profit_exit_allowed,
     direction_from_tick_delta,
-    direction_from_scores,
-    direction_from_confirmed_scores,
-    entry_spread_allowed,
     direction_from_recent_price_drift,
     position_exit_reason,
 )
@@ -17,34 +14,6 @@ from managed_vps.strategy import (
 
 
 class TickReactiveSignalTests(unittest.TestCase):
-    def test_score_direction_requires_a_real_score_edge(self):
-        self.assertEqual(direction_from_scores(76, 60, 64, 12), 1)
-        self.assertEqual(direction_from_scores(65, 55, 64, 12), 0)
-        self.assertEqual(direction_from_scores(58, 75, 64, 12), -1)
-
-    def test_score_direction_requires_stable_consensus_over_confirmation_window(self):
-        stable = [(0.00, 1), (0.25, 1), (0.50, 1), (0.75, 1)]
-        interrupted = [(0.00, 1), (0.25, 1), (0.50, -1), (0.75, 1)]
-        self.assertEqual(direction_from_confirmed_scores(stable, 0.75), 1)
-        self.assertEqual(direction_from_confirmed_scores(interrupted, 0.75), 0)
-
-    def test_score_confirmation_rejects_stale_or_incomplete_samples(self):
-        self.assertEqual(
-            direction_from_confirmed_scores([(0.0, -1), (0.25, -1)], 0.25),
-            0,
-        )
-        self.assertEqual(
-            direction_from_confirmed_scores(
-                [(0.0, -1), (0.25, -1), (0.50, -1)], 1.5
-            ),
-            0,
-        )
-
-    def test_entry_spread_must_be_small_relative_to_atr(self):
-        self.assertTrue(entry_spread_allowed(0.10, 1.0))
-        self.assertFalse(entry_spread_allowed(0.40, 1.0))
-        self.assertFalse(entry_spread_allowed(0.01, 0.0))
-
     def test_positive_tick_selects_buy(self):
         self.assertEqual(direction_from_tick_delta(0.01), 1)
 
@@ -249,15 +218,57 @@ class ProfitFirstExitTests(unittest.TestCase):
         )
         self.assertEqual(result, "")
 
-    def test_red_basket_closes_after_six_seconds_and_confirmed_adverse_move(self):
+    def test_losing_basket_is_given_time_to_recover_when_direction_aligns(self):
         result = basket_exit_reason(
             side="BUY",
-            age_seconds=6.0,
-            net_profit=-1.0,
+            age_seconds=59.0,
+            net_profit=-0.30,
             peak_profit=0.0,
-            buy_score=50,
-            sell_score=80,
-            adverse_move_atr=0.25,
+            buy_score=70,
+            sell_score=48,
+            adverse_move_atr=0.40,
+            profit_target=0.10,
+            confirmed_direction=1,
+        )
+        self.assertEqual(result, "")
+
+    def test_losing_basket_is_closed_after_sixty_second_recovery_window(self):
+        result = basket_exit_reason(
+            side="BUY",
+            age_seconds=60.0,
+            net_profit=-0.30,
+            peak_profit=0.0,
+            buy_score=70,
+            sell_score=48,
+            adverse_move_atr=0.40,
+            profit_target=0.10,
+            confirmed_direction=1,
+        )
+        self.assertEqual(result, "close_losing_basket_recovery_timeout")
+
+    def test_hard_stop_overrides_recovery_window(self):
+        result = basket_exit_reason(
+            side="BUY",
+            age_seconds=2.0,
+            net_profit=-2.00,
+            peak_profit=0.0,
+            buy_score=70,
+            sell_score=48,
+            adverse_move_atr=1.25,
+            profit_target=0.10,
+            confirmed_direction=1,
+        )
+        self.assertEqual(result, "close_losing_basket_hard_stop")
+
+    def test_early_loss_exit_requires_age_adverse_move_and_reversal_confirmation(self):
+        result = basket_exit_reason(
+            side="BUY",
+            age_seconds=12.0,
+            net_profit=-0.50,
+            peak_profit=0.0,
+            buy_score=45,
+            sell_score=70,
+            adverse_move_atr=0.80,
             profit_target=0.10,
             confirmed_direction=-1,
         )
@@ -324,6 +335,34 @@ class ProfitFirstExitTests(unittest.TestCase):
             sell_score=48,
             adverse_move_atr=0.0,
             profit_target=0.50,
+        )
+        self.assertEqual(result, "")
+
+    def test_small_positive_profit_closes_when_followthrough_is_weak(self):
+        result = basket_exit_reason(
+            side="BUY",
+            age_seconds=3.0,
+            net_profit=0.15,
+            peak_profit=0.20,
+            buy_score=55,
+            sell_score=55,
+            adverse_move_atr=0.0,
+            profit_target=0.50,
+            confirmed_direction=0,
+        )
+        self.assertEqual(result, "secure_basket_profit_on_weak_followthrough")
+
+    def test_small_positive_profit_holds_while_directional_followthrough_remains(self):
+        result = basket_exit_reason(
+            side="BUY",
+            age_seconds=3.0,
+            net_profit=0.15,
+            peak_profit=0.20,
+            buy_score=70,
+            sell_score=48,
+            adverse_move_atr=0.0,
+            profit_target=0.50,
+            confirmed_direction=1,
         )
         self.assertEqual(result, "")
 
