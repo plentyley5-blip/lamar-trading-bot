@@ -68,6 +68,7 @@ class GoldScalperWorker:
         self.previous_delta = 0.0
         self.peak_profit = {}
         self.peak_basket_profit = {}
+        self.entry_commission_cache = {}
         self.disconnect_pending = False
         self.disconnected = False
         self.last_error = ""
@@ -819,16 +820,42 @@ class GoldScalperWorker:
             return False
         self.last_exit = time.monotonic()
         self.peak_profit.pop(int(position.ticket), None)
+        if int(result.retcode) == int(mt5.TRADE_RETCODE_DONE):
+            self.entry_commission_cache.pop(int(position.ticket), None)
         return True
 
     def _close_all(self, reason: str):
         for position in self._managed_positions():
             self._close_position(position, reason)
 
+    def _position_entry_commission(self, position) -> float:
+        """Read opening commission once per ticket to estimate round-trip costs."""
+        ticket = int(position.ticket)
+        if ticket in self.entry_commission_cache:
+            return float(self.entry_commission_cache[ticket])
+        total = 0.0
+        try:
+            deals = mt5.history_deals_get(position=int(position.identifier)) or []
+            for deal in deals:
+                if int(deal.entry) in (
+                    int(mt5.DEAL_ENTRY_IN),
+                    int(mt5.DEAL_ENTRY_INOUT),
+                ):
+                    total += abs(float(deal.commission))
+        except Exception:
+            # Keep the cache conservative if history is not yet available:
+            # the fixed USD cushion below still applies.
+            total = 0.0
+        self.entry_commission_cache[ticket] = total
+        return total
+
     def _position_close_floor(self, position) -> float:
         """Minimum observed net P/L before the worker intentionally closes a ticket."""
         cushion = self._usd_to_account(0.25)
-        return float(cushion) if cushion is not None and cushion > 0 else 0.25
+        cushion = float(cushion) if cushion is not None and cushion > 0 else 0.25
+        # Net P/L already contains the opening commission; add an estimate of
+        # the closing-side commission so the exit is not triggered at gross BE.
+        return cushion + self._position_entry_commission(position)
 
     def _minimum_profit_stop(self, position) -> float | None:
         """Calculate a broker-side stop whose projected profit covers a net cushion."""
@@ -855,8 +882,10 @@ class GoldScalperWorker:
 
         # Position P/L already reflects recorded entry commission and swap.
         # Add a further buffer for likely close-side costs before moving SL.
-        required_gross = self._position_close_floor(position) + max(
-            0.0, -float(getattr(position, "swap", 0.0) or 0.0)
+        required_gross = (
+            self._position_close_floor(position)
+            + self._position_entry_commission(position)
+            + max(0.0, -float(getattr(position, "swap", 0.0) or 0.0))
         )
         price_distance = required_gross / abs(float(probe_profit))
         broker_distance = max(
@@ -977,6 +1006,10 @@ class GoldScalperWorker:
 
     def _manage_positions(self, buy_score: int, sell_score: int, atr: float):
         positions = self._managed_positions()
+        active_tickets = {int(position.ticket) for position in positions}
+        for ticket in list(self.entry_commission_cache):
+            if ticket not in active_tickets:
+                self.entry_commission_cache.pop(ticket, None)
         grouped = {"BUY": [], "SELL": []}
         for position in positions:
             side = (
@@ -1461,6 +1494,7 @@ class GoldScalperWorker:
             # Lock new entries at the daily limit. Do not force-close losing
             # positions; they remain under broker-side emergency SL and
             # profit-first management.
+            pass
 
         if self.session_target_hit:
             self.session_active = False
