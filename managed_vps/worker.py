@@ -768,9 +768,9 @@ class GoldScalperWorker:
                         "estimated closing costs: {:.2f} / {:.2f} {}."
                     ).format(basket_net, total_close_floor, currency)
 
-            # No per-ticket SL/TP is attached. Red baskets are left open for
-            # recovery; positive baskets are closed as a group after a small
-            # net scalp or a confirmed reversal.
+            # No per-ticket SL/TP is attached. Red baskets normally wait for
+            # recovery, but a confirmed, aged, adverse M1 reversal cuts the
+            # whole old-direction basket before an opposite entry is allowed.
 
     def _open_position(self, direction: int, atr: float) -> bool:
         """Add one balance/equity-sized order to the active directional basket.
