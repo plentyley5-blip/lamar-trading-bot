@@ -2,7 +2,8 @@
 import unittest
 
 from managed_vps.strategy import (
-    balance_equity_entry_volume,
+    account_tier_slots_used,
+    balance_equity_entry_plan,
     basket_exit_reason,
     basket_profit_exit_allowed,
     position_exit_reason,
@@ -11,33 +12,54 @@ from managed_vps.strategy import (
 
 
 class BalanceEquityLotSizingTests(unittest.TestCase):
-    def test_five_dollar_account_starts_at_point_zero_one_lot(self):
-        self.assertEqual(balance_equity_entry_volume(5.00, 5.00), 0.01)
+    def test_five_to_thirty_dollars_uses_one_hundredth_lot_and_two_positions(self):
+        for capital in (5.0, 15.0, 30.0):
+            with self.subTest(capital=capital):
+                self.assertEqual(balance_equity_entry_plan(capital, capital), (0.01, 2))
 
-    def test_lot_size_increases_by_point_zero_one_each_five_dollars(self):
+    def test_each_balance_tier_uses_requested_lot_and_position_limit(self):
         cases = [
-            ((10.00, 10.00), 0.02),
-            ((25.00, 25.00), 0.05),
-            ((50.00, 50.00), 0.10),
-            ((100.00, 100.00), 0.20),
-            ((500.00, 500.00), 1.00),
+            (30.01, 0.02, 3),
+            (50.00, 0.02, 3),
+            (50.01, 0.03, 4),
+            (100.00, 0.03, 4),
+            (100.01, 0.04, 5),
+            (300.00, 0.04, 5),
+            (300.01, 0.05, 6),
+            (399.99, 0.05, 6),
+            (400.00, 0.06, 7),
+            (500.00, 0.06, 7),
+            (750.00, 0.06, 7),
         ]
-        for (balance, equity), expected in cases:
-            with self.subTest(balance=balance, equity=equity):
-                self.assertEqual(balance_equity_entry_volume(balance, equity), expected)
+        for capital, expected_lot, expected_positions in cases:
+            with self.subTest(capital=capital):
+                self.assertEqual(
+                    balance_equity_entry_plan(capital, capital),
+                    (expected_lot, expected_positions),
+                )
 
-    def test_equity_drawdown_reduces_new_entry_size(self):
-        self.assertEqual(balance_equity_entry_volume(100.00, 75.00), 0.15)
 
-    def test_floating_equity_profit_does_not_raise_size_above_balance_tier(self):
-        self.assertEqual(balance_equity_entry_volume(100.00, 125.00), 0.20)
+    def test_position_ceiling_counts_separate_hedging_positions(self):
+        self.assertEqual(account_tier_slots_used(2, 0.02, 0.01), 2)
 
-    def test_small_positive_account_keeps_point_zero_one_floor(self):
-        self.assertEqual(balance_equity_entry_volume(4.00, 3.50), 0.01)
+    def test_position_ceiling_counts_accumulated_volume_on_netting_accounts(self):
+        self.assertEqual(account_tier_slots_used(1, 0.03, 0.01), 3)
 
-    def test_non_positive_or_invalid_sizing_capital_blocks_new_entry(self):
-        self.assertEqual(balance_equity_entry_volume(10.00, 0.00), 0.0)
-        self.assertEqual(balance_equity_entry_volume(float("nan"), 10.00), 0.0)
+    def test_larger_tier_reinterprets_existing_smaller_entries_as_slots(self):
+        self.assertEqual(account_tier_slots_used(1, 0.02, 0.03), 1)
+
+    def test_equity_drawdown_selects_the_lower_account_tier(self):
+        self.assertEqual(balance_equity_entry_plan(100.00, 75.00), (0.03, 4))
+
+    def test_equity_above_balance_does_not_raise_the_balance_tier(self):
+        self.assertEqual(balance_equity_entry_plan(100.00, 150.00), (0.03, 4))
+
+    def test_below_five_dollars_blocks_new_entries(self):
+        self.assertEqual(balance_equity_entry_plan(4.99, 4.99), (0.0, 0))
+
+    def test_invalid_balance_or_equity_blocks_new_entries(self):
+        self.assertEqual(balance_equity_entry_plan(float("nan"), 10.00), (0.0, 0))
+        self.assertEqual(balance_equity_entry_plan(10.00, 0.00), (0.0, 0))
 
 
 class ProfitFirstExitTests(unittest.TestCase):

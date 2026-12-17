@@ -14,7 +14,8 @@ from typing import Any
 import MetaTrader5 as mt5
 
 from .strategy import (
-    balance_equity_entry_volume,
+    account_tier_slots_used,
+    balance_equity_entry_plan,
     basket_exit_reason,
     basket_profit_exit_allowed,
     direction_from_scores,
@@ -445,12 +446,11 @@ class GoldScalperWorker:
         )
 
     def _calculate_volume(self, is_buy: bool, entry: float, stop: float, account=None) -> tuple[float, float]:
-        """Scale each new entry from current balance and equity, then obey broker volume rules.
+        """Choose a small-account tier from the lower USD value of balance/equity.
 
-        Sizing capital is the lower of balance and equity. Each full $5 adds
-        0.01 lots, with a 0.01-lot floor for small positive accounts. No virtual
-        stop, per-trade risk budget, margin pre-check or app-side lot ceiling
-        is used. MT5 order_send remains the final authority on acceptance.
+        Broker min/max/step constraints are applied without ever rounding the
+        requested volume upward. If the broker minimum exceeds this account's
+        tier, the entry is rejected rather than silently increasing its size.
         """
         info = mt5.symbol_info(self.symbol)
         if info is None:
@@ -464,9 +464,29 @@ class GoldScalperWorker:
 
         balance = float(getattr(account, "balance", 0.0) or 0.0)
         equity = float(getattr(account, "equity", 0.0) or 0.0)
-        requested = balance_equity_entry_volume(balance, equity)
-        if requested <= 0.0:
-            self.last_error = "Entry unavailable: account balance/equity is not positive."
+        balance_usd = self._money_to_usd(balance)
+        equity_usd = self._money_to_usd(equity)
+        if balance_usd is None or equity_usd is None:
+            self.last_error = (
+                "Entry unavailable: cannot convert {} account balance/equity to USD "
+                "for the configured small-account sizing tiers."
+            ).format(str(getattr(account, "currency", "unknown")))
+            return 0.0, 0.0
+
+        requested, max_positions = balance_equity_entry_plan(balance_usd, equity_usd)
+        if requested <= 0.0 or max_positions <= 0:
+            self.last_error = "Entry blocked: account balance/equity is below the $5 minimum sizing tier."
+            self.last_market_scan.update({
+                "entry_sizing_balance": balance,
+                "entry_sizing_equity": equity,
+                "entry_sizing_currency": str(getattr(account, "currency", "")),
+                "entry_sizing_balance_usd": balance_usd,
+                "entry_sizing_equity_usd": equity_usd,
+                "entry_sizing_capital_usd": min(balance_usd, equity_usd),
+                "entry_max_open_positions": 0,
+                "entry_volume_requested": 0.0,
+                "entry_volume_submitted": 0.0,
+            })
             return 0.0, 0.0
 
         step = float(getattr(info, "volume_step", 0.0) or 0.0)
@@ -476,24 +496,29 @@ class GoldScalperWorker:
             self.last_error = "Entry unavailable: broker returned invalid Gold volume rules."
             return 0.0, 0.0
 
-        broker_requested = min(max(requested, minimum), maximum)
-        volume = math.ceil((broker_requested - 1e-12) / step) * step
+        if minimum > requested + 1e-9:
+            self.last_error = (
+                "Entry blocked: broker minimum lot {:.2f} exceeds this account tier's "
+                "{:.2f}-lot limit."
+            ).format(minimum, requested)
+            return 0.0, 0.0
+
+        broker_requested = min(requested, maximum)
+        volume = math.floor((broker_requested + 1e-12) / step) * step
         digits = max(0, min(8, len(str(step).split(".")[-1].rstrip("0"))))
         volume = round(volume, digits)
-
-        if volume > maximum + 1e-9:
-            volume = round(math.floor((maximum + 1e-12) / step) * step, digits)
-        if volume < minimum - 1e-9 or volume > maximum + 1e-9:
-            self.last_error = (
-                "Entry unavailable: broker volume range cannot accommodate the "
-                "balance/equity-based {:.2f}-lot entry.".format(requested)
-            )
+        if volume < minimum - 1e-9 or volume > maximum + 1e-9 or volume > requested + 1e-9:
+            self.last_error = "Entry blocked: broker volume steps cannot honor the account tier without increasing lot size."
             return 0.0, 0.0
 
         self.last_market_scan.update({
             "entry_sizing_balance": balance,
             "entry_sizing_equity": equity,
-            "entry_sizing_capital": min(balance, equity),
+            "entry_sizing_currency": str(getattr(account, "currency", "")),
+            "entry_sizing_balance_usd": balance_usd,
+            "entry_sizing_equity_usd": equity_usd,
+            "entry_sizing_capital_usd": min(balance_usd, equity_usd),
+            "entry_max_open_positions": max_positions,
             "entry_volume_requested": requested,
             "entry_volume_submitted": volume,
             "entry_volume_minimum": minimum,
@@ -709,11 +734,10 @@ class GoldScalperWorker:
     def _open_position(self, direction: int, atr: float) -> bool:
         """Add one balance/equity-sized order to the active directional basket.
 
-        Application-side risk budgets, daily-loss locks, spread filters,
-        position/trade caps, virtual-stop sizing and margin pre-checks are
-        intentionally absent. Each order has no individual SL or TP.
-        Broker permissions, contract volume rules and order_send acceptance
-        remain authoritative.
+        The account-tier position ceiling is enforced separately. Daily-loss
+        locks, spread filters, virtual-stop sizing and margin pre-checks remain
+        absent. Each order has no individual SL or TP. Broker permissions,
+        contract volume rules and order_send acceptance remain authoritative.
         """
         if not self.session_active:
             return False
@@ -779,6 +803,24 @@ class GoldScalperWorker:
             account=account,
         )
         if volume <= 0:
+            return False
+
+        # Apply the account-tier cap to both hedging accounts (position count)
+        # and netting accounts (aggregate open volume expressed as entry slots).
+        max_positions = int(self.last_market_scan.get("entry_max_open_positions", 0) or 0)
+        managed = self._managed_positions()
+        open_volume = sum(float(position.volume) for position in managed)
+        used_slots = account_tier_slots_used(len(managed), open_volume, volume)
+        self.last_market_scan.update({
+            "entry_open_positions": len(managed),
+            "entry_open_volume": round(open_volume, 4),
+            "entry_open_slots_used": used_slots,
+        })
+        if max_positions <= 0 or used_slots >= max_positions:
+            self.last_error = (
+                "Account-tier position limit reached: {} of {} allowed Gold positions/slots. "
+                "Existing basket remains under normal management."
+            ).format(used_slots, max_positions)
             return False
 
         # Intentionally omit both 'sl' and 'tp'. The broker decides whether
