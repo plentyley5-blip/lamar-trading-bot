@@ -9,7 +9,7 @@ RISK_DEFAULTS = {
     "max_daily_loss_percent": 2.0,
     "max_open_positions": 7,
     "max_trades_per_day": 20,
-    "max_lot": 0.20,
+    "max_lot": 1.00,
     "profit_target_usd": 50.0,
 }
 
@@ -18,7 +18,7 @@ RISK_LIMITS = {
     "max_daily_loss_percent": (0.5, 5.0, float),
     "max_open_positions": (1, 10, int),
     "max_trades_per_day": (1, 50, int),
-    "max_lot": (0.01, 0.50, float),
+    "max_lot": (0.01, 5.00, float),
     "profit_target_usd": (5.0, 100.0, float),
 }
 

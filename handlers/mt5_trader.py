@@ -1049,7 +1049,7 @@ def _vps_risk_settings(body):
         "max_daily_loss_percent": (0.5, 5.0, False),
         "max_open_positions": (1, 10, True),
         "max_trades_per_day": (1, 50, True),
-        "max_lot": (0.01, 0.50, False),
+        "max_lot": (0.01, 5.00, False),
         "profit_target_usd": (5, 100, False),
     }
     payload = {}

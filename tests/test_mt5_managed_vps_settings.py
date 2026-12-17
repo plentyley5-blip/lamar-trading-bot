@@ -42,7 +42,8 @@ class ManagedVpsRiskSettingsTests(unittest.TestCase):
             {"max_daily_loss_percent": 5.1},
             {"max_open_positions": 11},
             {"max_trades_per_day": 51},
-            {"max_lot": 0.51},
+            {"max_lot": 0.009},
+            {"max_lot": 5.01},
             {"profit_target_usd": 4.99},
             {"profit_target_usd": 100.01},
         ]
@@ -50,6 +51,14 @@ class ManagedVpsRiskSettingsTests(unittest.TestCase):
             with self.subTest(body=body):
                 with self.assertRaises(RequestError):
                     _vps_risk_settings(body)
+
+    def test_lot_ceiling_supports_scaled_gold_entries(self):
+        for maximum in (0.51, 1.0, 2.5, 5.0):
+            with self.subTest(max_lot=maximum):
+                self.assertEqual(
+                    _vps_risk_settings({"max_lot": maximum}),
+                    {"max_lot": maximum},
+                )
 
     def test_fractional_position_and_trade_caps_are_rejected(self):
         for body in ({"max_open_positions": 2.5}, {"max_trades_per_day": 8.5}):
