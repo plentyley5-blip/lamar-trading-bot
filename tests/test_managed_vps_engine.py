@@ -125,7 +125,7 @@ class ManagedGoldBasketLifecycleTests(unittest.TestCase):
 
     def test_positive_basket_closes_on_confirmed_reversal_even_below_target(self):
         result = basket_exit_reason(
-            "SELL", 3.0, 0.20, 0.40, 80, 50, 0.0, 0.10
+            "SELL", 3.0, 0.20, 0.40, 80, 50, 0.0, 0.50
         )
         self.assertEqual(result, "secure_basket_profit_on_reversal")
 
