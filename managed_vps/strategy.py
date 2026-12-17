@@ -209,6 +209,18 @@ BASKET_LOSS_INVALIDATION_ATR = 0.20
 BASKET_PROFIT_GIVEBACK_FRACTION = 0.40
 
 
+def basket_profit_exit_allowed(
+    net_profit: float,
+    estimated_close_costs: float,
+    minimum_profit: float = 0.10,
+) -> bool:
+    """Allow a whole-basket close only after net P/L covers all close costs."""
+    net = float(net_profit)
+    costs = max(0.0, float(estimated_close_costs))
+    minimum = max(0.0, float(minimum_profit))
+    return isfinite(net) and isfinite(costs) and isfinite(minimum) and net >= max(costs, minimum)
+
+
 def basket_exit_reason(
     side: str,
     age_seconds: float,
@@ -219,13 +231,12 @@ def basket_exit_reason(
     adverse_move_atr: float,
     profit_target: float = 0.10,
 ) -> str:
-    """Evaluate same-direction Gold positions as one profit-managed basket.
+    """Evaluate same-direction Gold positions as one profit-managed scalping basket.
 
-    Positive net profit, reversal, or profit giveback can trigger a close
-    request; the worker then filters each ticket and closes only tickets
-    above its net-profit cushion. A losing basket is never market-closed
-    merely because the signal reverses. Broker-side emergency SL/TP remain
-    active.
+    A whole basket may close when its combined net profit reaches the small
+    scalp target, a confirmed reversal occurs while net positive, or protected
+    basket profit gives back. Individual tickets deliberately have no fixed
+    broker SL/TP; daily-loss and emergency-margin guards protect the account.
     """
     age = max(0.0, float(age_seconds))
     net = float(net_profit)
