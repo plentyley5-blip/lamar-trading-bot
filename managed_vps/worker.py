@@ -805,6 +805,25 @@ class GoldScalperWorker:
             return False
 
         order_count = int(self.risk["basket_order_count"])
+        order_type = mt5.ORDER_TYPE_BUY if is_buy else mt5.ORDER_TYPE_SELL
+        estimated_margin = mt5.order_calc_margin(
+            order_type,
+            self.symbol,
+            volume,
+            float(tick.ask if is_buy else tick.bid),
+        )
+        free_margin = float(getattr(account, "margin_free", 0.0) or 0.0)
+        if estimated_margin is None or not math.isfinite(float(estimated_margin)) or float(estimated_margin) <= 0.0:
+            self.last_error = "Basket entry blocked: MT5 could not calculate required margin for one ticket."
+            return False
+        total_basket_margin = float(estimated_margin) * order_count
+        if free_margin <= 0.0 or total_basket_margin > free_margin * 0.90:
+            self.last_error = (
+                "Basket entry blocked before sending orders: {} x {:.2f} lots need about {:.2f} "
+                "account-currency margin; available free margin is {:.2f}. A 10% margin reserve is kept."
+            ).format(order_count, volume, total_basket_margin, free_margin)
+            return False
+
         reference_balance = float(account.balance)
         basket_tag = int(time.time()) % 100000000
         basket_comment = "LMB:{:.2f}:{:08d}".format(reference_balance, basket_tag)[:31]
