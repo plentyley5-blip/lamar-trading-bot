@@ -198,6 +198,62 @@ def direction_from_scores(
     return 0
 
 
+def direction_from_recent_price_drift(
+    samples: Sequence[tuple[float, float]],
+    now: float,
+    lookback_seconds: float = 5.0,
+    minimum_move: float = 0.0,
+) -> int:
+    """Confirm exit direction from net price drift across a full lookback window.
+
+    A single quote/tick cannot confirm an exit. Samples are (monotonic_time, bid).
+    Returns 1 for rising price, -1 for falling price, or 0 when history is too
+    short/stale or the net move is smaller than the requested threshold.
+    """
+    try:
+        current_time = float(now)
+        lookback = float(lookback_seconds)
+        threshold = max(0.0, float(minimum_move))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    if (
+        not isfinite(current_time)
+        or not isfinite(lookback)
+        or not isfinite(threshold)
+        or lookback <= 0.0
+    ):
+        return 0
+
+    valid = []
+    for sample in samples:
+        try:
+            sample_time, sample_price = float(sample[0]), float(sample[1])
+        except (TypeError, ValueError, OverflowError, IndexError):
+            continue
+        if isfinite(sample_time) and isfinite(sample_price) and sample_price > 0:
+            valid.append((sample_time, sample_price))
+    if len(valid) < 2:
+        return 0
+
+    # The newest sample must be recent; stale market data cannot confirm exit.
+    latest_time, latest_price = max(valid, key=lambda item: item[0])
+    if latest_time > current_time or current_time - latest_time > 1.0:
+        return 0
+
+    cutoff = current_time - lookback
+    start_candidates = [item for item in valid if item[0] <= cutoff]
+    if not start_candidates:
+        return 0
+    start_time, start_price = max(start_candidates, key=lambda item: item[0])
+    if latest_time - start_time < lookback:
+        return 0
+
+    drift = latest_price - start_price
+    if abs(drift) < threshold:
+        return 0
+    return 1 if drift > 0.0 else -1
+
+
 POSITION_MIN_HOLD_SECONDS = 8.0
 POSITION_INVALIDATION_SECONDS = 10.0
 POSITION_INVALIDATION_ATR = 0.20
@@ -252,11 +308,16 @@ def position_exit_reason(
 
 
 
-BASKET_MIN_HOLD_SECONDS = 2.0
-TICK_REVERSAL_MIN_HOLD_SECONDS = 1.0
-BASKET_LOSS_INVALIDATION_SECONDS = 10.0
-BASKET_LOSS_INVALIDATION_ATR = 0.20
+# Video-matched basket management: hold through ordinary tick noise, let the
+# position develop, and only treat a sustained five-second adverse drift as a
+# possible loss invalidation. These are minimums, not guaranteed exit times.
+BASKET_MIN_HOLD_SECONDS = 15.0
+BASKET_LOSS_INVALIDATION_SECONDS = 25.0
+BASKET_LOSS_INVALIDATION_ATR = 0.35
 BASKET_PROFIT_GIVEBACK_FRACTION = 0.40
+
+EXIT_TREND_LOOKBACK_SECONDS = 5.0
+EXIT_TREND_MIN_MOVE_ATR = 0.05
 
 
 def basket_profit_exit_allowed(
@@ -284,9 +345,11 @@ def basket_exit_reason(
 ) -> str:
     """Evaluate same-direction Gold positions as one profit-managed scalping basket.
 
-    A whole basket may close at its combined profit target, protected profit
-    giveback, or immediately on an observed opposite tick after the one-second
-    minimum basket age. Individual tickets deliberately have no fixed SL/TP.
+    Ordinary opposite ticks do not close a basket. Profit exits are delayed until
+    the youngest ticket has been held for at least 15 seconds. A losing basket is
+    cut only after at least 25 seconds, >=0.35 ATR adverse movement, and a
+    sustained opposite direction supplied by the five-second price-drift filter.
+    Individual tickets deliberately have no fixed SL/TP.
     """
     age = max(0.0, float(age_seconds))
     net = float(net_profit)
@@ -306,8 +369,8 @@ def basket_exit_reason(
     ):
         return "close_losing_basket_on_confirmed_reversal"
 
-    if opposite_direction and age >= TICK_REVERSAL_MIN_HOLD_SECONDS:
-        return "close_basket_on_tick_reversal"
+    # A single opposite tick is normal market noise for a fast scalper.
+    # The worker passes an exit direction only after a full price-drift window.
 
     if age < BASKET_MIN_HOLD_SECONDS:
         return ""

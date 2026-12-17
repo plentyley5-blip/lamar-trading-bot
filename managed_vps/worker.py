@@ -19,6 +19,9 @@ from .strategy import (
     basket_exit_reason,
     basket_profit_exit_allowed,
     direction_from_tick_delta,
+    direction_from_recent_price_drift,
+    EXIT_TREND_LOOKBACK_SECONDS,
+    EXIT_TREND_MIN_MOVE_ATR,
     market_scores,
 )
 
@@ -64,6 +67,7 @@ class GoldScalperWorker:
         self.last_heartbeat = 0.0
         self.previous_bid = 0.0
         self.previous_delta = 0.0
+        self.exit_price_samples = []
         self.peak_profit = {}
         self.peak_basket_profit = {}
         self.entry_commission_cache = {}
@@ -673,11 +677,13 @@ class GoldScalperWorker:
                         adverse_distance / atr,
                     )
 
-            # The basket target is a small USD amount converted to the
-            # account currency. It is evaluated on aggregate net P/L, not
-            # by closing one green position while the rest of the basket
-            # remains red.
-            target = self._usd_to_account(0.05)
+            # Scale the net basket target with total managed volume instead
+            # of closing for a few cents. Target is USD 0.50 per 0.01 lot,
+            # converted into the broker account currency and checked against
+            # aggregate net P/L and estimated closing costs.
+            basket_volume = sum(max(0.0, float(item.volume)) for item in basket)
+            target_usd = max(0.50, basket_volume * 50.0)
+            target = self._usd_to_account(target_usd)
             profit_target = float(target) if target is not None else 0.0
             exit_reason = basket_exit_reason(
                 side=side,
@@ -700,27 +706,22 @@ class GoldScalperWorker:
                     "secure_basket_profit_after_giveback":
                         "combined basket profit protection after giveback",
                     "close_losing_basket_on_confirmed_reversal":
-                        "confirmed fast M1 reversal; cut the losing basket before changing direction",
-                    "close_basket_on_tick_reversal":
-                        "opposite observed Gold tick; close the old basket before switching direction",
+                        "sustained five-second adverse drift; cut the aged losing basket before changing direction",
                 }
                 reason = labels.get(exit_reason, exit_reason)
                 total_close_floor = sum(
                     self._position_close_floor(position) for position in basket
                 )
-                force_loss_cut = exit_reason in (
-                    "close_losing_basket_on_confirmed_reversal",
-                    "close_basket_on_tick_reversal",
-                )
+                force_loss_cut = exit_reason == "close_losing_basket_on_confirmed_reversal"
                 can_close = force_loss_cut or basket_profit_exit_allowed(
                     basket_net,
                     total_close_floor,
                     profit_target,
                 )
                 if can_close:
-                    # A confirmed fast reversal is the one deliberate exception
-                    # to waiting for a red basket to recover. Do not open the
-                    # opposite direction until MT5 confirms this basket is flat.
+                    # A sustained adverse-drift loss cut is the one deliberate
+                    # exception to waiting for a red basket to recover. Do not
+                    # open the opposite direction until MT5 confirms this basket is flat.
                     for position in list(basket):
                         self._close_position(position, reason)
 
@@ -738,12 +739,12 @@ class GoldScalperWorker:
                         self.peak_basket_profit.pop(side, None)
                         if force_loss_cut:
                             self.last_error = (
-                                "Opposite tick confirmed: closed the {} basket at combined net P/L {:.2f}. "
-                                "The other direction can enter after the 1-second order pause."
+                                "Sustained adverse price drift confirmed: closed the {} basket at combined net P/L {:.2f}. "
+                                "The opposite direction can enter after the 1-second entry pause."
                             ).format(side, basket_net)
                     elif force_loss_cut:
                         self.last_error = (
-                            "Fast reversal confirmed, but {} basket closure is incomplete. "
+                            "Sustained reversal confirmed, but {} basket closure is incomplete. "
                             "No opposite-direction entry will be sent until all old positions are closed."
                         ).format(side)
                 else:
@@ -958,6 +959,16 @@ class GoldScalperWorker:
             self.last_market_scan["entry_block"] = self.last_error
             self._heartbeat()
             return
+
+        # Keep a short monotonic bid history for EXIT confirmation only.
+        # New entries remain tick-reactive; basket exits use five-second drift.
+        self.exit_price_samples.append((now, float(tick.bid)))
+        history_cutoff = now - (EXIT_TREND_LOOKBACK_SECONDS + 2.0)
+        self.exit_price_samples = [
+            sample for sample in self.exit_price_samples
+            if sample[0] >= history_cutoff
+        ]
+
         m1_raw = mt5.copy_rates_from_pos(self.symbol, mt5.TIMEFRAME_M1, 0, 120)
         m5_raw = mt5.copy_rates_from_pos(self.symbol, mt5.TIMEFRAME_M5, 0, 120)
         if m1_raw is None or m5_raw is None:
@@ -992,6 +1003,12 @@ class GoldScalperWorker:
         )
         raw_direction = direction_from_tick_delta(self.previous_delta)
         direction = raw_direction
+        exit_direction = direction_from_recent_price_drift(
+            self.exit_price_samples,
+            now=now,
+            lookback_seconds=EXIT_TREND_LOOKBACK_SECONDS,
+            minimum_move=float(atr) * EXIT_TREND_MIN_MOVE_ATR,
+        )
         self.last_market_scan = {
             "buy_score": int(buy), "sell_score": int(sell),
             "signal_source": "latest_observed_bid_tick",
@@ -999,13 +1016,18 @@ class GoldScalperWorker:
             "raw_signal": "BUY" if raw_direction > 0 else "SELL" if raw_direction < 0 else "WAIT",
             "signal_confirmation_seconds": 0.0,
             "entry_pause_seconds": REENTRY_COOLDOWN,
+            "exit_signal_source": "five_second_bid_price_drift",
+            "exit_confirmation_seconds": EXIT_TREND_LOOKBACK_SECONDS,
+            "exit_signal": "BUY" if exit_direction > 0 else "SELL" if exit_direction < 0 else "WAIT",
+            "minimum_basket_hold_seconds": 15.0,
+            "loss_exit_minimum_age_seconds": 25.0,
             "atr": float(atr), "spread_points": round(spread_points, 1),
             "spread_price": round(float(tick.ask) - float(tick.bid), 5),
             "signal": "BUY" if direction > 0 else "SELL" if direction < 0 else "WAIT",
             "entry_block": "Signal found; submitting broker market order" if direction else
                 "No directional edge yet; continuously scanning developing price movement",
         }
-        self._manage_positions(buy, sell, atr, confirmed_direction=direction)
+        self._manage_positions(buy, sell, atr, confirmed_direction=exit_direction)
         self._apply_limits()
         if self.disconnect_pending and not self._managed_positions():
             mt5.shutdown()
