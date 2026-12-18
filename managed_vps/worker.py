@@ -1416,9 +1416,8 @@ class GoldScalperWorker:
             previous_spike_direction=self.last_spike_direction,
         )
 
-        # The broad M1/M5 score is context only. A valid live micro-spike may be
-        # counter to that context (for example, SELL the pullback before the
-        # broader BUY trend resumes). Never discard that countertrend movement.
+        # The M1/M5 score or EMA/RSI fallback must confirm the spike direction.
+        # Countertrend and neutral-context spikes are deliberately rejected.
         positions_before_management = self._managed_positions()
         if spike_event:
             if not positions_before_management:
@@ -1449,8 +1448,8 @@ class GoldScalperWorker:
 
         direction = self.pending_spike_direction
         signal_bar = int(m1_raw[-1]["time"])
-        # Entry availability is not vetoed by application spread/hour filters.
-        # Keep the actual spread visible in telemetry for transparency.
+        # New entries require a valid ATR and spread below 35% of that ATR.
+        # Trading-hours filtering remains unchanged.
         allowed_hours = True
         spread_price = float(tick.ask) - float(tick.bid)
         spread_allowed = entry_spread_allowed(spread_price, atr)
@@ -1487,10 +1486,10 @@ class GoldScalperWorker:
                 else "SELL" if self.pending_spike_direction < 0 else "WAIT"
             ),
             "entry_block": (
-                "Spread exceeds 35% of current M1 ATR; waiting for better execution cost"
-                if not spread_allowed else
                 "M1 ATR is unavailable; new entries require a valid volatility estimate"
                 if atr <= 0.0 else
+                "Spread exceeds 35% of current M1 ATR; waiting for better execution cost"
+                if not spread_allowed else
                 "Fresh 0.75-second spike confirmed by matching M1/M5 or EMA/RSI direction"
                 if direction else
                 "Waiting for a 0.75-second spike that agrees with M1/M5 or EMA/RSI direction"
