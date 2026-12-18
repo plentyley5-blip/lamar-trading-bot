@@ -147,3 +147,27 @@ as a percentage drawdown lock. The separate consecutive-loss guard is counted
 across the entire broker-local day: three completed losing baskets lock new
 entries until broker-local midnight, and tapping Start cannot reset that lock.
 Any already-open basket remains under exit management.
+
+
+
+## Temporary Cloudflare Quick Tunnel validation
+
+For connectivity validation when no custom DNS hostname is available, run
+Cloudflare Tunnel on the same Windows VPS as the connector and proxy it only to
+the loopback connector:
+
+```powershell
+cloudflared tunnel --url http://127.0.0.1:8765 --no-autoupdate
+```
+
+Copy the generated HTTPS `trycloudflare.com` hostname into the Vercel
+production `LM_MT5_VPS_URL` environment variable (scheme and hostname only;
+the application appends `/api/lm-mt5`). Redeploy the Vercel project after
+changing the variable. Keep the `cloudflared` process running continuously:
+Quick Tunnel hostnames are temporary and are not a permanent production
+endpoint. Do not expose port 8765 directly to the public internet.
+
+For permanent operation, create a named Cloudflare Tunnel and route a
+dedicated DNS hostname to `http://127.0.0.1:8765`; install `cloudflared`
+as a Windows service or scheduled task under the same dedicated Windows user
+that owns the MT5 terminal. Only inbound HTTPS should be exposed at the edge.
