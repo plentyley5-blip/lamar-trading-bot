@@ -57,19 +57,29 @@ class TickReactiveSignalTests(unittest.TestCase):
         )
         self.assertEqual((direction, state), (-1, -1))
 
-    def test_unconfirmed_spike_is_not_consumed_before_context_aligns(self):
-        pending, state = confirmed_spike_entry_direction(
+    def test_countertrend_sell_spike_is_allowed_during_buy_context(self):
+        direction, state = confirmed_spike_entry_direction(
             context_direction=1,
             tick_direction=-1,
             previous_spike_direction=0,
         )
-        confirmed, final_state = confirmed_spike_entry_direction(
+        self.assertEqual((direction, state), (-1, -1))
+
+    def test_countertrend_buy_spike_is_allowed_during_sell_context(self):
+        direction, state = confirmed_spike_entry_direction(
             context_direction=-1,
-            tick_direction=-1,
-            previous_spike_direction=state,
+            tick_direction=1,
+            previous_spike_direction=0,
         )
-        self.assertEqual((pending, state), (0, 0))
-        self.assertEqual((confirmed, final_state), (-1, -1))
+        self.assertEqual((direction, state), (1, 1))
+
+    def test_micro_spike_can_trigger_when_broad_context_is_neutral(self):
+        direction, state = confirmed_spike_entry_direction(
+            context_direction=0,
+            tick_direction=1,
+            previous_spike_direction=0,
+        )
+        self.assertEqual((direction, state), (1, 1))
 
     def test_micro_spike_detects_a_short_upward_burst(self):
         self.assertEqual(
@@ -260,10 +270,10 @@ class ProfitFirstExitTests(unittest.TestCase):
         )
         self.assertEqual(reason, "")
 
-    def test_small_positive_basket_waits_until_three_second_minimum_hold(self):
+    def test_small_positive_basket_uses_short_micro_scalp_hold(self):
         early = basket_exit_reason(
             side="BUY",
-            age_seconds=2.99,
+            age_seconds=0.74,
             net_profit=0.15,
             peak_profit=0.15,
             buy_score=70,
@@ -273,7 +283,7 @@ class ProfitFirstExitTests(unittest.TestCase):
         )
         ready = basket_exit_reason(
             side="BUY",
-            age_seconds=3.0,
+            age_seconds=0.75,
             net_profit=0.15,
             peak_profit=0.15,
             buy_score=70,
@@ -283,6 +293,34 @@ class ProfitFirstExitTests(unittest.TestCase):
         )
         self.assertEqual(early, "")
         self.assertEqual(ready, "close_profitable_basket")
+
+    def test_profitable_basket_closes_immediately_on_opposite_micro_spike(self):
+        reason = basket_exit_reason(
+            side="SELL",
+            age_seconds=0.50,
+            net_profit=0.15,
+            peak_profit=0.15,
+            buy_score=78,
+            sell_score=40,
+            adverse_move_atr=0.0,
+            profit_target=0.0,
+            confirmed_direction=1,
+        )
+        self.assertEqual(reason, "secure_basket_profit_on_weak_followthrough")
+
+    def test_profitable_basket_closes_when_micro_spike_stalls_after_short_hold(self):
+        reason = basket_exit_reason(
+            side="SELL",
+            age_seconds=0.75,
+            net_profit=0.15,
+            peak_profit=0.15,
+            buy_score=78,
+            sell_score=40,
+            adverse_move_atr=0.0,
+            profit_target=0.0,
+            confirmed_direction=0,
+        )
+        self.assertEqual(reason, "secure_basket_profit_on_weak_followthrough")
 
     def test_positive_basket_can_close_at_profit_target(self):
         reason = basket_exit_reason(

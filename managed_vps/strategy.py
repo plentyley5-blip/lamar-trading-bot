@@ -312,9 +312,9 @@ def confirmed_spike_entry_direction(
         return 0, 0
     if tick == previous:
         return 0, previous
-    if context != tick:
-        # Do not consume the candidate until the slower context agrees.
-        return 0, previous
+    # The broader score is retained as context/telemetry but must NOT veto
+    # a countertrend micro-spike. A downward M1 pullback can be scalped even
+    # while the M5 directional score favours BUY, and vice versa.
     return tick, tick
 
 
@@ -484,7 +484,7 @@ def position_exit_reason(
 
 # Profit handling only. Entry cadence and direction selection remain the
 # existing tick-reactive worker behaviour.
-BASKET_MIN_HOLD_SECONDS = 3.0
+BASKET_MIN_HOLD_SECONDS = 0.75
 BASKET_RECOVERY_REVIEW_SECONDS = 60.0
 BASKET_EARLY_LOSS_EXIT_SECONDS = 12.0
 BASKET_EARLY_LOSS_EXIT_ATR = 0.80
@@ -571,8 +571,14 @@ def basket_exit_reason(
         # Keep managing this basket until a price/score invalidation or hard stop.
         return ""
 
-    # Winning baskets get a short three-second breathing window, then secure
-    # profits rather than waiting indefinitely for an aspirational target.
+    # A confirmed opposite micro-spike is the local swing turning signal.
+    # Once the basket has positive net P/L, bank it immediately (the worker
+    # separately verifies closing costs) instead of waiting for the broader
+    # trend score to reverse.
+    if net > 0.0 and opposite_direction:
+        return "secure_basket_profit_on_weak_followthrough"
+
+    # Winning micro-baskets need only a short execution/quote settling interval.
     if age < BASKET_MIN_HOLD_SECONDS:
         return ""
 
