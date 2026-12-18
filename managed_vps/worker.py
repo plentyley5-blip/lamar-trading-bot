@@ -30,7 +30,7 @@ from .strategy import (
 
 MAGIC = 26112701
 DECISION_INTERVAL = 0.25
-REENTRY_COOLDOWN = 1.0
+REENTRY_COOLDOWN = 0.25
 MAX_SLIPPAGE_POINTS = 25
 
 
@@ -75,6 +75,11 @@ class GoldScalperWorker:
         # or reverses, preventing repeated orders on every tick of one continuous burst.
         self.tick_samples = deque(maxlen=96)
         self.last_spike_direction = 0
+        # Retain an opposite-direction spike briefly while the prior basket closes.
+        # This allows the next basket to launch on the next scan instead of losing
+        # the reversal event to the one-basket-at-a-time rule.
+        self.pending_spike_direction = 0
+        self.pending_spike_time = 0.0
         self.exit_price_samples = []
         self.peak_profit = {}
         self.peak_basket_profit = {}
@@ -1184,12 +1189,45 @@ class GoldScalperWorker:
             lookback_seconds=0.75,
             minimum_move=max(point * 2.0, atr * 0.025),
         )
-        direction, self.last_spike_direction = confirmed_spike_entry_direction(
+        spike_event, self.last_spike_direction = confirmed_spike_entry_direction(
             context_direction=context_direction,
             tick_direction=micro_direction,
             previous_spike_direction=self.last_spike_direction,
         )
 
+        # The broad M1/M5 score is context only. A valid live micro-spike may be
+        # counter to that context (for example, SELL the pullback before the
+        # broader BUY trend resumes). Never discard that countertrend movement.
+        positions_before_management = self._managed_positions()
+        if spike_event:
+            if not positions_before_management:
+                self.pending_spike_direction = spike_event
+                self.pending_spike_time = now
+            else:
+                current_side = (
+                    1 if int(positions_before_management[0].type) == int(mt5.POSITION_TYPE_BUY)
+                    else -1
+                )
+                if spike_event != current_side:
+                    self.pending_spike_direction = spike_event
+                    self.pending_spike_time = now
+                else:
+                    # Do not queue a same-direction add-on while its basket is open.
+                    self.pending_spike_direction = 0
+                    self.pending_spike_time = 0.0
+
+        # Do not execute a stale reversal after the market has already changed direction.
+        if (
+            self.pending_spike_direction
+            and (
+                now - self.pending_spike_time > 1.5
+                or micro_direction != self.pending_spike_direction
+            )
+        ):
+            self.pending_spike_direction = 0
+            self.pending_spike_time = 0.0
+
+        direction = self.pending_spike_direction
         signal_bar = int(m1_raw[-1]["time"])
         # Entry availability is not vetoed by application spread/hour filters.
         # Keep the actual spread visible in telemetry for transparency.
@@ -1198,9 +1236,10 @@ class GoldScalperWorker:
         self.last_market_scan = {
             "buy_score": int(buy_score),
             "sell_score": int(sell_score),
-            "signal_source": "M1_M5_OR_EMA_RSI_CONTEXT_CONFIRMED_BY_FRESH_075S_TICK_SPIKE",
+            "signal_source": "INDEPENDENT_COUNTERTREND_075S_M1_TICK_SPIKES",
             "score_direction": "BUY" if score_direction > 0 else "SELL" if score_direction < 0 else "WAIT",
             "ema_rsi_signal": "BUY" if ema_rsi_direction > 0 else "SELL" if ema_rsi_direction < 0 else "WAIT",
+            "context_direction": "BUY" if context_direction > 0 else "SELL" if context_direction < 0 else "NEUTRAL",
             "tick_spike_direction": "BUY" if micro_direction > 0 else "SELL" if micro_direction < 0 else "WAIT",
             "signal": "BUY" if direction > 0 else "SELL" if direction < 0 else "WAIT",
             "m1_signal_bar": signal_bar,
@@ -1218,10 +1257,14 @@ class GoldScalperWorker:
             "basket_sl_percent": float(self.risk["basket_sl_percent"]),
             "auto_lot_enabled": bool(self.risk["auto_lot_enabled"]),
             "lot_sizing_mode": "AUTO_FORMULA" if self.risk["auto_lot_enabled"] else "MANUAL_BALANCE_STEPS",
+            "pending_spike_direction": (
+                "BUY" if self.pending_spike_direction > 0
+                else "SELL" if self.pending_spike_direction < 0 else "WAIT"
+            ),
             "entry_block": (
-                "Fresh M1 micro-spike confirmed in the same direction as the M1/M5 or EMA/RSI context"
+                "Fresh M1 micro-spike queued; independent of broader M1/M5 score direction"
                 if direction else
-                "Waiting for a fresh 0.75-second tick impulse aligned with M1/M5 or EMA/RSI context"
+                "Waiting for a fresh 0.75-second upward or downward Gold price burst"
             ),
         }
 
@@ -1241,14 +1284,22 @@ class GoldScalperWorker:
         if self.session_active:
             if self._managed_positions():
                 self.last_market_scan["entry_block"] = (
-                    "One basket is already open; all same-direction tickets are managed together."
+                    "One basket remains open; opposite spike is queued only until it closes."
                 )
-            elif direction:
-                opened = self._open_basket(direction, signal_bar)
-                if not opened:
-                    self.last_market_scan["entry_block"] = self.last_error or "Basket entry was not accepted."
+            elif self.pending_spike_direction:
+                queued_direction = self.pending_spike_direction
+                opened = self._open_basket(queued_direction, signal_bar)
+                if opened:
+                    self.pending_spike_direction = 0
+                    self.pending_spike_time = 0.0
+                elif not self.last_error.startswith("Basket re-entry pause:"):
+                    # Broker/terminal rejected this event; wait for the next distinct spike
+                    # rather than hammering MT5 with repeated orders from one signal.
+                    self.pending_spike_direction = 0
+                    self.pending_spike_time = 0.0
+                    self.last_market_scan["entry_block"] = self.last_error or "Spike basket entry was not accepted."
             else:
-                self.last_error = "No qualifying M1 EMA/RSI/candle-momentum cross; continuously scanning."
+                self.last_error = "No fresh M1 micro-spike detected; continuously scanning both directions."
                 self.last_market_scan["entry_block"] = self.last_error
         else:
             self.last_market_scan["entry_block"] = "Session stopped; existing basket exits remain active."
