@@ -287,6 +287,37 @@ def entry_spread_allowed(spread: float, atr_value: float,
     )
 
 
+def confirmed_spike_entry_direction(
+    context_direction: int,
+    tick_direction: int,
+    previous_spike_direction: int,
+) -> tuple[int, int]:
+    """Emit one entry event for each distinct, context-confirmed tick impulse.
+
+    The short tick direction must agree with either the M1/M5 score or the
+    EMA/RSI context. Repeated samples in the same uninterrupted impulse do not
+    create duplicate entries. A neutral interval or a direction reversal
+    rearms the detector for the next spike, including within the same M1 bar.
+    """
+    try:
+        context = int(context_direction)
+        tick = int(tick_direction)
+        previous = int(previous_spike_direction)
+    except (TypeError, ValueError, OverflowError):
+        return 0, 0
+
+    if tick not in (-1, 0, 1) or context not in (-1, 0, 1):
+        return 0, 0
+    if tick == 0:
+        return 0, 0
+    if tick == previous:
+        return 0, previous
+    if context != tick:
+        # Do not consume the candidate until the slower context agrees.
+        return 0, previous
+    return tick, tick
+
+
 def direction_from_recent_price_drift(
     samples: Sequence[tuple[float, float]],
     now: float,
