@@ -143,3 +143,11 @@ reserve or spread veto. MT5/the broker remains responsible for accepting or
 rejecting the requested market order. Three consecutive losing completed
 baskets or the configured daily drawdown limit stop new entries until the
 broker-local day resets. Any basket already open continues to be managed.
+
+## Daily percentage drawdown behaviour
+
+The legacy `max_daily_loss_percent` setting is still accepted for compatibility
+with existing LM Analyzer clients, but the managed Gold scalper does not use it
+to stop a trading session or reject the Start command. The separate consecutive
+losing-basket guard remains: three completed losing baskets stop new entries
+until broker-local midnight. Any already-open basket remains under exit management.
