@@ -10,6 +10,7 @@ from managed_vps.strategy import (
     direction_from_tick_delta,
     direction_from_micro_spike,
     direction_from_recent_price_drift,
+    pending_spike_entry_is_current,
     effective_basket_order_count,
     position_exit_reason,
 )
@@ -17,6 +18,15 @@ from managed_vps.strategy import (
 
 
 class TickReactiveSignalTests(unittest.TestCase):
+    def test_neutral_price_pause_does_not_erase_pending_reversal_entry(self):
+        self.assertTrue(pending_spike_entry_is_current(-1, 0, 0.50))
+    
+    def test_pending_reversal_is_cancelled_when_price_reverses_again(self):
+        self.assertFalse(pending_spike_entry_is_current(-1, 1, 0.50))
+
+    def test_pending_reversal_expires_after_short_handoff_window(self):
+        self.assertFalse(pending_spike_entry_is_current(-1, 0, 1.51))
+
     def test_new_buy_spike_requires_matching_context(self):
         direction, state = confirmed_spike_entry_direction(
             context_direction=1,
@@ -245,6 +255,48 @@ class BalanceEquityLotSizingTests(unittest.TestCase):
 
 
 class ProfitFirstExitTests(unittest.TestCase):
+    def test_red_basket_closes_on_opposite_micro_spike_without_waiting_for_score_reversal(self):
+        reason = basket_exit_reason(
+            side="BUY",
+            age_seconds=0.75,
+            net_profit=-0.20,
+            peak_profit=0.0,
+            buy_score=78,
+            sell_score=40,
+            adverse_move_atr=0.05,
+            profit_target=0.0,
+            confirmed_direction=-1,
+        )
+        self.assertEqual(reason, "close_losing_basket_on_micro_spike_reversal")
+
+    def test_red_basket_does_not_close_on_opposite_micro_spike_before_settling_window(self):
+        reason = basket_exit_reason(
+            side="BUY",
+            age_seconds=0.74,
+            net_profit=-0.20,
+            peak_profit=0.0,
+            buy_score=78,
+            sell_score=40,
+            adverse_move_atr=0.05,
+            profit_target=0.0,
+            confirmed_direction=-1,
+        )
+        self.assertEqual(reason, "")
+
+    def test_red_basket_stays_open_when_price_spike_has_not_reversed(self):
+        reason = basket_exit_reason(
+            side="BUY",
+            age_seconds=2.0,
+            net_profit=-0.20,
+            peak_profit=0.0,
+            buy_score=78,
+            sell_score=40,
+            adverse_move_atr=0.05,
+            profit_target=0.0,
+            confirmed_direction=1,
+        )
+        self.assertEqual(reason, "")
+
     def test_red_basket_is_not_closed_on_reversal(self):
         reason = basket_exit_reason(
             side="BUY",
