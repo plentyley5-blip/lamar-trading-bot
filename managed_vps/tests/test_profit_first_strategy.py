@@ -508,7 +508,7 @@ class ProfitFirstExitTests(unittest.TestCase):
             peak_profit=0.0,
             buy_score=70,
             sell_score=48,
-            adverse_move_atr=1.25,
+            adverse_move_atr=1.75,
             profit_target=0.10,
             confirmed_direction=1,
         )
@@ -526,24 +526,29 @@ class ProfitFirstExitTests(unittest.TestCase):
             profit_target=0.10,
             confirmed_direction=-1,
         )
-        self.assertEqual(result, "close_losing_basket_on_micro_spike_reversal")
+        self.assertEqual(result, "close_losing_basket_on_confirmed_swing_reversal")
 
-    def test_red_basket_exits_on_confirmed_opposite_spike_without_twelve_second_wait(self):
+    def test_red_basket_waits_for_twelve_seconds_and_meaningful_adverse_swing(self):
         early_reverse = basket_exit_reason(
             "BUY", 5.99, -1.0, 0.0, 50, 80, 0.80, 0.10,
             confirmed_direction=-1,
         )
         shallow_reverse = basket_exit_reason(
-            "BUY", 30.0, -1.0, 0.0, 50, 80, 0.24, 0.10,
+            "BUY", 30.0, -1.0, 0.0, 50, 80, 0.34, 0.10,
             confirmed_direction=-1,
         )
         no_confirmed_reverse = basket_exit_reason(
             "BUY", 30.0, -1.0, 0.0, 50, 80, 0.80, 0.10,
             confirmed_direction=0,
         )
-        self.assertEqual(early_reverse, "close_losing_basket_on_micro_spike_reversal")
-        self.assertEqual(shallow_reverse, "close_losing_basket_on_micro_spike_reversal")
+        valid_swing = basket_exit_reason(
+            "BUY", 30.0, -1.0, 0.0, 50, 80, 0.40, 0.10,
+            confirmed_direction=-1,
+        )
+        self.assertEqual(early_reverse, "")
+        self.assertEqual(shallow_reverse, "")
         self.assertEqual(no_confirmed_reverse, "")
+        self.assertEqual(valid_swing, "close_losing_basket_on_confirmed_swing_reversal")
 
     def test_whole_basket_closes_when_combined_profit_covers_all_costs(self):
         self.assertTrue(basket_profit_exit_allowed(
