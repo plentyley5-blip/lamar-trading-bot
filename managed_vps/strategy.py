@@ -311,11 +311,14 @@ def confirmed_spike_entry_direction(
         return 0, 0
     if tick == 0:
         return 0, 0
+    # A tick burst is only an execution trigger, never a direction signal by
+    # itself. Require the M1/M5 score or EMA/RSI fallback to agree first.
+    # This prevents blind entries during neutral conditions and countertrend
+    # entries that are only a few fast quotes of market noise.
+    if context == 0 or tick != context:
+        return 0, 0
     if tick == previous:
         return 0, previous
-    # The broader score is retained as context/telemetry but must NOT veto
-    # a countertrend micro-spike. A downward M1 pullback can be scalped even
-    # while the M5 directional score favours BUY, and vice versa.
     return tick, tick
 
 
@@ -529,6 +532,45 @@ BASKET_LOSS_REVERSAL_MIN_ADVERSE_ATR = 0.35
 BASKET_HARD_STOP_ATR = 1.25
 BASKET_PROFIT_GIVEBACK_FRACTION = 0.30
 BASKET_PROFIT_LOCK_TRIGGER = 0.20
+
+
+def broker_emergency_stop_price(
+    side: str,
+    entry_price: float,
+    atr_value: float,
+    point: float,
+    stops_level_points: float = 0.0,
+) -> float | None:
+    """Calculate the broker-side emergency SL at the software hard-stop distance.
+
+    Refuse entry when the broker minimum stop distance is wider than the
+    strategy's 1.25 ATR risk boundary. Never widen risk silently or send an
+    opening order without a valid protective stop.
+    """
+    try:
+        normalized_side = str(side).upper()
+        entry = float(entry_price)
+        atr = float(atr_value)
+        price_point = float(point)
+        minimum_points = float(stops_level_points)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+    if (
+        normalized_side not in ("BUY", "SELL")
+        or not all(isfinite(value) for value in (entry, atr, price_point, minimum_points))
+        or entry <= 0.0 or atr <= 0.0 or price_point <= 0.0 or minimum_points < 0.0
+    ):
+        return None
+
+    stop_distance = atr * BASKET_HARD_STOP_ATR
+    broker_minimum_distance = minimum_points * price_point
+    if stop_distance <= broker_minimum_distance + price_point:
+        return None
+
+    stop = entry - stop_distance if normalized_side == "BUY" else entry + stop_distance
+    return stop if isfinite(stop) and stop > 0.0 else None
+
 
 # This five-second drift is exclusively for exit management, never entry gating.
 EXIT_TREND_LOOKBACK_SECONDS = 5.0
