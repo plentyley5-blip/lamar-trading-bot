@@ -318,6 +318,38 @@ def confirmed_spike_entry_direction(
     return tick, tick
 
 
+def pending_spike_entry_is_current(
+    pending_direction: int,
+    tick_direction: int,
+    age_seconds: float,
+    maximum_age_seconds: float = 1.5,
+) -> bool:
+    """Keep a confirmed reversal queued through a brief neutral pause.
+
+    A queued spike is cancelled only when it expires or price confirms a
+    renewed move in the opposite direction. A neutral sample alone must not
+    erase the hand-off while the previous basket is being closed.
+    """
+    try:
+        pending = int(pending_direction)
+        current = int(tick_direction)
+        age = float(age_seconds)
+        maximum_age = float(maximum_age_seconds)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if (
+        pending not in (-1, 1)
+        or current not in (-1, 0, 1)
+        or not isfinite(age)
+        or not isfinite(maximum_age)
+        or age < 0.0
+        or maximum_age <= 0.0
+        or age > maximum_age
+    ):
+        return False
+    return current in (0, pending)
+
+
 def direction_from_micro_spike(
     samples: Sequence[tuple[float, float]],
     now: float,
@@ -485,6 +517,7 @@ def position_exit_reason(
 # Profit handling only. Entry cadence and direction selection remain the
 # existing tick-reactive worker behaviour.
 BASKET_MIN_HOLD_SECONDS = 0.75
+BASKET_REVERSAL_LOSS_EXIT_SECONDS = 0.75
 BASKET_RECOVERY_REVIEW_SECONDS = 60.0
 BASKET_EARLY_LOSS_EXIT_SECONDS = 12.0
 BASKET_EARLY_LOSS_EXIT_ATR = 0.80
@@ -556,9 +589,17 @@ def basket_exit_reason(
         if adverse >= BASKET_HARD_STOP_ATR:
             return "close_losing_basket_hard_stop"
 
-        # Give a losing basket time to return toward its entry zone. Only cut
-        # earlier when price has moved materially against the basket and both
-        # price drift and M1/M5 scores reject the original direction.
+        # This is a micro-spike scalper, not a hold-the-score trend follower.
+        # If a confirmed opposite M1 spike appears after the brief execution
+        # settling interval, exit the old basket even if it is still slightly
+        # red. The opposite spike can then become the next basket direction.
+        # This is a controlled reversal exit, not a promise that every close
+        # will be profitable.
+        if age >= BASKET_REVERSAL_LOSS_EXIT_SECONDS and opposite_direction:
+            return "close_losing_basket_on_micro_spike_reversal"
+
+        # If no opposite spike has been confirmed, retain the existing ATR and
+        # score-confirmed emergency protections instead of reacting to noise.
         if (
             age >= BASKET_EARLY_LOSS_EXIT_SECONDS
             and adverse >= BASKET_EARLY_LOSS_EXIT_ATR
