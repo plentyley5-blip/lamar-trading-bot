@@ -131,7 +131,7 @@ can trade either direction independently of the broader M1/M5 score. The same
 fast tick burst is not an exit signal. Exit management uses a separate
 five-second price-drift confirmation, an eight-second minimum hold for
 non-emergency exits, a twelve-second recovery window plus a 0.35 ATR adverse
-excursion before cutting a losing basket on reversal, and a 1.75 ATR emergency
+excursion before cutting a losing basket on reversal, and the existing 1.25 ATR emergency
 software stop. Profitable baskets use a 0.20 account-currency profit arm and
 a 30% giveback trail; closes still require the net basket result to cover
 estimated close costs and the minimum profit floor.
