@@ -115,6 +115,13 @@ class ManagedGoldBasketLifecycleTests(unittest.TestCase):
         )
         self.assertEqual(result, "")
 
+    def test_losing_basket_exits_on_opposite_micro_spike_while_score_still_favours_original_side(self):
+        reason = basket_exit_reason(
+            "BUY", 0.75, -0.20, 0.0, 78, 40, 0.05, 0.0,
+            confirmed_direction=-1,
+        )
+        self.assertEqual(reason, "close_losing_basket_on_micro_spike_reversal")
+
     def test_basket_waits_until_micro_scalp_settling_window_has_elapsed(self):
         early = basket_exit_reason(
             "SELL", 0.74, 10.0, 10.0, 50, 80, 0.0, 0.10

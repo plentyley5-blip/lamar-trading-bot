@@ -10,6 +10,7 @@ from managed_vps.strategy import (
     direction_from_tick_delta,
     direction_from_micro_spike,
     direction_from_recent_price_drift,
+    pending_spike_entry_is_current,
     effective_basket_order_count,
     position_exit_reason,
 )
@@ -17,6 +18,15 @@ from managed_vps.strategy import (
 
 
 class TickReactiveSignalTests(unittest.TestCase):
+    def test_neutral_price_pause_does_not_erase_pending_reversal_entry(self):
+        self.assertTrue(pending_spike_entry_is_current(-1, 0, 0.50))
+    
+    def test_pending_reversal_is_cancelled_when_price_reverses_again(self):
+        self.assertFalse(pending_spike_entry_is_current(-1, 1, 0.50))
+
+    def test_pending_reversal_expires_after_short_handoff_window(self):
+        self.assertFalse(pending_spike_entry_is_current(-1, 0, 1.51))
+
     def test_new_buy_spike_requires_matching_context(self):
         direction, state = confirmed_spike_entry_direction(
             context_direction=1,
@@ -245,6 +255,48 @@ class BalanceEquityLotSizingTests(unittest.TestCase):
 
 
 class ProfitFirstExitTests(unittest.TestCase):
+    def test_red_basket_closes_on_opposite_micro_spike_without_waiting_for_score_reversal(self):
+        reason = basket_exit_reason(
+            side="BUY",
+            age_seconds=0.75,
+            net_profit=-0.20,
+            peak_profit=0.0,
+            buy_score=78,
+            sell_score=40,
+            adverse_move_atr=0.05,
+            profit_target=0.0,
+            confirmed_direction=-1,
+        )
+        self.assertEqual(reason, "close_losing_basket_on_micro_spike_reversal")
+
+    def test_red_basket_does_not_close_on_opposite_micro_spike_before_settling_window(self):
+        reason = basket_exit_reason(
+            side="BUY",
+            age_seconds=0.74,
+            net_profit=-0.20,
+            peak_profit=0.0,
+            buy_score=78,
+            sell_score=40,
+            adverse_move_atr=0.05,
+            profit_target=0.0,
+            confirmed_direction=-1,
+        )
+        self.assertEqual(reason, "")
+
+    def test_red_basket_stays_open_when_price_spike_has_not_reversed(self):
+        reason = basket_exit_reason(
+            side="BUY",
+            age_seconds=2.0,
+            net_profit=-0.20,
+            peak_profit=0.0,
+            buy_score=78,
+            sell_score=40,
+            adverse_move_atr=0.05,
+            profit_target=0.0,
+            confirmed_direction=1,
+        )
+        self.assertEqual(reason, "")
+
     def test_red_basket_is_not_closed_on_reversal(self):
         reason = basket_exit_reason(
             side="BUY",
@@ -360,10 +412,10 @@ class ProfitFirstExitTests(unittest.TestCase):
         )
         self.assertEqual(reason, "")
 
-    def test_single_opposite_tick_never_closes_a_red_basket(self):
+    def test_no_confirmed_micro_spike_does_not_close_a_red_basket(self):
         result = basket_exit_reason(
             "BUY", 59.0, -0.05, 0.0, 50, 50, 0.0, 0.50,
-            confirmed_direction=-1,
+            confirmed_direction=0,
         )
         self.assertEqual(result, "")
 
@@ -433,24 +485,24 @@ class ProfitFirstExitTests(unittest.TestCase):
             profit_target=0.10,
             confirmed_direction=-1,
         )
-        self.assertEqual(result, "close_losing_basket_on_confirmed_reversal")
+        self.assertEqual(result, "close_losing_basket_on_micro_spike_reversal")
 
-    def test_red_basket_does_not_cut_before_age_or_adverse_threshold(self):
-        too_young = basket_exit_reason(
+    def test_red_basket_exits_on_confirmed_opposite_spike_without_twelve_second_wait(self):
+        early_reverse = basket_exit_reason(
             "BUY", 5.99, -1.0, 0.0, 50, 80, 0.80, 0.10,
             confirmed_direction=-1,
         )
-        small_move = basket_exit_reason(
+        shallow_reverse = basket_exit_reason(
             "BUY", 30.0, -1.0, 0.0, 50, 80, 0.24, 0.10,
             confirmed_direction=-1,
         )
-        no_sustained_drift = basket_exit_reason(
+        no_confirmed_reverse = basket_exit_reason(
             "BUY", 30.0, -1.0, 0.0, 50, 80, 0.80, 0.10,
             confirmed_direction=0,
         )
-        self.assertEqual(too_young, "")
-        self.assertEqual(small_move, "")
-        self.assertEqual(no_sustained_drift, "")
+        self.assertEqual(early_reverse, "close_losing_basket_on_micro_spike_reversal")
+        self.assertEqual(shallow_reverse, "close_losing_basket_on_micro_spike_reversal")
+        self.assertEqual(no_confirmed_reverse, "")
 
     def test_whole_basket_closes_when_combined_profit_covers_all_costs(self):
         self.assertTrue(basket_profit_exit_allowed(
