@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 
 $root = 'C:\Users\Administrator\Downloads\lamar-trading-bot-main\lamar-trading-bot-main'
 $python = Join-Path $root '.venv\Scripts\python.exe'
-$ref = '8d81daf2d582a78decd65db935b3040e499b20d1'
+$ref = '90d9c90e19b2b263ba93bad9adb2de373d594fa9'
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
 $backup = Join-Path $root ('dynamic-scalper-backup-' + $stamp)
 
@@ -21,6 +21,7 @@ $files = @(
     'managed_vps/worker.py',
     'managed_vps/strategy.py',
     'managed_vps/tests/test_profit_first_strategy.py',
+    'tests/test_managed_vps_engine.py',
     'managed_vps/README.md'
 )
 
