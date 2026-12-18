@@ -8,6 +8,7 @@ from managed_vps.strategy import (
     basket_profit_exit_allowed,
     direction_from_tick_delta,
     direction_from_recent_price_drift,
+    effective_basket_order_count,
     position_exit_reason,
 )
 
@@ -73,24 +74,29 @@ class TickReactiveSignalTests(unittest.TestCase):
 
 
 class BalanceEquityLotSizingTests(unittest.TestCase):
-    def test_five_to_thirty_dollars_uses_one_hundredth_lot_and_two_positions(self):
-        for capital in (5.0, 15.0, 30.0):
+    def test_five_to_ten_dollars_uses_one_001_lot_position(self):
+        for capital in (5.0, 7.5, 10.0):
+            with self.subTest(capital=capital):
+                self.assertEqual(balance_equity_entry_plan(capital, capital), (0.01, 1))
+
+    def test_above_ten_through_thirty_dollars_uses_two_001_lot_positions(self):
+        for capital in (10.01, 15.0, 30.0):
             with self.subTest(capital=capital):
                 self.assertEqual(balance_equity_entry_plan(capital, capital), (0.01, 2))
 
-    def test_each_balance_tier_uses_requested_lot_and_position_limit(self):
+    def test_larger_accounts_scale_lot_size_but_never_raise_two_position_cap(self):
         cases = [
-            (30.01, 0.02, 3),
-            (50.00, 0.02, 3),
-            (50.01, 0.03, 4),
-            (100.00, 0.03, 4),
-            (100.01, 0.04, 5),
-            (300.00, 0.04, 5),
-            (300.01, 0.05, 6),
-            (399.99, 0.05, 6),
-            (400.00, 0.06, 7),
-            (500.00, 0.06, 7),
-            (750.00, 0.06, 7),
+            (30.01, 0.02, 2),
+            (50.00, 0.02, 2),
+            (50.01, 0.03, 2),
+            (100.00, 0.03, 2),
+            (100.01, 0.04, 2),
+            (300.00, 0.04, 2),
+            (300.01, 0.05, 2),
+            (399.99, 0.05, 2),
+            (400.00, 0.06, 2),
+            (500.00, 0.06, 2),
+            (750.00, 0.06, 2),
         ]
         for capital, expected_lot, expected_positions in cases:
             with self.subTest(capital=capital):
@@ -98,6 +104,12 @@ class BalanceEquityLotSizingTests(unittest.TestCase):
                     balance_equity_entry_plan(capital, capital),
                     (expected_lot, expected_positions),
                 )
+
+    def test_saved_app_setting_cannot_raise_small_account_order_count(self):
+        self.assertEqual(effective_basket_order_count(6, 1), 1)
+        self.assertEqual(effective_basket_order_count(6, 2), 2)
+        self.assertEqual(effective_basket_order_count(1, 2), 1)
+        self.assertEqual(effective_basket_order_count(6, 0), 0)
 
 
     def test_position_ceiling_counts_separate_hedging_positions(self):
@@ -110,10 +122,10 @@ class BalanceEquityLotSizingTests(unittest.TestCase):
         self.assertEqual(account_tier_slots_used(1, 0.02, 0.03), 1)
 
     def test_equity_drawdown_selects_the_lower_account_tier(self):
-        self.assertEqual(balance_equity_entry_plan(100.00, 75.00), (0.03, 4))
+        self.assertEqual(balance_equity_entry_plan(100.00, 75.00), (0.03, 2))
 
     def test_equity_above_balance_does_not_raise_the_balance_tier(self):
-        self.assertEqual(balance_equity_entry_plan(100.00, 150.00), (0.03, 4))
+        self.assertEqual(balance_equity_entry_plan(100.00, 150.00), (0.03, 2))
 
     def test_below_five_dollars_blocks_new_entries(self):
         self.assertEqual(balance_equity_entry_plan(4.99, 4.99), (0.0, 0))

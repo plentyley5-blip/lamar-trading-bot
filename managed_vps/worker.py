@@ -15,9 +15,10 @@ import MetaTrader5 as mt5
 
 from .settings import validate_risk_settings
 from .strategy import (
+    balance_equity_entry_plan,
     basket_exit_reason,
     basket_profit_exit_allowed,
-    lot_size_for_balance,
+    effective_basket_order_count,
     market_scores,
     direction_from_scores,
     m1_ema_rsi_momentum_signal,
@@ -269,8 +270,8 @@ class GoldScalperWorker:
                     "stop_reason": self.session_stop_reason,
                 },
                 "message": (
-                    "Basket settings saved. New entries use the configured M1 signal, "
-                    "one-basket limit and selected lot-sizing mode; dynamic exits are active."
+                    "Basket settings saved. New entries use the M1 signal and hard balance/equity "
+                    "lot and ticket tiers; saved app sizing cannot exceed those limits. Dynamic exits are active."
                 ),
             }}
         if action == "start":
@@ -303,8 +304,9 @@ class GoldScalperWorker:
             self.last_error = ""
             self.last_decision = 0.0
             # Evaluate the live market immediately on the Start command. The
-            # unchanged M1/M5 signal, spread, margin and broker checks still
-            # decide whether an order is eligible; never force a blind entry.
+            # unchanged M1/M5 signal and broker checks still decide whether an
+            # order is eligible. App-side spread/margin-reserve vetoes are disabled;
+            # the account-tier lot and ticket caps remain mandatory. Never force a blind entry.
             try:
                 self.step()
             except Exception as exc:
@@ -446,8 +448,8 @@ class GoldScalperWorker:
             flush=True,
         )
 
-    def _calculate_volume(self, is_buy: bool, entry: float, stop: float, account=None) -> tuple[float, float]:
-        """Calculate one equal-size ticket using the selected compounding mode."""
+    def _calculate_volume(self, is_buy: bool, entry: float, stop: float, account=None) -> tuple[float, int]:
+        """Calculate one ticket from the hard balance/equity tier, never app-selected lot mode."""
         info = mt5.symbol_info(self.symbol)
         account = account or mt5.account_info()
         if info is None or account is None:
@@ -455,20 +457,29 @@ class GoldScalperWorker:
             return 0.0, 0.0
 
         balance = float(getattr(account, "balance", 0.0) or 0.0)
+        equity = float(getattr(account, "equity", 0.0) or 0.0)
         balance_usd = self._money_to_usd(balance)
-        if balance_usd is None:
+        equity_usd = self._money_to_usd(equity)
+        if balance_usd is None or equity_usd is None:
             self.last_error = (
-                "Entry unavailable: cannot convert the account balance currency to USD "
-                "for the configured lot schedule."
+                "Entry unavailable: cannot convert both account balance and equity to USD "
+                "for the account-tier lot schedule."
             )
-            return 0.0, 0.0
+            return 0.0, 0
 
-        requested = lot_size_for_balance(
+        # This is the final authority for BOTH lot size and ticket count.
+        # Persisted app settings (including AUTO lot and basket_order_count)
+        # cannot exceed the capital tier's limits.
+        requested, tier_max_positions = balance_equity_entry_plan(
             balance_usd=balance_usd,
-            auto_lot_enabled=bool(self.risk["auto_lot_enabled"]),
-            risk_percent=float(self.risk["auto_lot_risk_percent"]),
-            manual_steps=self.risk["manual_lot_steps"],
+            equity_usd=equity_usd,
         )
+        if requested <= 0.0 or tier_max_positions <= 0:
+            self.last_error = (
+                "Entry blocked: account balance/equity is below the $5 minimum "
+                "for LM Gold trading."
+            )
+            return 0.0, 0
         requested = min(requested, float(self.risk["max_lot"]))
         step = float(getattr(info, "volume_step", 0.0) or 0.0)
         minimum = float(getattr(info, "volume_min", 0.0) or 0.0)
@@ -492,14 +503,18 @@ class GoldScalperWorker:
 
         self.last_market_scan.update({
             "entry_sizing_balance": balance,
+            "entry_sizing_equity": equity,
             "entry_sizing_currency": str(getattr(account, "currency", "")),
             "entry_sizing_balance_usd": balance_usd,
+            "entry_sizing_equity_usd": equity_usd,
+            "account_tier_lot_per_order": requested,
+            "account_tier_max_positions": tier_max_positions,
             "entry_volume_requested": requested,
             "entry_volume_submitted": volume,
-            "auto_lot_enabled": bool(self.risk["auto_lot_enabled"]),
-            "lot_sizing_mode": "AUTO_FORMULA" if self.risk["auto_lot_enabled"] else "MANUAL_BALANCE_STEPS",
+            "auto_lot_enabled": False,
+            "lot_sizing_mode": "BALANCE_EQUITY_ACCOUNT_TIERS",
         })
-        return volume, 0.0
+        return volume, tier_max_positions
 
     def _type_filling(self, info):
         flags = int(getattr(info, "filling_mode", 0))
@@ -874,7 +889,7 @@ class GoldScalperWorker:
         hedging_mode = int(getattr(mt5, "ACCOUNT_MARGIN_MODE_RETAIL_HEDGING", 2))
         if int(getattr(account, "margin_mode", -1)) != hedging_mode:
             self.last_error = (
-                "A 5–9 ticket basket requires an MT5 HEDGING account. "
+                "A multi-ticket basket requires an MT5 HEDGING account. "
                 "This account is NETTING/EXCHANGE mode, where same-symbol entries merge into one position."
             )
             return False
@@ -924,18 +939,32 @@ class GoldScalperWorker:
             self.last_error = "Broker currently permits BUY only on {}.".format(self.symbol)
             return False
 
-        volume, _ = self._calculate_volume(
+        volume, tier_max_positions = self._calculate_volume(
             is_buy=is_buy,
             entry=float(tick.ask if is_buy else tick.bid),
             stop=0.0,
             account=account,
         )
-        if volume <= 0:
+        if volume <= 0 or tier_max_positions <= 0:
             return False
 
-        order_count = int(self.risk["basket_order_count"])
+        configured_order_count = int(self.risk["basket_order_count"])
+        order_count = effective_basket_order_count(
+            configured_order_count,
+            tier_max_positions,
+        )
+        if order_count <= 0:
+            self.last_error = "Entry blocked: account tier does not permit a Gold order."
+            return False
+        self.last_market_scan.update({
+            "basket_order_count_configured": configured_order_count,
+            "basket_order_count_effective": order_count,
+            "account_tier_max_positions": tier_max_positions,
+            "basket_lot_per_order": volume,
+        })
         # Do not pre-calculate margin or apply an application-side reserve.
-        # Submit each configured ticket and let MT5/the broker accept or reject it.
+        # Submit only the account-tier-approved ticket count and let MT5/the broker
+        # accept or reject each order.
 
         reference_balance = float(account.balance)
         basket_tag = int(time.time()) % 100000000
