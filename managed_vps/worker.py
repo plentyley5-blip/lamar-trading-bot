@@ -8,6 +8,7 @@ from __future__ import annotations
 import faulthandler
 import math
 import time
+from collections import deque
 from datetime import datetime, timezone
 from typing import Any
 
@@ -18,6 +19,8 @@ from .strategy import (
     balance_equity_entry_plan,
     basket_exit_reason,
     basket_profit_exit_allowed,
+    confirmed_spike_entry_direction,
+    direction_from_micro_spike,
     effective_basket_order_count,
     market_scores,
     direction_from_scores,
@@ -67,6 +70,11 @@ class GoldScalperWorker:
         self.last_heartbeat = 0.0
         self.previous_bid = 0.0
         self.previous_delta = 0.0
+        # Short rolling mid-price history for detecting distinct M1 micro-spikes.
+        # A new same-direction entry is armed only after tick momentum goes neutral
+        # or reverses, preventing repeated orders on every tick of one continuous burst.
+        self.tick_samples = deque(maxlen=96)
+        self.last_spike_direction = 0
         self.exit_price_samples = []
         self.peak_profit = {}
         self.peak_basket_profit = {}
@@ -903,13 +911,9 @@ class GoldScalperWorker:
             return False
 
         current_signal_bar = int(signal_bar or 0)
-        if (
-            current_signal_bar > 0
-            and current_signal_bar == self.last_entry_signal_bar
-            and int(direction) == int(self.last_entry_signal_direction)
-        ):
-            self.last_error = "This M1 signal has already opened a basket; waiting for a fresh score entry."
-            return False
+        # Re-entry cadence is controlled by distinct tick-spike events plus the
+        # cooldown below, not by a once-per-M1-candle lock. A new same-direction
+        # entry can occur in the same candle after tick momentum resets/reverses.
 
         cooldown_left = REENTRY_COOLDOWN - (
             time.monotonic() - max(self.last_entry, self.last_exit)
@@ -1105,6 +1109,9 @@ class GoldScalperWorker:
             self._heartbeat()
             return
 
+        tick_mid = (float(tick.bid) + float(tick.ask)) / 2.0
+        self.tick_samples.append((now, tick_mid))
+
         m1_raw = mt5.copy_rates_from_pos(self.symbol, mt5.TIMEFRAME_M1, 0, 120)
         if m1_raw is None or len(m1_raw) < 20:
             self._manage_positions(0, 0, 0.0, current_signal=0)
@@ -1161,15 +1168,27 @@ class GoldScalperWorker:
                 self.previous_bid = current_bid
                 self.previous_delta = tick_delta
 
-        # Aggressive entry: use the live M1/M5 impulse score as the primary
-        # trigger (score >= 60 and a 5-point directional edge). Keep the
-        # configured EMA/RSI/candle cross as a fallback, not as the only gate.
+        # The M1/M5 score (or configured EMA/RSI fallback) supplies directional
+        # context. A fresh market entry additionally needs a short, live tick
+        # impulse in the same direction. This captures each distinct up/down
+        # burst rather than repeatedly entering on a static candle score.
         score_direction = direction_from_scores(
             buy_score, sell_score,
             minimum_entry_score=60,
             minimum_advantage=5,
         )
-        direction = score_direction if score_direction else ema_rsi_direction
+        context_direction = score_direction if score_direction else ema_rsi_direction
+        micro_direction = direction_from_micro_spike(
+            list(self.tick_samples),
+            now=now,
+            lookback_seconds=0.75,
+            minimum_move=max(point * 2.0, atr * 0.025),
+        )
+        direction, self.last_spike_direction = confirmed_spike_entry_direction(
+            context_direction=context_direction,
+            tick_direction=micro_direction,
+            previous_spike_direction=self.last_spike_direction,
+        )
 
         signal_bar = int(m1_raw[-1]["time"])
         # Entry availability is not vetoed by application spread/hour filters.
@@ -1179,9 +1198,10 @@ class GoldScalperWorker:
         self.last_market_scan = {
             "buy_score": int(buy_score),
             "sell_score": int(sell_score),
-            "signal_source": "M1_M5_LIVE_IMPULSE_SCORE_PRIMARY_EMA_RSI_FALLBACK",
+            "signal_source": "M1_M5_OR_EMA_RSI_CONTEXT_CONFIRMED_BY_FRESH_075S_TICK_SPIKE",
             "score_direction": "BUY" if score_direction > 0 else "SELL" if score_direction < 0 else "WAIT",
             "ema_rsi_signal": "BUY" if ema_rsi_direction > 0 else "SELL" if ema_rsi_direction < 0 else "WAIT",
+            "tick_spike_direction": "BUY" if micro_direction > 0 else "SELL" if micro_direction < 0 else "WAIT",
             "signal": "BUY" if direction > 0 else "SELL" if direction < 0 else "WAIT",
             "m1_signal_bar": signal_bar,
             "spread_price": round(float(tick.ask) - float(tick.bid), 6),
@@ -1199,16 +1219,17 @@ class GoldScalperWorker:
             "auto_lot_enabled": bool(self.risk["auto_lot_enabled"]),
             "lot_sizing_mode": "AUTO_FORMULA" if self.risk["auto_lot_enabled"] else "MANUAL_BALANCE_STEPS",
             "entry_block": (
-                "Live M1/M5 impulse score has a qualifying edge; checking basket, spread and hours"
+                "Fresh M1 micro-spike confirmed in the same direction as the M1/M5 or EMA/RSI context"
                 if direction else
-                "Waiting for live M1/M5 score >=60 with a 5-point edge, or EMA9/RSI fallback"
+                "Waiting for a fresh 0.75-second tick impulse aligned with M1/M5 or EMA/RSI context"
             ),
         }
 
-        # Dynamic whole-basket profit and reversal management must keep running even when
-        # the user has stopped new entries or the M1 candle feed is stale.
+        # Dynamic exits use the short tick direction, not the slower entry context.
+        # A stalled or reversing spike can therefore release a profitable basket
+        # promptly, while the existing cost-cover and loss-protection rules remain.
         self._manage_positions(
-            buy_score, sell_score, atr, current_signal=direction
+            buy_score, sell_score, atr, current_signal=micro_direction
         )
         self._apply_limits()
 

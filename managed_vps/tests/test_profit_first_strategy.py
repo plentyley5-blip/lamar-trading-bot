@@ -6,7 +6,9 @@ from managed_vps.strategy import (
     balance_equity_entry_plan,
     basket_exit_reason,
     basket_profit_exit_allowed,
+    confirmed_spike_entry_direction,
     direction_from_tick_delta,
+    direction_from_micro_spike,
     direction_from_recent_price_drift,
     effective_basket_order_count,
     position_exit_reason,
@@ -15,6 +17,103 @@ from managed_vps.strategy import (
 
 
 class TickReactiveSignalTests(unittest.TestCase):
+    def test_new_buy_spike_requires_matching_context(self):
+        direction, state = confirmed_spike_entry_direction(
+            context_direction=1,
+            tick_direction=1,
+            previous_spike_direction=0,
+        )
+        self.assertEqual((direction, state), (1, 1))
+
+    def test_new_sell_spike_requires_matching_context(self):
+        direction, state = confirmed_spike_entry_direction(
+            context_direction=-1,
+            tick_direction=-1,
+            previous_spike_direction=0,
+        )
+        self.assertEqual((direction, state), (-1, -1))
+
+    def test_spike_is_not_retraded_on_every_tick_of_the_same_burst(self):
+        direction, state = confirmed_spike_entry_direction(
+            context_direction=1,
+            tick_direction=1,
+            previous_spike_direction=1,
+        )
+        self.assertEqual((direction, state), (0, 1))
+
+    def test_neutral_tick_rearms_a_new_spike(self):
+        direction, state = confirmed_spike_entry_direction(
+            context_direction=0,
+            tick_direction=0,
+            previous_spike_direction=1,
+        )
+        self.assertEqual((direction, state), (0, 0))
+
+    def test_reversal_is_a_new_spike_event(self):
+        direction, state = confirmed_spike_entry_direction(
+            context_direction=-1,
+            tick_direction=-1,
+            previous_spike_direction=1,
+        )
+        self.assertEqual((direction, state), (-1, -1))
+
+    def test_unconfirmed_spike_is_not_consumed_before_context_aligns(self):
+        pending, state = confirmed_spike_entry_direction(
+            context_direction=1,
+            tick_direction=-1,
+            previous_spike_direction=0,
+        )
+        confirmed, final_state = confirmed_spike_entry_direction(
+            context_direction=-1,
+            tick_direction=-1,
+            previous_spike_direction=state,
+        )
+        self.assertEqual((pending, state), (0, 0))
+        self.assertEqual((confirmed, final_state), (-1, -1))
+
+    def test_micro_spike_detects_a_short_upward_burst(self):
+        self.assertEqual(
+            direction_from_micro_spike(
+                [(0.0, 100.00), (0.25, 100.03), (0.50, 100.07), (0.75, 100.09)],
+                now=0.75,
+                lookback_seconds=0.75,
+                minimum_move=0.05,
+            ),
+            1,
+        )
+
+    def test_micro_spike_detects_a_short_downward_burst(self):
+        self.assertEqual(
+            direction_from_micro_spike(
+                [(0.0, 100.10), (0.25, 100.07), (0.50, 100.03), (0.75, 100.00)],
+                now=0.75,
+                lookback_seconds=0.75,
+                minimum_move=0.05,
+            ),
+            -1,
+        )
+
+    def test_micro_spike_rejects_small_stale_or_insufficient_samples(self):
+        small = direction_from_micro_spike(
+            [(0.0, 100.00), (0.25, 100.01), (0.50, 100.02), (0.75, 100.02)],
+            now=0.75,
+            lookback_seconds=0.75,
+            minimum_move=0.05,
+        )
+        stale = direction_from_micro_spike(
+            [(0.0, 100.00), (0.25, 100.03), (0.50, 100.07)],
+            now=1.0,
+            lookback_seconds=0.75,
+            minimum_move=0.05,
+        )
+        insufficient = direction_from_micro_spike(
+            [(0.50, 100.00), (0.75, 100.08)],
+            now=0.75,
+            lookback_seconds=0.75,
+            minimum_move=0.05,
+        )
+        self.assertEqual((small, stale, insufficient), (0, 0, 0))
+
     def test_positive_tick_selects_buy(self):
         self.assertEqual(direction_from_tick_delta(0.01), 1)
 

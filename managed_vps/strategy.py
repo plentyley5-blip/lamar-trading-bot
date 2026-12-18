@@ -287,6 +287,91 @@ def entry_spread_allowed(spread: float, atr_value: float,
     )
 
 
+def confirmed_spike_entry_direction(
+    context_direction: int,
+    tick_direction: int,
+    previous_spike_direction: int,
+) -> tuple[int, int]:
+    """Emit one entry event for each distinct, context-confirmed tick impulse.
+
+    The short tick direction must agree with either the M1/M5 score or the
+    EMA/RSI context. Repeated samples in the same uninterrupted impulse do not
+    create duplicate entries. A neutral interval or a direction reversal
+    rearms the detector for the next spike, including within the same M1 bar.
+    """
+    try:
+        context = int(context_direction)
+        tick = int(tick_direction)
+        previous = int(previous_spike_direction)
+    except (TypeError, ValueError, OverflowError):
+        return 0, 0
+
+    if tick not in (-1, 0, 1) or context not in (-1, 0, 1):
+        return 0, 0
+    if tick == 0:
+        return 0, 0
+    if tick == previous:
+        return 0, previous
+    if context != tick:
+        # Do not consume the candidate until the slower context agrees.
+        return 0, previous
+    return tick, tick
+
+
+def direction_from_micro_spike(
+    samples: Sequence[tuple[float, float]],
+    now: float,
+    lookback_seconds: float = 0.75,
+    minimum_move: float = 0.0,
+    minimum_samples: int = 3,
+) -> int:
+    """Detect short tick bursts with tolerance for the worker's 250 ms scan cadence.
+
+    Samples are (monotonic_time, mid_price). The first sample may be up to
+    350 ms older than the nominal lookback so scheduler jitter does not make
+    a 750 ms spike detector permanently return WAIT.
+    """
+    try:
+        current_time = float(now)
+        lookback = float(lookback_seconds)
+        threshold = max(0.0, float(minimum_move))
+        required = max(3, int(minimum_samples))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    if (
+        not isfinite(current_time) or not isfinite(lookback)
+        or not isfinite(threshold) or lookback <= 0.0
+    ):
+        return 0
+
+    recent = []
+    for sample in samples:
+        try:
+            stamp, price = float(sample[0]), float(sample[1])
+        except (TypeError, ValueError, OverflowError, IndexError):
+            continue
+        if (
+            isfinite(stamp) and isfinite(price) and price > 0.0
+            and current_time - lookback - 0.35 <= stamp <= current_time
+        ):
+            recent.append((stamp, price))
+    recent.sort(key=lambda item: item[0])
+    if len(recent) < required:
+        return 0
+
+    first_time, first_price = recent[0]
+    last_time, last_price = recent[-1]
+    if current_time - last_time > 0.35:
+        return 0
+    if last_time - first_time < lookback * 0.5:
+        return 0
+
+    move = last_price - first_price
+    if abs(move) < threshold:
+        return 0
+    return 1 if move > 0.0 else -1
+
+
 def direction_from_recent_price_drift(
     samples: Sequence[tuple[float, float]],
     now: float,
