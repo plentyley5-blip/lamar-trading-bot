@@ -26,7 +26,7 @@ The worker always uses the lower of live account balance and equity (converted t
 
 A multi-ticket basket requires an MT5 hedging account. MT5 netting/exchange accounts merge same-symbol orders into one position; the connector blocks basket entry on those account modes instead of claiming that multiple tickets are present. The worker does not pre-veto an entry using an application-side margin calculation or reserve; it submits the tier-approved orders and the broker remains authoritative for margin acceptance and rejection. If the broker partially fills one ticket, the worker stops sending the rest rather than intentionally creating a basket with different ticket sizes. Existing positions opened before the basket-tag rollout are also managed by the dynamic exit policy until they are flat.
 
-New entries use a live M1/M5 impulse-score trigger (minimum leading score 60 and minimum directional advantage 5), with the configured EMA/RSI/candle cross retained as a fallback. The live tick delta is included in scoring. Application-side spread and trading-hours entry vetoes are removed; actual order acceptance, margin rules, permissions and market availability remain controlled by MT5/the broker. A news-calendar blackout is not currently integrated into this worker. Basket TP/SL and reversal exits are software-managed, not broker-side protective orders; the VPS worker and MT5 connection must remain online for them to execute.
+New entries use a live M1/M5 impulse score (minimum leading score 60 and minimum directional advantage 5) or the configured EMA/RSI fallback as directional context. The 0.75-second tick burst must agree with that context. Live spread must be no more than 35% of current M1 ATR. The configured `risk_per_trade` is treated as a percentage of the lower of balance/equity; MT5 `order_calc_profit` estimates the loss at the 1.25 ATR stop, and lot size is capped so the whole basket stays within that risk budget. If the broker minimum lot cannot meet the budget, the entry is rejected. A news-calendar blackout is not currently integrated into this worker. Each opening order carries a broker-side emergency SL; the software exit manager remains active for earlier dynamic exits.
 
 ## Requirements
 
@@ -137,19 +137,13 @@ exits. Profitable baskets use a 0.20 account-currency profit arm and a 30%
 giveback trail; closes still require the net basket result to cover estimated
 close costs and the minimum profit floor.
 
-The account-tier schedule keeps one 0.01-lot ticket up to $10 and two 0.01-lot
-tickets above $10 through $30. Any positive balance below $5 is assigned the
-one-ticket tier; there is no application-side margin calculation, free-margin
-reserve or spread veto. MT5/the broker remains responsible for accepting or
-rejecting the requested market order. Three consecutive losing completed
-baskets or the configured daily drawdown limit stop new entries until the
-broker-local day resets. Any basket already open continues to be managed.
+The account-tier schedule is a hard maximum, not a mandatory lot size. Risk-based sizing can reduce the requested lot below that tier, and the entry is rejected when the broker minimum lot would exceed the per-ticket budget derived from `risk_per_trade` and the 1.25 ATR emergency stop. There is no application-side margin calculation or free-margin reserve; MT5/the broker remains responsible for margin acceptance. Three consecutive losing completed baskets lock new entries until broker-local midnight; pressing Start cannot bypass this same-day lock. Any basket already open continues to be managed.
 
 ## Daily percentage drawdown behaviour
 
 The legacy `max_daily_loss_percent` setting is still accepted for compatibility
 with existing LM Analyzer clients, but the managed Gold scalper does not use it
-to stop a trading session or reject the Start command. The separate consecutive
-losing-basket guard remains: three completed losing baskets pause the current
-session. Tapping Start manually creates a fresh session and resets the previous
-session's streak baseline; any already-open basket remains under exit management.
+as a percentage drawdown lock. The separate consecutive-loss guard is counted
+across the entire broker-local day: three completed losing baskets lock new
+entries until broker-local midnight, and tapping Start cannot reset that lock.
+Any already-open basket remains under exit management.
