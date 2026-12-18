@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 
 $root = 'C:\Users\Administrator\Downloads\lamar-trading-bot-main\lamar-trading-bot-main'
 $python = Join-Path $root '.venv\Scripts\python.exe'
-$ref = '5ae47dde7958fa50820a393bde10ca1d7dddec3c'
+$ref = '8d81daf2d582a78decd65db935b3040e499b20d1'
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
 $backup = Join-Path $root ('dynamic-scalper-backup-' + $stamp)
 
