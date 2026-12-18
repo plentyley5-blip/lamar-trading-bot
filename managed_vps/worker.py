@@ -298,7 +298,7 @@ class GoldScalperWorker:
             if self.daily_loss_hit:
                 raise RuntimeError(
                     self.session_stop_reason
-                    or "The daily loss circuit breaker has been reached; it resets at broker-local midnight."
+                    or "The consecutive-loss circuit breaker has been reached; it resets at broker-local midnight."
                 )
             if "live_authorized" in payload:
                 self.live_authorized = bool(payload.get("live_authorized"))
@@ -1155,26 +1155,16 @@ class GoldScalperWorker:
         return consecutive_loss_streak([net for _, net in completed])
 
     def _apply_limits(self):
-        """Apply only post-loss circuit breakers; never pre-check or reserve margin."""
+        """Use only the completed-basket streak guard; no daily percentage drawdown lock."""
         now = time.monotonic()
         if self.daily_loss_hit or now - self.last_risk_check < RISK_CHECK_INTERVAL:
             return
         self.last_risk_check = now
 
-        daily_pnl, starting_balance = self._daily_pnl()
-        loss_percent = float(self.risk.get("max_daily_loss_percent", 0.0) or 0.0)
-        daily_loss_limit = starting_balance * loss_percent / 100.0
-        if starting_balance > 0.0 and daily_loss_limit > 0.0 and daily_pnl <= -daily_loss_limit:
-            self.daily_loss_hit = True
-            self.session_active = False
-            self.session_stop_reason = (
-                "Daily drawdown circuit breaker: {:.2f}% loss reached. New entries are stopped; "
-                "any open basket remains under exit management until broker-local midnight."
-            ).format(loss_percent)
-            self.last_error = self.session_stop_reason
-            self.last_market_scan["risk_circuit_breaker"] = "DAILY_DRAWDOWN"
-            return
-
+        # max_daily_loss_percent remains accepted for compatibility with older
+        # app settings, but it is intentionally NOT used to stop this scalper.
+        # Session Start/Stop remains under the user's manual control.
+        # MT5/broker margin and stop-out rules remain broker-side.
         loss_streak = self._consecutive_losing_baskets_today()
         self.last_market_scan["consecutive_losing_baskets"] = loss_streak
         if loss_streak >= MAX_CONSECUTIVE_LOSING_BASKETS:
