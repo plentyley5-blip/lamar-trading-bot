@@ -7,7 +7,10 @@ from managed_vps.strategy import (
     consecutive_loss_streak,
     basket_exit_reason,
     basket_profit_exit_allowed,
+    broker_emergency_stop_price,
     confirmed_spike_entry_direction,
+    risk_limited_volume,
+    entry_spread_allowed,
     direction_from_tick_delta,
     direction_from_micro_spike,
     direction_from_recent_price_drift,
@@ -68,29 +71,76 @@ class TickReactiveSignalTests(unittest.TestCase):
         )
         self.assertEqual((direction, state), (-1, -1))
 
-    def test_countertrend_sell_spike_is_allowed_during_buy_context(self):
+    def test_countertrend_sell_spike_is_rejected_during_buy_context(self):
         direction, state = confirmed_spike_entry_direction(
             context_direction=1,
             tick_direction=-1,
             previous_spike_direction=0,
         )
-        self.assertEqual((direction, state), (-1, -1))
+        self.assertEqual((direction, state), (0, 0))
 
-    def test_countertrend_buy_spike_is_allowed_during_sell_context(self):
+    def test_countertrend_buy_spike_is_rejected_during_sell_context(self):
         direction, state = confirmed_spike_entry_direction(
             context_direction=-1,
             tick_direction=1,
             previous_spike_direction=0,
         )
-        self.assertEqual((direction, state), (1, 1))
+        self.assertEqual((direction, state), (0, 0))
 
-    def test_micro_spike_can_trigger_when_broad_context_is_neutral(self):
+    def test_micro_spike_is_rejected_when_context_is_neutral(self):
         direction, state = confirmed_spike_entry_direction(
             context_direction=0,
             tick_direction=1,
             previous_spike_direction=0,
         )
-        self.assertEqual((direction, state), (1, 1))
+        self.assertEqual((direction, state), (0, 0))
+
+    def test_spread_filter_rejects_costs_that_are_too_large_for_m1_atr(self):
+        self.assertTrue(entry_spread_allowed(0.20, 1.00))
+        self.assertFalse(entry_spread_allowed(0.20, 0.50))
+        self.assertFalse(entry_spread_allowed(0.20, 0.0))
+
+    def test_broker_emergency_stop_is_placed_125_atr_from_buy_entry(self):
+        stop = broker_emergency_stop_price("BUY", 2400.00, 0.80, 0.01, 10)
+        self.assertAlmostEqual(stop, 2399.00)
+
+    def test_broker_emergency_stop_is_placed_125_atr_from_sell_entry(self):
+        stop = broker_emergency_stop_price("SELL", 2400.00, 0.80, 0.01, 10)
+        self.assertAlmostEqual(stop, 2401.00)
+
+    def test_broker_stop_that_cannot_fit_inside_strategy_risk_boundary_is_rejected(self):
+        stop = broker_emergency_stop_price("BUY", 2400.00, 0.80, 0.01, 100)
+        self.assertIsNone(stop)
+
+    def test_broker_emergency_stop_rejects_invalid_prices_or_atr(self):
+        self.assertIsNone(broker_emergency_stop_price("BUY", 0.0, 0.8, 0.01))
+        self.assertIsNone(broker_emergency_stop_price("SELL", 2400.0, 0.0, 0.01))
+
+    def test_risk_budget_caps_volume_below_the_balance_tier_ceiling(self):
+        volume = risk_limited_volume(
+            tier_volume=0.05,
+            minimum_volume=0.01,
+            volume_step=0.01,
+            maximum_volume=1.0,
+            per_ticket_risk_budget_usd=1.00,
+            minimum_lot_stop_loss_usd=0.50,
+        )
+        self.assertAlmostEqual(volume, 0.02)
+
+    def test_risk_budget_rejects_minimum_lot_when_it_exceeds_allowed_loss(self):
+        volume = risk_limited_volume(
+            tier_volume=0.01,
+            minimum_volume=0.01,
+            volume_step=0.01,
+            maximum_volume=1.0,
+            per_ticket_risk_budget_usd=0.10,
+            minimum_lot_stop_loss_usd=0.50,
+        )
+        self.assertEqual(volume, 0.0)
+
+    def test_risk_sizing_rejects_invalid_or_unavailable_broker_loss_calculation(self):
+        self.assertEqual(risk_limited_volume(0.1, 0.01, 0.01, 1.0, 0.5, 0.0), 0.0)
+        self.assertEqual(risk_limited_volume(0.1, 0.01, 0.0, 1.0, 0.5, 0.5), 0.0)
 
     def test_micro_spike_detects_a_short_upward_burst(self):
         self.assertEqual(

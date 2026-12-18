@@ -7,7 +7,7 @@ input, not a slow hard gate.
 """
 from __future__ import annotations
 
-from math import ceil, isfinite
+from math import ceil, floor, isfinite
 from typing import Sequence
 
 
@@ -55,6 +55,46 @@ def effective_basket_order_count(configured_order_count: int, tier_max_positions
     if configured < 1 or tier_limit < 1:
         return 0
     return min(configured, tier_limit)
+
+def risk_limited_volume(
+    tier_volume: float,
+    minimum_volume: float,
+    volume_step: float,
+    maximum_volume: float,
+    per_ticket_risk_budget_usd: float,
+    minimum_lot_stop_loss_usd: float,
+) -> float:
+    """Cap the tier lot so the basket stays within the configured risk budget."""
+    try:
+        tier = float(tier_volume)
+        minimum = float(minimum_volume)
+        step = float(volume_step)
+        maximum = float(maximum_volume)
+        budget = float(per_ticket_risk_budget_usd)
+        minimum_loss = float(minimum_lot_stop_loss_usd)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+
+    values = (tier, minimum, step, maximum, budget, minimum_loss)
+    if not all(isfinite(value) for value in values):
+        return 0.0
+    if tier <= 0.0 or minimum <= 0.0 or step <= 0.0 or maximum < minimum:
+        return 0.0
+    if budget <= 0.0 or minimum_loss <= 0.0:
+        return 0.0
+
+    loss_per_lot = minimum_loss / minimum
+    risk_capped = min(tier, maximum, budget / loss_per_lot)
+    if risk_capped < minimum - 1e-9:
+        return 0.0
+
+    volume = floor((risk_capped + 1e-12) / step) * step
+    digits = max(0, min(8, len(str(step).split(".")[-1].rstrip("0"))))
+    volume = round(volume, digits)
+    if volume < minimum - 1e-9 or volume > maximum + 1e-9:
+        return 0.0
+    return volume
+
 
 def account_tier_slots_used(open_positions: int, open_volume: float, entry_volume: float) -> int:
     """Count occupied account-tier entry slots on both hedging and netting MT5 accounts."""
@@ -311,11 +351,14 @@ def confirmed_spike_entry_direction(
         return 0, 0
     if tick == 0:
         return 0, 0
+    # A tick burst is only an execution trigger, never a direction signal by
+    # itself. Require the M1/M5 score or EMA/RSI fallback to agree first.
+    # This prevents blind entries during neutral conditions and countertrend
+    # entries that are only a few fast quotes of market noise.
+    if context == 0 or tick != context:
+        return 0, 0
     if tick == previous:
         return 0, previous
-    # The broader score is retained as context/telemetry but must NOT veto
-    # a countertrend micro-spike. A downward M1 pullback can be scalped even
-    # while the M5 directional score favours BUY, and vice versa.
     return tick, tick
 
 
@@ -529,6 +572,45 @@ BASKET_LOSS_REVERSAL_MIN_ADVERSE_ATR = 0.35
 BASKET_HARD_STOP_ATR = 1.25
 BASKET_PROFIT_GIVEBACK_FRACTION = 0.30
 BASKET_PROFIT_LOCK_TRIGGER = 0.20
+
+
+def broker_emergency_stop_price(
+    side: str,
+    entry_price: float,
+    atr_value: float,
+    point: float,
+    stops_level_points: float = 0.0,
+) -> float | None:
+    """Calculate the broker-side emergency SL at the software hard-stop distance.
+
+    Refuse entry when the broker minimum stop distance is wider than the
+    strategy's 1.25 ATR risk boundary. Never widen risk silently or send an
+    opening order without a valid protective stop.
+    """
+    try:
+        normalized_side = str(side).upper()
+        entry = float(entry_price)
+        atr = float(atr_value)
+        price_point = float(point)
+        minimum_points = float(stops_level_points)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+    if (
+        normalized_side not in ("BUY", "SELL")
+        or not all(isfinite(value) for value in (entry, atr, price_point, minimum_points))
+        or entry <= 0.0 or atr <= 0.0 or price_point <= 0.0 or minimum_points < 0.0
+    ):
+        return None
+
+    stop_distance = atr * BASKET_HARD_STOP_ATR
+    broker_minimum_distance = minimum_points * price_point
+    if stop_distance <= broker_minimum_distance + price_point:
+        return None
+
+    stop = entry - stop_distance if normalized_side == "BUY" else entry + stop_distance
+    return stop if isfinite(stop) and stop > 0.0 else None
+
 
 # This five-second drift is exclusively for exit management, never entry gating.
 EXIT_TREND_LOOKBACK_SECONDS = 5.0

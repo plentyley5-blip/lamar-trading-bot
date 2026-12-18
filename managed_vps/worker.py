@@ -19,13 +19,16 @@ from .strategy import (
     balance_equity_entry_plan,
     basket_exit_reason,
     basket_profit_exit_allowed,
+    broker_emergency_stop_price,
     confirmed_spike_entry_direction,
+    entry_spread_allowed,
     direction_from_micro_spike,
     direction_from_recent_price_drift,
     consecutive_loss_streak,
     effective_basket_order_count,
     market_scores,
     pending_spike_entry_is_current,
+    risk_limited_volume,
     direction_from_scores,
     m1_ema_rsi_momentum_signal,
     within_trading_hours,
@@ -313,11 +316,38 @@ class GoldScalperWorker:
             if not bool(getattr(info, "trade_expert", True)):
                 raise RuntimeError("The broker account has disabled automated trading.")
 
-            # A manual Start begins a fresh operator-authorized session.
-            # It clears any previous session's consecutive-loss latch so an
-            # old losing streak cannot reject the user's explicit restart.
-            # The three-loss guard is then counted only within this new session.
-            self.daily_loss_hit = False
+            # A manual Start cannot bypass three consecutive losing baskets
+            # during the same broker-local day. The legacy daily percentage
+            # drawdown setting remains unused, but this streak lock is persistent
+            # for the current broker day.
+            self._refresh_day()
+            if self.daily_loss_hit:
+                message = self.session_stop_reason or (
+                    "The Gold scalper has reached its three-loss daily pause. "
+                    "New entries remain locked until broker-local midnight."
+                )
+                self.last_error = message
+                return {
+                    "ok": False,
+                    "data": {"session": {"status": "stopped", "active": False}},
+                    "message": message,
+                }
+            loss_streak = self._consecutive_losing_baskets_today()
+            self.last_market_scan["consecutive_losing_baskets_today"] = loss_streak
+            if loss_streak >= MAX_CONSECUTIVE_LOSING_BASKETS:
+                self.daily_loss_hit = True
+                self.session_active = False
+                self.session_stop_reason = (
+                    "Consecutive-loss circuit breaker: {} completed losing baskets today. "
+                    "New entries are locked until broker-local midnight. Existing baskets remain managed."
+                ).format(loss_streak)
+                self.last_error = self.session_stop_reason
+                return {
+                    "ok": False,
+                    "data": {"session": {"status": "stopped", "active": False}},
+                    "message": self.session_stop_reason,
+                }
+
             self.last_risk_check = 0.0
             self.session_target_hit = False
             self.session_active = True
@@ -515,13 +545,68 @@ class GoldScalperWorker:
             ).format(requested, minimum)
             return 0.0, 0.0
 
-        broker_requested = min(requested, maximum)
-        volume = math.floor((broker_requested + 1e-12) / step) * step
-        digits = max(0, min(8, len(str(step).split(".")[-1].rstrip("0"))))
-        volume = round(volume, digits)
-        if volume < minimum - 1e-9 or volume > maximum + 1e-9:
-            self.last_error = "Entry blocked: broker volume rules cannot honour the configured lot."
-            return 0.0, 0.0
+        # Size against the broker's estimated loss at the actual emergency
+        # stop, not merely a balance-to-lot tier. The tier is a hard ceiling.
+        order_type = mt5.ORDER_TYPE_BUY if is_buy else mt5.ORDER_TYPE_SELL
+        minimum_loss_account = mt5.order_calc_profit(
+            order_type, self.symbol, minimum, float(entry), float(stop)
+        )
+        if (
+            minimum_loss_account is None
+            or not math.isfinite(float(minimum_loss_account))
+            or float(minimum_loss_account) >= 0.0
+        ):
+            self.last_error = (
+                "Entry blocked: MT5 could not calculate the minimum-lot loss at the 1.25 ATR stop. "
+                "Risk sizing failed closed; no trade was sent."
+            )
+            return 0.0, 0
+
+        minimum_lot_loss_usd = self._money_to_usd(abs(float(minimum_loss_account)))
+        if minimum_lot_loss_usd is None or not math.isfinite(float(minimum_lot_loss_usd)):
+            self.last_error = (
+                "Entry blocked: minimum-lot stop risk could not be converted to USD. "
+                "Risk sizing failed closed; no trade was sent."
+            )
+            return 0.0, 0
+
+        capital_usd = min(balance_usd, equity_usd)
+        risk_percent = float(self.risk.get("risk_per_trade", 0.25))
+        basket_risk_budget_usd = capital_usd * risk_percent / 100.0
+        per_ticket_risk_budget_usd = basket_risk_budget_usd / float(tier_max_positions)
+        volume = risk_limited_volume(
+            tier_volume=min(requested, float(self.risk["max_lot"])),
+            minimum_volume=minimum,
+            volume_step=step,
+            maximum_volume=maximum,
+            per_ticket_risk_budget_usd=per_ticket_risk_budget_usd,
+            minimum_lot_stop_loss_usd=float(minimum_lot_loss_usd),
+        )
+        if volume <= 0.0:
+            self.last_error = (
+                "Entry blocked: broker minimum lot risks ${:.2f} at the 1.25 ATR stop, "
+                "above the ${:.2f} per-ticket budget from {:.2f}% risk. "
+                "The bot will not force an oversized position."
+            ).format(
+                float(minimum_lot_loss_usd),
+                per_ticket_risk_budget_usd,
+                risk_percent,
+            )
+            return 0.0, 0
+
+        estimated_ticket_loss_usd = (
+            float(minimum_lot_loss_usd) * volume / minimum
+        )
+        self.last_market_scan.update({
+            "configured_risk_per_trade_percent": risk_percent,
+            "basket_risk_budget_usd": round(basket_risk_budget_usd, 4),
+            "per_ticket_risk_budget_usd": round(per_ticket_risk_budget_usd, 4),
+            "estimated_stop_loss_usd_per_ticket": round(estimated_ticket_loss_usd, 4),
+            "estimated_basket_stop_loss_usd": round(
+                estimated_ticket_loss_usd * min(tier_max_positions, int(self.risk["basket_order_count"])),
+                4,
+            ),
+        })
 
         self.last_market_scan.update({
             "entry_sizing_balance": balance,
@@ -548,7 +633,8 @@ class GoldScalperWorker:
 
     def _send_market_order(self, is_buy: bool, volume: float,
                            position_ticket: int | None = None,
-                           comment: str | None = None):
+                           comment: str | None = None,
+                           stop_loss: float | None = None):
         tick = mt5.symbol_info_tick(self.symbol)
         info = mt5.symbol_info(self.symbol)
         if tick is None or info is None:
@@ -569,6 +655,8 @@ class GoldScalperWorker:
         }
         if position_ticket is not None:
             request["position"] = int(position_ticket)
+        elif stop_loss is not None:
+            request["sl"] = float(stop_loss)
         result = mt5.order_send(request)
         if result is not None and int(result.retcode) == int(mt5.TRADE_RETCODE_INVALID_FILL):
             for filling in (mt5.ORDER_FILLING_IOC, mt5.ORDER_FILLING_FOK, mt5.ORDER_FILLING_RETURN):
@@ -842,9 +930,10 @@ class GoldScalperWorker:
                 "basket_peak_profit": round(peak, 2),
                 "basket_age_seconds": round(basket_age, 1),
                 "basket_adverse_move_atr": round(adverse_move_atr, 3),
-                "basket_exit_policy": "5S_CONFIRMED_SWING_REVERSAL_8S_HOLD_30PCT_PROFIT_TRAIL_1_75ATR_GUARD",
+                "basket_exit_policy": "5S_CONFIRMED_SWING_REVERSAL_8S_HOLD_30PCT_PROFIT_TRAIL_1_25ATR_BROKER_SL",
                 "fixed_basket_tp_enabled": False,
-                "fixed_basket_sl_enabled": False,
+                "broker_emergency_sl_enabled": True,
+                "broker_stop_loss": round(float(getattr(basket[0], "sl", 0.0) or 0.0), 6),
             })
 
             if not exit_reason:
@@ -889,7 +978,7 @@ class GoldScalperWorker:
                     reason, basket_net, str(getattr(account, "currency", ""))
                 )
 
-    def _open_basket(self, direction: int, signal_bar: int) -> bool:
+    def _open_basket(self, direction: int, signal_bar: int, atr: float) -> bool:
         """Open one batch of equal-size same-magic Gold trades; never grid or pyramid."""
         if not self.session_active:
             return False
@@ -939,17 +1028,52 @@ class GoldScalperWorker:
             self.last_error = "Basket re-entry pause: {:.1f}s remaining.".format(cooldown_left)
             return False
 
-        # Application-level spread and trading-hours vetoes are intentionally disabled.
-        # Record the live spread for diagnostics only; MT5/broker decides order acceptance.
+        # Scalping is not viable when transaction spread consumes too much of
+        # current M1 volatility. Use a relative threshold instead of fixed points.
         point = float(getattr(info, "point", 0.0) or 0.0)
-        spread_points = (float(tick.ask) - float(tick.bid)) / point if point > 0 else float("inf")
+        spread_price = float(tick.ask) - float(tick.bid)
+        spread_points = spread_price / point if point > 0 else float("inf")
+        atr_value = float(atr or 0.0)
+        if not entry_spread_allowed(spread_price, atr_value):
+            ratio = spread_price / atr_value if atr_value > 0.0 else float("inf")
+            self.last_error = (
+                "Entry blocked: live spread {:.4f} is {:.1%} of M1 ATR; maximum allowed is 35%."
+            ).format(spread_price, ratio)
+            self.last_market_scan.update({
+                "spread_allowed": False,
+                "spread_to_atr": round(ratio, 4) if math.isfinite(ratio) else None,
+                "entry_block": self.last_error,
+            })
+            return False
+
+        is_buy = int(direction) > 0
+        entry_price = float(tick.ask if is_buy else tick.bid)
+        stop_level_points = float(getattr(info, "trade_stops_level", 0.0) or 0.0)
+        stop_loss = broker_emergency_stop_price(
+            side="BUY" if is_buy else "SELL",
+            entry_price=entry_price,
+            atr_value=atr_value,
+            point=point,
+            stops_level_points=stop_level_points,
+        )
+        if stop_loss is None:
+            self.last_error = (
+                "Entry blocked: broker stop distance cannot honour the 1.25 ATR emergency stop. "
+                "No unprotected Gold order was sent."
+            )
+            self.last_market_scan.update({
+                "broker_stop_loss_required": True,
+                "entry_block": self.last_error,
+            })
+            return False
+        digits = max(0, min(8, int(getattr(info, "digits", 2) or 2)))
+        stop_loss = round(float(stop_loss), digits)
 
         trade_mode = int(getattr(info, "trade_mode", 0))
         disabled = int(getattr(mt5, "SYMBOL_TRADE_MODE_DISABLED", 0))
         close_only = int(getattr(mt5, "SYMBOL_TRADE_MODE_CLOSEONLY", 3))
         long_only = int(getattr(mt5, "SYMBOL_TRADE_MODE_LONGONLY", 1))
         short_only = int(getattr(mt5, "SYMBOL_TRADE_MODE_SHORTONLY", 2))
-        is_buy = int(direction) > 0
         if trade_mode in (disabled, close_only):
             self.last_error = "Broker currently disables new Gold entries for {}.".format(self.symbol)
             return False
@@ -962,8 +1086,8 @@ class GoldScalperWorker:
 
         volume, tier_max_positions = self._calculate_volume(
             is_buy=is_buy,
-            entry=float(tick.ask if is_buy else tick.bid),
-            stop=0.0,
+            entry=entry_price,
+            stop=stop_loss,
             account=account,
         )
         if volume <= 0 or tier_max_positions <= 0:
@@ -997,6 +1121,7 @@ class GoldScalperWorker:
                 is_buy=is_buy,
                 volume=volume,
                 comment=basket_comment,
+                stop_loss=stop_loss,
             )
             accepted = (
                 int(mt5.TRADE_RETCODE_DONE),
@@ -1029,13 +1154,15 @@ class GoldScalperWorker:
                 "basket_filled_orders": filled,
                 "basket_lot_per_order": volume,
                 "basket_comment": basket_comment,
-                "entry_signal_source": "M1_EMA_RSI_CANDLE_MOMENTUM",
+                "broker_stop_loss": stop_loss,
+                "stop_distance_atr": 1.25,
+                "entry_signal_source": "CONTEXT_CONFIRMED_M1_M5_EMA_RSI_TICK_SPIKE",
             })
 
         if filled == order_count:
             self.last_error = (
                 "Complete {} basket opened: {} x {:.2f} lots, all with Magic {}. "
-                "No fixed per-ticket SL/TP; dynamic basket profit and reversal exits are active."
+                "Broker-side 1.25 ATR emergency SL attached; dynamic basket exits manage earlier conditions."
             ).format("BUY" if is_buy else "SELL", filled, volume, MAGIC)
             return True
 
@@ -1094,13 +1221,10 @@ class GoldScalperWorker:
             self.last_risk_check = 0.0
             self.session_stop_reason = ""
 
-    def _consecutive_losing_baskets_this_session(self) -> int:
-        """Read completed LM basket outcomes since the current manual Start."""
+    def _consecutive_losing_baskets_today(self) -> int:
+        """Read completed LM basket outcomes since broker-local midnight."""
         now_local = datetime.now()
-        if self.session_started is not None:
-            history_start = datetime.fromtimestamp(self.session_started.timestamp())
-        else:
-            history_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+        history_start = datetime.fromtimestamp(self.day_start.timestamp())
         deals = mt5.history_deals_get(history_start, now_local) or []
         relevant = [
             deal for deal in deals
@@ -1166,14 +1290,14 @@ class GoldScalperWorker:
         # app settings, but it is intentionally NOT used to stop this scalper.
         # Session Start/Stop remains under the user's manual control.
         # MT5/broker margin and stop-out rules remain broker-side.
-        loss_streak = self._consecutive_losing_baskets_this_session()
-        self.last_market_scan["consecutive_losing_baskets"] = loss_streak
+        loss_streak = self._consecutive_losing_baskets_today()
+        self.last_market_scan["consecutive_losing_baskets_today"] = loss_streak
         if loss_streak >= MAX_CONSECUTIVE_LOSING_BASKETS:
             self.daily_loss_hit = True
             self.session_active = False
             self.session_stop_reason = (
-                "Consecutive-loss circuit breaker: {} completed losing baskets. "
-                "This session is paused; tap Start to begin a new session. Open baskets remain managed."
+                "Consecutive-loss circuit breaker: {} completed losing baskets today. "
+                "New entries are locked until broker-local midnight. Existing baskets remain managed."
             ).format(loss_streak)
             self.last_error = self.session_stop_reason
             self.last_market_scan["risk_circuit_breaker"] = "CONSECUTIVE_BASKET_LOSSES"
@@ -1292,9 +1416,8 @@ class GoldScalperWorker:
             previous_spike_direction=self.last_spike_direction,
         )
 
-        # The broad M1/M5 score is context only. A valid live micro-spike may be
-        # counter to that context (for example, SELL the pullback before the
-        # broader BUY trend resumes). Never discard that countertrend movement.
+        # The M1/M5 score or EMA/RSI fallback must confirm the spike direction.
+        # Countertrend and neutral-context spikes are deliberately rejected.
         positions_before_management = self._managed_positions()
         if spike_event:
             if not positions_before_management:
@@ -1325,14 +1448,16 @@ class GoldScalperWorker:
 
         direction = self.pending_spike_direction
         signal_bar = int(m1_raw[-1]["time"])
-        # Entry availability is not vetoed by application spread/hour filters.
-        # Keep the actual spread visible in telemetry for transparency.
+        # New entries require a valid ATR and spread below 35% of that ATR.
+        # Trading-hours filtering remains unchanged.
         allowed_hours = True
-        spread_allowed = True
+        spread_price = float(tick.ask) - float(tick.bid)
+        spread_allowed = entry_spread_allowed(spread_price, atr)
+        spread_to_atr = spread_price / atr if atr > 0.0 else float("inf")
         self.last_market_scan = {
             "buy_score": int(buy_score),
             "sell_score": int(sell_score),
-            "signal_source": "INDEPENDENT_COUNTERTREND_075S_M1_TICK_SPIKES",
+            "signal_source": "CONTEXT_CONFIRMED_075S_M1_TICK_SPIKES",
             "score_direction": "BUY" if score_direction > 0 else "SELL" if score_direction < 0 else "WAIT",
             "ema_rsi_signal": "BUY" if ema_rsi_direction > 0 else "SELL" if ema_rsi_direction < 0 else "WAIT",
             "context_direction": "BUY" if context_direction > 0 else "SELL" if context_direction < 0 else "NEUTRAL",
@@ -1340,9 +1465,11 @@ class GoldScalperWorker:
             "exit_swing_direction": "BUY" if exit_direction > 0 else "SELL" if exit_direction < 0 else "WAIT",
             "signal": "BUY" if direction > 0 else "SELL" if direction < 0 else "WAIT",
             "m1_signal_bar": signal_bar,
-            "spread_price": round(float(tick.ask) - float(tick.bid), 6),
+            "spread_price": round(spread_price, 6),
             "spread_points": round(spread_points, 1) if math.isfinite(spread_points) else None,
             "spread_filter_points": int(self.risk["spread_filter_points"]),
+            "spread_to_atr": round(spread_to_atr, 4) if math.isfinite(spread_to_atr) else None,
+            "spread_limit_atr": 0.35,
             "spread_allowed": bool(spread_allowed),
             "trading_hours_allowed": bool(allowed_hours),
             "trading_hours_enabled": bool(self.risk["trading_hours_enabled"]),
@@ -1359,9 +1486,13 @@ class GoldScalperWorker:
                 else "SELL" if self.pending_spike_direction < 0 else "WAIT"
             ),
             "entry_block": (
-                "Fresh M1 micro-spike queued; independent of broader M1/M5 score direction"
+                "M1 ATR is unavailable; new entries require a valid volatility estimate"
+                if atr <= 0.0 else
+                "Spread exceeds 35% of current M1 ATR; waiting for better execution cost"
+                if not spread_allowed else
+                "Fresh 0.75-second spike confirmed by matching M1/M5 or EMA/RSI direction"
                 if direction else
-                "Waiting for a fresh 0.75-second upward or downward Gold price burst"
+                "Waiting for a 0.75-second spike that agrees with M1/M5 or EMA/RSI direction"
             ),
         }
 
@@ -1385,7 +1516,7 @@ class GoldScalperWorker:
                 )
             elif self.pending_spike_direction:
                 queued_direction = self.pending_spike_direction
-                opened = self._open_basket(queued_direction, signal_bar)
+                opened = self._open_basket(queued_direction, signal_bar, atr)
                 if opened:
                     self.pending_spike_direction = 0
                     self.pending_spike_time = 0.0
