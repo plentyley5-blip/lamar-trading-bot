@@ -22,6 +22,7 @@ $files = @(
     'managed_vps/strategy.py',
     'managed_vps/tests/test_profit_first_strategy.py',
     'tests/test_managed_vps_engine.py',
+    'tests/test_managed_vps_loss_controls.py',
     'managed_vps/README.md'
 )
 
@@ -58,6 +59,9 @@ try {
 
     & $python -m unittest discover -s tests -p 'test_managed_vps_engine.py' -v
     if ($LASTEXITCODE -ne 0) { throw 'Managed VPS engine regression tests failed.' }
+
+    & $python -m unittest discover -s tests -p 'test_managed_vps_loss_controls.py' -v
+    if ($LASTEXITCODE -ne 0) { throw 'Managed VPS loss-control regression tests failed.' }
 
     & $python -m unittest discover -s tests -p 'test_mt5_managed_vps_settings.py' -v
     if ($LASTEXITCODE -ne 0) { throw 'MT5 settings API regression tests failed.' }
