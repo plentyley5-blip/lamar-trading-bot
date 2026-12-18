@@ -115,11 +115,15 @@ class ManagedGoldBasketLifecycleTests(unittest.TestCase):
         )
         self.assertEqual(result, "")
 
-    def test_basket_waits_until_newest_position_has_held_three_seconds(self):
-        result = basket_exit_reason(
-            "SELL", 2.99, 10.0, 10.0, 50, 80, 0.0, 0.10
+    def test_basket_waits_until_micro_scalp_settling_window_has_elapsed(self):
+        early = basket_exit_reason(
+            "SELL", 0.74, 10.0, 10.0, 50, 80, 0.0, 0.10
         )
-        self.assertEqual(result, "")
+        ready = basket_exit_reason(
+            "SELL", 0.75, 10.0, 10.0, 50, 80, 0.0, 0.10
+        )
+        self.assertEqual(early, "")
+        self.assertEqual(ready, "close_profitable_basket")
 
     def test_small_positive_combined_net_profit_closes_when_followthrough_fades(self):
         result = basket_exit_reason(
