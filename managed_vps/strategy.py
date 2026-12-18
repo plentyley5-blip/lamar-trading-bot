@@ -7,7 +7,7 @@ input, not a slow hard gate.
 """
 from __future__ import annotations
 
-from math import ceil, isfinite
+from math import ceil, floor, isfinite
 from typing import Sequence
 
 
@@ -55,6 +55,46 @@ def effective_basket_order_count(configured_order_count: int, tier_max_positions
     if configured < 1 or tier_limit < 1:
         return 0
     return min(configured, tier_limit)
+
+def risk_limited_volume(
+    tier_volume: float,
+    minimum_volume: float,
+    volume_step: float,
+    maximum_volume: float,
+    per_ticket_risk_budget_usd: float,
+    minimum_lot_stop_loss_usd: float,
+) -> float:
+    """Cap the tier lot so the basket stays within the configured risk budget."""
+    try:
+        tier = float(tier_volume)
+        minimum = float(minimum_volume)
+        step = float(volume_step)
+        maximum = float(maximum_volume)
+        budget = float(per_ticket_risk_budget_usd)
+        minimum_loss = float(minimum_lot_stop_loss_usd)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+
+    values = (tier, minimum, step, maximum, budget, minimum_loss)
+    if not all(isfinite(value) for value in values):
+        return 0.0
+    if tier <= 0.0 or minimum <= 0.0 or step <= 0.0 or maximum < minimum:
+        return 0.0
+    if budget <= 0.0 or minimum_loss <= 0.0:
+        return 0.0
+
+    loss_per_lot = minimum_loss / minimum
+    risk_capped = min(tier, maximum, budget / loss_per_lot)
+    if risk_capped < minimum - 1e-9:
+        return 0.0
+
+    volume = floor((risk_capped + 1e-12) / step) * step
+    digits = max(0, min(8, len(str(step).split(".")[-1].rstrip("0"))))
+    volume = round(volume, digits)
+    if volume < minimum - 1e-9 or volume > maximum + 1e-9:
+        return 0.0
+    return volume
+
 
 def account_tier_slots_used(open_positions: int, open_volume: float, entry_volume: float) -> int:
     """Count occupied account-tier entry slots on both hedging and netting MT5 accounts."""
