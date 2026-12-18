@@ -16,11 +16,11 @@ The broker connection flow remains broker picker → exact MT5 server → login/
 
 Each LM Analyzer user receives an isolated worker process. The worker attaches to the broker MT5 terminal already opened and authenticated in the dedicated Windows desktop session. Keep that terminal open while the connector runs. The connector does not create a fresh portable terminal copy, avoiding first-login Python IPC initialization failures.
 
-The worker scans Gold (XAUUSD and broker suffixes such as XAUUSDm/XAUUSDc) using live M1/M5 impulse scores as the primary entry trigger (leading score at least 60 with a 5-point directional edge). The configured EMA 9 / RSI / live-candle momentum signal remains the fallback. The worker checks live market data every 0.25 seconds while running. Pressing Start immediately requests a fresh scan; it does not force a blind entry when the signal or broker checks are not satisfied.
+The worker scans Gold (XAUUSD and broker suffixes such as XAUUSDm/XAUUSDc) using live M1/M5 impulse scores as the primary entry context (leading score at least 60 with a 5-point directional edge). The configured EMA 9 / RSI / live-candle momentum signal is the fallback context. A 0.75-second tick impulse is only an execution trigger and must agree with that directional context; neutral or countertrend spikes cannot open a trade. New entries also require a valid M1 ATR and a spread no greater than 35% of that ATR. The worker checks live market data every 0.25 seconds while running. Pressing Start requests a fresh scan; it does not force a blind entry.
 
 When a valid signal appears and there is no open LM basket, the worker submits only the number of same-direction orders permitted by the hard account tier: one ticket from $5 through $10, and at most two tickets above $10. The app's saved basket-order count cannot override this cap. Every ticket uses the same per-ticket lot, the same magic number (`26112701`), and a shared basket comment containing the opening balance. No averaging, grid or add-on entries are made while any LM basket ticket remains open.
 
-There are no fixed per-ticket SL/TP orders and no fixed basket TP/SL thresholds in the active exit engine. The worker manages the complete basket dynamically: it protects a small net profit when M1/M5 follow-through weakens or reverses, and protects accumulated profit after a 15% giveback from the basket's peak. Profit closes must cover estimated close-side costs and a small minimum net-profit floor. A losing basket is not closed by a timer or a single opposite tick; it is cut by the dynamic ATR emergency guard (1.25 x M1 ATR) or after a sustained adverse move (at least 0.8 x M1 ATR after 12 seconds) together with opposing momentum confirmation. These are software-managed exit conditions, not fixed price SL/TP levels. The next basket is not sent until MT5 confirms the old basket is flat and the one-second re-entry pause has elapsed.
+Every opening ticket carries a broker-side emergency stop-loss at 1.25 x M1 ATR. The worker also manages the complete basket dynamically: it protects a small net profit when follow-through weakens or reverses and protects accumulated profit after a 30% giveback from the basket's peak. Profit closes must cover estimated close-side costs and a small minimum net-profit floor. A losing basket can be closed earlier by the software-managed adverse-swing logic; the broker-side SL remains the fallback if the VPS worker disconnects. New entries are blocked when spread exceeds 35% of current M1 ATR or when the broker's minimum stop distance would require widening the 1.25 ATR risk boundary. The next basket is not sent until MT5 confirms the old basket is flat and the re-entry pause has elapsed.
 
 The worker always uses the lower of live account balance and equity (converted to USD) as the sizing authority; saved app manual/auto lot settings cannot increase it. The schedule is: $5–$10 = 0.01 lot and one ticket; above $10–$30 = 0.01 lot and at most two tickets; $30.01–$50 = 0.02 lot; $50.01–$100 = 0.03 lot; $100.01–$300 = 0.04 lot; $300.01–$399.99 = 0.05 lot; $400 and above = 0.06 lot. Above $10, the basket remains capped at two tickets as lot size scales. The configured `max_lot` may reduce, but never increase, the tier lot. Volume is rounded down to the broker's volume step and never rounded up to the broker minimum.
 
@@ -126,15 +126,16 @@ The MT5 trading password is sent from the authenticated app to the LM Analyzer b
 
 ## Gold scalp entry and exit behaviour
 
-The aggressive entry trigger remains a distinct 0.75-second M1 tick burst and
-can trade either direction independently of the broader M1/M5 score. The same
-fast tick burst is not an exit signal. Exit management uses a separate
-five-second price-drift confirmation, an eight-second minimum hold for
-non-emergency exits, a twelve-second recovery window plus a 0.35 ATR adverse
-excursion before cutting a losing basket on reversal, and the existing 1.25 ATR emergency
-software stop. Profitable baskets use a 0.20 account-currency profit arm and
-a 30% giveback trail; closes still require the net basket result to cover
-estimated close costs and the minimum profit floor.
+The 0.75-second M1 tick burst is an execution trigger only and must agree with
+the M1/M5 score direction or the configured EMA/RSI fallback. Countertrend and
+neutral-context spikes are rejected. A new entry is also rejected when spread
+exceeds 35% of current M1 ATR, when ATR is unavailable, or when the broker's
+minimum stop distance cannot honour the 1.25 ATR emergency boundary. Every
+opening order carries a broker-side stop-loss at 1.25 ATR; the software exit
+manager continues to look for earlier adverse swings and profit-protection
+exits. Profitable baskets use a 0.20 account-currency profit arm and a 30%
+giveback trail; closes still require the net basket result to cover estimated
+close costs and the minimum profit floor.
 
 The account-tier schedule keeps one 0.01-lot ticket up to $10 and two 0.01-lot
 tickets above $10 through $30. Any positive balance below $5 is assigned the
