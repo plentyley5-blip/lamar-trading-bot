@@ -28,6 +28,7 @@ from .strategy import (
     effective_basket_order_count,
     market_scores,
     pending_spike_entry_is_current,
+    risk_limited_volume,
     direction_from_scores,
     m1_ema_rsi_momentum_signal,
     within_trading_hours,
@@ -544,13 +545,68 @@ class GoldScalperWorker:
             ).format(requested, minimum)
             return 0.0, 0.0
 
-        broker_requested = min(requested, maximum)
-        volume = math.floor((broker_requested + 1e-12) / step) * step
-        digits = max(0, min(8, len(str(step).split(".")[-1].rstrip("0"))))
-        volume = round(volume, digits)
-        if volume < minimum - 1e-9 or volume > maximum + 1e-9:
-            self.last_error = "Entry blocked: broker volume rules cannot honour the configured lot."
-            return 0.0, 0.0
+        # Size against the broker's estimated loss at the actual emergency
+        # stop, not merely a balance-to-lot tier. The tier is a hard ceiling.
+        order_type = mt5.ORDER_TYPE_BUY if is_buy else mt5.ORDER_TYPE_SELL
+        minimum_loss_account = mt5.order_calc_profit(
+            order_type, self.symbol, minimum, float(entry), float(stop)
+        )
+        if (
+            minimum_loss_account is None
+            or not math.isfinite(float(minimum_loss_account))
+            or float(minimum_loss_account) >= 0.0
+        ):
+            self.last_error = (
+                "Entry blocked: MT5 could not calculate the minimum-lot loss at the 1.25 ATR stop. "
+                "Risk sizing failed closed; no trade was sent."
+            )
+            return 0.0, 0
+
+        minimum_lot_loss_usd = self._money_to_usd(abs(float(minimum_loss_account)))
+        if minimum_lot_loss_usd is None or not math.isfinite(float(minimum_lot_loss_usd)):
+            self.last_error = (
+                "Entry blocked: minimum-lot stop risk could not be converted to USD. "
+                "Risk sizing failed closed; no trade was sent."
+            )
+            return 0.0, 0
+
+        capital_usd = min(balance_usd, equity_usd)
+        risk_percent = float(self.risk.get("risk_per_trade", 0.25))
+        basket_risk_budget_usd = capital_usd * risk_percent / 100.0
+        per_ticket_risk_budget_usd = basket_risk_budget_usd / float(tier_max_positions)
+        volume = risk_limited_volume(
+            tier_volume=min(requested, float(self.risk["max_lot"])),
+            minimum_volume=minimum,
+            volume_step=step,
+            maximum_volume=maximum,
+            per_ticket_risk_budget_usd=per_ticket_risk_budget_usd,
+            minimum_lot_stop_loss_usd=float(minimum_lot_loss_usd),
+        )
+        if volume <= 0.0:
+            self.last_error = (
+                "Entry blocked: broker minimum lot risks ${:.2f} at the 1.25 ATR stop, "
+                "above the ${:.2f} per-ticket budget from {:.2f}% risk. "
+                "The bot will not force an oversized position."
+            ).format(
+                float(minimum_lot_loss_usd),
+                per_ticket_risk_budget_usd,
+                risk_percent,
+            )
+            return 0.0, 0
+
+        estimated_ticket_loss_usd = (
+            float(minimum_lot_loss_usd) * volume / minimum
+        )
+        self.last_market_scan.update({
+            "configured_risk_per_trade_percent": risk_percent,
+            "basket_risk_budget_usd": round(basket_risk_budget_usd, 4),
+            "per_ticket_risk_budget_usd": round(per_ticket_risk_budget_usd, 4),
+            "estimated_stop_loss_usd_per_ticket": round(estimated_ticket_loss_usd, 4),
+            "estimated_basket_stop_loss_usd": round(
+                estimated_ticket_loss_usd * min(tier_max_positions, int(self.risk["basket_order_count"])),
+                4,
+            ),
+        })
 
         self.last_market_scan.update({
             "entry_sizing_balance": balance,
