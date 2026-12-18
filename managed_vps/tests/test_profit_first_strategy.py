@@ -412,10 +412,10 @@ class ProfitFirstExitTests(unittest.TestCase):
         )
         self.assertEqual(reason, "")
 
-    def test_single_opposite_tick_never_closes_a_red_basket(self):
+    def test_no_confirmed_micro_spike_does_not_close_a_red_basket(self):
         result = basket_exit_reason(
             "BUY", 59.0, -0.05, 0.0, 50, 50, 0.0, 0.50,
-            confirmed_direction=-1,
+            confirmed_direction=0,
         )
         self.assertEqual(result, "")
 
@@ -485,24 +485,24 @@ class ProfitFirstExitTests(unittest.TestCase):
             profit_target=0.10,
             confirmed_direction=-1,
         )
-        self.assertEqual(result, "close_losing_basket_on_confirmed_reversal")
+        self.assertEqual(result, "close_losing_basket_on_micro_spike_reversal")
 
-    def test_red_basket_does_not_cut_before_age_or_adverse_threshold(self):
-        too_young = basket_exit_reason(
+    def test_red_basket_exits_on_confirmed_opposite_spike_without_twelve_second_wait(self):
+        early_reverse = basket_exit_reason(
             "BUY", 5.99, -1.0, 0.0, 50, 80, 0.80, 0.10,
             confirmed_direction=-1,
         )
-        small_move = basket_exit_reason(
+        shallow_reverse = basket_exit_reason(
             "BUY", 30.0, -1.0, 0.0, 50, 80, 0.24, 0.10,
             confirmed_direction=-1,
         )
-        no_sustained_drift = basket_exit_reason(
+        no_confirmed_reverse = basket_exit_reason(
             "BUY", 30.0, -1.0, 0.0, 50, 80, 0.80, 0.10,
             confirmed_direction=0,
         )
-        self.assertEqual(too_young, "")
-        self.assertEqual(small_move, "")
-        self.assertEqual(no_sustained_drift, "")
+        self.assertEqual(early_reverse, "close_losing_basket_on_micro_spike_reversal")
+        self.assertEqual(shallow_reverse, "close_losing_basket_on_micro_spike_reversal")
+        self.assertEqual(no_confirmed_reverse, "")
 
     def test_whole_basket_closes_when_combined_profit_covers_all_costs(self):
         self.assertTrue(basket_profit_exit_allowed(
