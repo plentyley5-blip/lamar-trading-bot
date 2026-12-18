@@ -508,7 +508,7 @@ class ProfitFirstExitTests(unittest.TestCase):
             peak_profit=0.0,
             buy_score=70,
             sell_score=48,
-            adverse_move_atr=1.75,
+            adverse_move_atr=1.25,
             profit_target=0.10,
             confirmed_direction=1,
         )
