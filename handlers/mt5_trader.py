@@ -1074,6 +1074,7 @@ def _vps_request(action, user, payload=None, allow_unconfigured=False):
     Broker passwords are not stored in Supabase by this API. They are forwarded
     over HTTPS only when the operator has configured the private VPS connector.
     """
+    # Vercel applies changed project environment variables only to new deployments.
     base = os.environ.get("LM_MT5_VPS_URL", "").strip().rstrip("/")
     secret = os.environ.get("LM_MT5_VPS_SECRET", "").strip()
     if not base or not secret:
