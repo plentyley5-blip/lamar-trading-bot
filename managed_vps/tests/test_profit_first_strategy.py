@@ -4,6 +4,7 @@ import unittest
 from managed_vps.strategy import (
     account_tier_slots_used,
     balance_equity_entry_plan,
+    consecutive_loss_streak,
     basket_exit_reason,
     basket_profit_exit_allowed,
     confirmed_spike_entry_direction,
@@ -246,8 +247,9 @@ class BalanceEquityLotSizingTests(unittest.TestCase):
     def test_equity_above_balance_does_not_raise_the_balance_tier(self):
         self.assertEqual(balance_equity_entry_plan(100.00, 150.00), (0.03, 2))
 
-    def test_below_five_dollars_blocks_new_entries(self):
-        self.assertEqual(balance_equity_entry_plan(4.99, 4.99), (0.0, 0))
+    def test_positive_balance_below_five_dollars_uses_one_minimum_lot(self):
+        self.assertEqual(balance_equity_entry_plan(4.99, 4.99), (0.01, 1))
+        self.assertEqual(balance_equity_entry_plan(0.0, 0.0), (0.0, 0))
 
     def test_invalid_balance_or_equity_blocks_new_entries(self):
         self.assertEqual(balance_equity_entry_plan(float("nan"), 10.00), (0.0, 0))
@@ -255,7 +257,7 @@ class BalanceEquityLotSizingTests(unittest.TestCase):
 
 
 class ProfitFirstExitTests(unittest.TestCase):
-    def test_red_basket_closes_on_opposite_micro_spike_without_waiting_for_score_reversal(self):
+    def test_red_basket_ignores_a_brief_opposite_micro_spike(self):
         reason = basket_exit_reason(
             side="BUY",
             age_seconds=0.75,
@@ -267,7 +269,32 @@ class ProfitFirstExitTests(unittest.TestCase):
             profit_target=0.0,
             confirmed_direction=-1,
         )
-        self.assertEqual(reason, "close_losing_basket_on_micro_spike_reversal")
+        self.assertEqual(reason, "")
+
+    def test_red_basket_exits_only_after_recovery_window_and_confirmed_adverse_swing(self):
+        reason = basket_exit_reason(
+            side="BUY",
+            age_seconds=12.0,
+            net_profit=-0.20,
+            peak_profit=0.0,
+            buy_score=78,
+            sell_score=40,
+            adverse_move_atr=0.40,
+            profit_target=0.0,
+            confirmed_direction=-1,
+        )
+        self.assertEqual(reason, "close_losing_basket_on_confirmed_swing_reversal")
+
+    def test_red_basket_does_not_exit_before_recovery_window_or_adverse_threshold(self):
+        early = basket_exit_reason(
+            "BUY", 11.99, -0.20, 0.0, 78, 40, 0.40, 0.0,
+            confirmed_direction=-1,
+        )
+        shallow = basket_exit_reason(
+            "BUY", 30.0, -0.20, 0.0, 78, 40, 0.34, 0.0,
+            confirmed_direction=-1,
+        )
+        self.assertEqual((early, shallow), ("", ""))
 
     def test_red_basket_does_not_close_on_opposite_micro_spike_before_settling_window(self):
         reason = basket_exit_reason(
@@ -322,12 +349,12 @@ class ProfitFirstExitTests(unittest.TestCase):
         )
         self.assertEqual(reason, "")
 
-    def test_small_positive_basket_uses_short_micro_scalp_hold(self):
+    def test_positive_basket_observes_minimum_swing_hold_before_exit(self):
         early = basket_exit_reason(
             side="BUY",
-            age_seconds=0.74,
-            net_profit=0.15,
-            peak_profit=0.15,
+            age_seconds=7.99,
+            net_profit=0.25,
+            peak_profit=0.25,
             buy_score=70,
             sell_score=48,
             adverse_move_atr=0.0,
@@ -335,9 +362,9 @@ class ProfitFirstExitTests(unittest.TestCase):
         )
         ready = basket_exit_reason(
             side="BUY",
-            age_seconds=0.75,
-            net_profit=0.15,
-            peak_profit=0.15,
+            age_seconds=8.0,
+            net_profit=0.25,
+            peak_profit=0.25,
             buy_score=70,
             sell_score=48,
             adverse_move_atr=0.0,
@@ -346,24 +373,24 @@ class ProfitFirstExitTests(unittest.TestCase):
         self.assertEqual(early, "")
         self.assertEqual(ready, "close_profitable_basket")
 
-    def test_profitable_basket_closes_immediately_on_opposite_micro_spike(self):
+    def test_profitable_basket_ignores_opposite_tick_before_minimum_hold(self):
         reason = basket_exit_reason(
             side="SELL",
             age_seconds=0.50,
-            net_profit=0.15,
-            peak_profit=0.15,
+            net_profit=0.35,
+            peak_profit=0.35,
             buy_score=78,
             sell_score=40,
             adverse_move_atr=0.0,
             profit_target=0.0,
             confirmed_direction=1,
         )
-        self.assertEqual(reason, "secure_basket_profit_on_weak_followthrough")
+        self.assertEqual(reason, "")
 
-    def test_profitable_basket_closes_when_micro_spike_stalls_after_short_hold(self):
+    def test_profitable_basket_holds_when_exit_drift_is_neutral(self):
         reason = basket_exit_reason(
             side="SELL",
-            age_seconds=0.75,
+            age_seconds=15.0,
             net_profit=0.15,
             peak_profit=0.15,
             buy_score=78,
@@ -372,7 +399,21 @@ class ProfitFirstExitTests(unittest.TestCase):
             profit_target=0.0,
             confirmed_direction=0,
         )
-        self.assertEqual(reason, "secure_basket_profit_on_weak_followthrough")
+        self.assertEqual(reason, "")
+
+    def test_profitable_basket_banks_after_confirmed_swing_reversal(self):
+        reason = basket_exit_reason(
+            side="SELL",
+            age_seconds=8.0,
+            net_profit=0.25,
+            peak_profit=0.30,
+            buy_score=78,
+            sell_score=40,
+            adverse_move_atr=0.0,
+            profit_target=0.0,
+            confirmed_direction=1,
+        )
+        self.assertEqual(reason, "secure_basket_profit_on_confirmed_swing_reversal")
 
     def test_positive_basket_can_close_at_profit_target(self):
         reason = basket_exit_reason(
@@ -485,24 +526,29 @@ class ProfitFirstExitTests(unittest.TestCase):
             profit_target=0.10,
             confirmed_direction=-1,
         )
-        self.assertEqual(result, "close_losing_basket_on_micro_spike_reversal")
+        self.assertEqual(result, "close_losing_basket_on_confirmed_swing_reversal")
 
-    def test_red_basket_exits_on_confirmed_opposite_spike_without_twelve_second_wait(self):
+    def test_red_basket_waits_for_twelve_seconds_and_meaningful_adverse_swing(self):
         early_reverse = basket_exit_reason(
             "BUY", 5.99, -1.0, 0.0, 50, 80, 0.80, 0.10,
             confirmed_direction=-1,
         )
         shallow_reverse = basket_exit_reason(
-            "BUY", 30.0, -1.0, 0.0, 50, 80, 0.24, 0.10,
+            "BUY", 30.0, -1.0, 0.0, 50, 80, 0.34, 0.10,
             confirmed_direction=-1,
         )
         no_confirmed_reverse = basket_exit_reason(
             "BUY", 30.0, -1.0, 0.0, 50, 80, 0.80, 0.10,
             confirmed_direction=0,
         )
-        self.assertEqual(early_reverse, "close_losing_basket_on_micro_spike_reversal")
-        self.assertEqual(shallow_reverse, "close_losing_basket_on_micro_spike_reversal")
+        valid_swing = basket_exit_reason(
+            "BUY", 30.0, -1.0, 0.0, 50, 80, 0.40, 0.10,
+            confirmed_direction=-1,
+        )
+        self.assertEqual(early_reverse, "")
+        self.assertEqual(shallow_reverse, "")
         self.assertEqual(no_confirmed_reverse, "")
+        self.assertEqual(valid_swing, "close_losing_basket_on_confirmed_swing_reversal")
 
     def test_whole_basket_closes_when_combined_profit_covers_all_costs(self):
         self.assertTrue(basket_profit_exit_allowed(
@@ -525,12 +571,12 @@ class ProfitFirstExitTests(unittest.TestCase):
             minimum_profit=0.10,
         ))
 
-    def test_small_profit_is_armed_and_protected_after_a_twenty_five_percent_giveback(self):
+    def test_profit_trail_waits_for_a_meaningful_peak_and_protects_after_thirty_percent_giveback(self):
         result = basket_exit_reason(
             side="BUY",
             age_seconds=15.0,
-            net_profit=0.15,
-            peak_profit=0.20,
+            net_profit=0.20,
+            peak_profit=0.30,
             buy_score=70,
             sell_score=48,
             adverse_move_atr=0.0,
@@ -553,10 +599,10 @@ class ProfitFirstExitTests(unittest.TestCase):
         )
         self.assertEqual(result, "")
 
-    def test_small_positive_profit_closes_when_followthrough_is_weak(self):
+    def test_small_positive_profit_does_not_close_on_neutral_noise(self):
         result = basket_exit_reason(
             side="BUY",
-            age_seconds=3.0,
+            age_seconds=15.0,
             net_profit=0.15,
             peak_profit=0.20,
             buy_score=55,
@@ -565,7 +611,12 @@ class ProfitFirstExitTests(unittest.TestCase):
             profit_target=0.50,
             confirmed_direction=0,
         )
-        self.assertEqual(result, "secure_basket_profit_on_weak_followthrough")
+        self.assertEqual(result, "")
+
+    def test_loss_streak_counts_only_the_newest_uninterrupted_losses(self):
+        self.assertEqual(consecutive_loss_streak([-0.2, -0.1, -0.3]), 3)
+        self.assertEqual(consecutive_loss_streak([-0.2, 0.1, -0.3]), 1)
+        self.assertEqual(consecutive_loss_streak([-0.2, 0.0]), 0)
 
     def test_dynamic_scalper_does_not_use_a_fixed_profit_target(self):
         result = basket_exit_reason(

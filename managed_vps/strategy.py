@@ -14,10 +14,11 @@ from typing import Sequence
 def balance_equity_entry_plan(balance_usd: float, equity_usd: float) -> tuple[float, int]:
     """Return the hard per-ticket lot and basket-order ceiling for account capital.
 
-    The lower of USD balance and equity determines the tier. Accounts from
-    $5 through $10 trade one 0.01-lot ticket. Above $10 through $30 they may
-    trade two 0.01-lot tickets. Above $30, only the lot size scales upward;
-    the basket remains capped at two tickets. Below $5, entries are disabled.
+    The lower of USD balance and equity determines the tier. Any positive
+    account balance up to $10 uses one 0.01-lot ticket. Above $10 through $30
+    it may use two 0.01-lot tickets. Above $30, only the lot size scales upward;
+    the basket remains capped at two tickets. There is no application-side
+    margin pre-check: MT5/the broker decides whether the requested order is accepted.
     """
     try:
         balance = float(balance_usd)
@@ -27,7 +28,7 @@ def balance_equity_entry_plan(balance_usd: float, equity_usd: float) -> tuple[fl
     if not isfinite(balance) or not isfinite(equity):
         return 0.0, 0
     capital = min(balance, equity)
-    if capital < 5.0:
+    if capital <= 0.0:
         return 0.0, 0
     if capital <= 10.0:
         return 0.01, 1
@@ -516,18 +517,22 @@ def position_exit_reason(
 
 # Profit handling only. Entry cadence and direction selection remain the
 # existing tick-reactive worker behaviour.
-BASKET_MIN_HOLD_SECONDS = 0.75
-BASKET_REVERSAL_LOSS_EXIT_SECONDS = 0.75
+# Fast 0.75-second micro-spikes remain the aggressive entry trigger. Exits
+# deliberately use a slower confirmed swing so ordinary quote noise does not
+# immediately reverse a newly opened basket.
+BASKET_MIN_HOLD_SECONDS = 8.0
+BASKET_REVERSAL_LOSS_EXIT_SECONDS = 12.0
 BASKET_RECOVERY_REVIEW_SECONDS = 60.0
 BASKET_EARLY_LOSS_EXIT_SECONDS = 12.0
 BASKET_EARLY_LOSS_EXIT_ATR = 0.80
+BASKET_LOSS_REVERSAL_MIN_ADVERSE_ATR = 0.35
 BASKET_HARD_STOP_ATR = 1.25
-BASKET_PROFIT_GIVEBACK_FRACTION = 0.15
-BASKET_PROFIT_LOCK_TRIGGER = 0.10
+BASKET_PROFIT_GIVEBACK_FRACTION = 0.30
+BASKET_PROFIT_LOCK_TRIGGER = 0.20
 
-# Short drift is used only to manage open positions; it never gates entries.
-EXIT_TREND_LOOKBACK_SECONDS = 2.0
-EXIT_TREND_MIN_MOVE_ATR = 0.03
+# This five-second drift is exclusively for exit management, never entry gating.
+EXIT_TREND_LOOKBACK_SECONDS = 5.0
+EXIT_TREND_MIN_MOVE_ATR = 0.10
 
 
 def basket_profit_exit_allowed(
@@ -542,6 +547,23 @@ def basket_profit_exit_allowed(
     return isfinite(net) and isfinite(costs) and isfinite(minimum) and net >= max(costs, minimum)
 
 
+def consecutive_loss_streak(closed_basket_results: Sequence[float]) -> int:
+    """Count consecutive losing completed baskets from newest to oldest."""
+    streak = 0
+    for value in reversed(closed_basket_results):
+        try:
+            net = float(value)
+        except (TypeError, ValueError, OverflowError):
+            break
+        if not isfinite(net):
+            break
+        if net < 0.0:
+            streak += 1
+        else:
+            break
+    return streak
+
+
 def basket_exit_reason(
     side: str,
     age_seconds: float,
@@ -553,13 +575,14 @@ def basket_exit_reason(
     profit_target: float = 0.10,
     confirmed_direction: int = 0,
 ) -> str:
-    """Manage a Gold basket without changing the aggressive entry engine.
+    """Manage aggressive M1 entries with deliberate swing-based exits.
 
-    At 60 seconds, re-evaluate a losing basket; the clock alone never liquidates
-    it. Continue holding while the original direction remains viable. Exit a
-    losing basket only on the ATR hard stop or a confirmed adverse invalidation.
-    Profitable baskets take the full target when reached, but bank the smaller
-    net gain when follow-through fades.
+    The entry engine may react to a 0.75-second price burst. That burst is
+    intentionally NOT reused as an exit trigger. A losing basket gets a
+    minimum recovery window and requires both a meaningful adverse excursion
+    and a sustained opposite price drift. The ATR emergency stop remains the
+    hard software loss boundary. A profitable basket is allowed to develop;
+    it is protected by a cost-aware reversal exit or a trailing giveback rule.
     """
     age = max(0.0, float(age_seconds))
     net = float(net_profit)
@@ -572,71 +595,46 @@ def basket_exit_reason(
     opposite_direction = (
         side_direction != 0 and int(confirmed_direction) == -side_direction
     )
-    recovery_direction = (
-        side_direction != 0 and int(confirmed_direction) == side_direction
-    )
 
-    reversed_signal = reversal_from_scores(
-        normalized_side,
-        buy_score,
-        sell_score,
-        minimum_reversal_score=60,
-        minimum_advantage=8,
-    )
-
-    # Loss protection is independent of the minimum profitable hold.
+    # Emergency protection is independent of the recovery hold.
     if net <= 0.0:
         if adverse >= BASKET_HARD_STOP_ATR:
             return "close_losing_basket_hard_stop"
 
-        # This is a micro-spike scalper, not a hold-the-score trend follower.
-        # If a confirmed opposite M1 spike appears after the brief execution
-        # settling interval, exit the old basket even if it is still slightly
-        # red. The opposite spike can then become the next basket direction.
-        # This is a controlled reversal exit, not a promise that every close
-        # will be profitable.
-        if age >= BASKET_REVERSAL_LOSS_EXIT_SECONDS and opposite_direction:
-            return "close_losing_basket_on_micro_spike_reversal"
-
-        # If no opposite spike has been confirmed, retain the existing ATR and
-        # score-confirmed emergency protections instead of reacting to noise.
+        # A tiny opposite tick is normal noise during a Gold pullback. Only
+        # cut a red basket after it has had time to develop, price has moved
+        # materially against the entry, and the slower swing detector confirms
+        # the opposite direction across its full five-second window.
         if (
-            age >= BASKET_EARLY_LOSS_EXIT_SECONDS
-            and adverse >= BASKET_EARLY_LOSS_EXIT_ATR
+            age >= BASKET_REVERSAL_LOSS_EXIT_SECONDS
+            and adverse >= BASKET_LOSS_REVERSAL_MIN_ADVERSE_ATR
             and opposite_direction
-            and reversed_signal
         ):
-            return "close_losing_basket_on_confirmed_reversal"
-
-        # The 60-second point is a review checkpoint, not a liquidation timer.
-        # Keep managing this basket until a price/score invalidation or hard stop.
+            return "close_losing_basket_on_confirmed_swing_reversal"
         return ""
 
-    # A confirmed opposite micro-spike is the local swing turning signal.
-    # Once the basket has positive net P/L, bank it immediately (the worker
-    # separately verifies closing costs) instead of waiting for the broader
-    # trend score to reverse.
-    if net > 0.0 and opposite_direction:
-        return "secure_basket_profit_on_weak_followthrough"
-
-    # Winning micro-baskets need only a short execution/quote settling interval.
+    # Do not scalp out on an early flicker or a neutral/noisy quote sequence.
     if age < BASKET_MIN_HOLD_SECONDS:
         return ""
 
-    if net >= target and target > 0.0:
+    if target > 0.0 and net >= target:
         return "close_profitable_basket"
 
-    if net >= BASKET_PROFIT_LOCK_TRIGGER:
-        # If short-term drift no longer agrees with the open direction, or
-        # score momentum has reversed, bank the available small net profit.
-        if opposite_direction or int(confirmed_direction) == 0 or reversed_signal:
-            return "secure_basket_profit_on_weak_followthrough"
+    # A winning basket may bank only after a meaningful opposite swing. The
+    # worker separately checks that net profit covers close-side costs and the
+    # minimum profit floor before submitting the close.
+    if net >= BASKET_PROFIT_LOCK_TRIGGER and opposite_direction:
+        return "secure_basket_profit_on_confirmed_swing_reversal"
 
-        if (
-            peak >= BASKET_PROFIT_LOCK_TRIGGER
-            and net <= peak * (1.0 - BASKET_PROFIT_GIVEBACK_FRACTION)
-        ):
-            return "secure_basket_profit_after_giveback"
+    # Trail a meaningful peak, not every tiny floating gain. This allows a
+    # good Gold impulse to continue while still protecting a substantial
+    # portion of the profit already achieved.
+    if (
+        peak >= BASKET_PROFIT_LOCK_TRIGGER
+        and net > 0.0
+        and net <= peak * (1.0 - BASKET_PROFIT_GIVEBACK_FRACTION)
+    ):
+        return "secure_basket_profit_after_giveback"
 
     return ""
 

@@ -115,34 +115,41 @@ class ManagedGoldBasketLifecycleTests(unittest.TestCase):
         )
         self.assertEqual(result, "")
 
-    def test_losing_basket_exits_on_opposite_micro_spike_while_score_still_favours_original_side(self):
+    def test_losing_basket_waits_for_confirmed_swing_after_recovery_window(self):
         reason = basket_exit_reason(
-            "BUY", 0.75, -0.20, 0.0, 78, 40, 0.05, 0.0,
+            "BUY", 12.0, -0.20, 0.0, 78, 40, 0.40, 0.0,
             confirmed_direction=-1,
         )
-        self.assertEqual(reason, "close_losing_basket_on_micro_spike_reversal")
+        self.assertEqual(reason, "close_losing_basket_on_confirmed_swing_reversal")
 
-    def test_basket_waits_until_micro_scalp_settling_window_has_elapsed(self):
+    def test_basket_observes_eight_second_minimum_hold(self):
         early = basket_exit_reason(
-            "SELL", 0.74, 10.0, 10.0, 50, 80, 0.0, 0.10
+            "SELL", 7.99, 10.0, 10.0, 50, 80, 0.0, 0.10
         )
         ready = basket_exit_reason(
-            "SELL", 0.75, 10.0, 10.0, 50, 80, 0.0, 0.10
+            "SELL", 8.0, 10.0, 10.0, 50, 80, 0.0, 0.10
         )
         self.assertEqual(early, "")
         self.assertEqual(ready, "close_profitable_basket")
 
-    def test_small_positive_combined_net_profit_closes_when_followthrough_fades(self):
+    def test_positive_basket_closes_after_confirmed_opposite_swing(self):
         result = basket_exit_reason(
-            "SELL", 3.0, 0.15, 0.20, 55, 60, 0.0, 0.50
+            "SELL", 8.0, 0.25, 0.30, 55, 60, 0.0, 0.50,
+            confirmed_direction=1,
         )
-        self.assertEqual(result, "secure_basket_profit_on_weak_followthrough")
+        self.assertEqual(result, "secure_basket_profit_on_confirmed_swing_reversal")
 
-    def test_positive_basket_closes_on_confirmed_reversal_even_below_target(self):
-        result = basket_exit_reason(
-            "SELL", 3.0, 0.20, 0.40, 80, 50, 0.0, 0.50
+    def test_positive_basket_holds_until_minimum_hold_and_confirmed_price_reversal(self):
+        early = basket_exit_reason(
+            "SELL", 7.0, 0.25, 0.30, 80, 50, 0.0, 0.50,
+            confirmed_direction=1,
         )
-        self.assertEqual(result, "secure_basket_profit_on_weak_followthrough")
+        ready = basket_exit_reason(
+            "SELL", 8.0, 0.25, 0.30, 80, 50, 0.0, 0.50,
+            confirmed_direction=1,
+        )
+        self.assertEqual(early, "")
+        self.assertEqual(ready, "secure_basket_profit_on_confirmed_swing_reversal")
 
     def test_losing_basket_is_not_closed_just_because_sixty_seconds_elapsed(self):
         after_review = basket_exit_reason(
