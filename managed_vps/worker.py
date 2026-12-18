@@ -20,7 +20,7 @@ from .strategy import (
     basket_exit_reason,
     basket_profit_exit_allowed,
     confirmed_spike_entry_direction,
-    direction_from_recent_price_drift,
+    direction_from_micro_spike,
     effective_basket_order_count,
     market_scores,
     direction_from_scores,
@@ -1178,7 +1178,7 @@ class GoldScalperWorker:
             minimum_advantage=5,
         )
         context_direction = score_direction if score_direction else ema_rsi_direction
-        micro_direction = direction_from_recent_price_drift(
+        micro_direction = direction_from_micro_spike(
             list(self.tick_samples),
             now=now,
             lookback_seconds=0.75,
