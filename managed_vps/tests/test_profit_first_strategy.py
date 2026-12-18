@@ -270,10 +270,10 @@ class ProfitFirstExitTests(unittest.TestCase):
         )
         self.assertEqual(reason, "")
 
-    def test_small_positive_basket_waits_until_three_second_minimum_hold(self):
+    def test_small_positive_basket_uses_short_micro_scalp_hold(self):
         early = basket_exit_reason(
             side="BUY",
-            age_seconds=2.99,
+            age_seconds=0.74,
             net_profit=0.15,
             peak_profit=0.15,
             buy_score=70,
@@ -283,7 +283,7 @@ class ProfitFirstExitTests(unittest.TestCase):
         )
         ready = basket_exit_reason(
             side="BUY",
-            age_seconds=3.0,
+            age_seconds=0.75,
             net_profit=0.15,
             peak_profit=0.15,
             buy_score=70,
