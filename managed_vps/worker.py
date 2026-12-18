@@ -270,8 +270,8 @@ class GoldScalperWorker:
                     "stop_reason": self.session_stop_reason,
                 },
                 "message": (
-                    "Basket settings saved. New entries use the configured M1 signal, "
-                    "one-basket limit and selected lot-sizing mode; dynamic exits are active."
+                    "Basket settings saved. New entries use the M1 signal and hard balance/equity "
+                    "lot and ticket tiers; saved app sizing cannot exceed those limits. Dynamic exits are active."
                 ),
             }}
         if action == "start":
@@ -304,8 +304,9 @@ class GoldScalperWorker:
             self.last_error = ""
             self.last_decision = 0.0
             # Evaluate the live market immediately on the Start command. The
-            # unchanged M1/M5 signal, spread, margin and broker checks still
-            # decide whether an order is eligible; never force a blind entry.
+            # unchanged M1/M5 signal and broker checks still decide whether an
+            # order is eligible. App-side spread/margin-reserve vetoes are disabled;
+            # the account-tier lot and ticket caps remain mandatory. Never force a blind entry.
             try:
                 self.step()
             except Exception as exc:
@@ -888,7 +889,7 @@ class GoldScalperWorker:
         hedging_mode = int(getattr(mt5, "ACCOUNT_MARGIN_MODE_RETAIL_HEDGING", 2))
         if int(getattr(account, "margin_mode", -1)) != hedging_mode:
             self.last_error = (
-                "A 5–9 ticket basket requires an MT5 HEDGING account. "
+                "A multi-ticket basket requires an MT5 HEDGING account. "
                 "This account is NETTING/EXCHANGE mode, where same-symbol entries merge into one position."
             )
             return False
