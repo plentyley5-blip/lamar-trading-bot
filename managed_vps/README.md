@@ -122,3 +122,24 @@ The MT5 trading password is sent from the authenticated app to the LM Analyzer b
 - A Windows VPS, terminal installation, DNS hostname and HTTPS endpoint must exist before the app can connect.
 - A native MetaEditor compile / MT5 terminal test and broker-side demo run are still required before enabling the production live gate. The service's live switch must be true in both the LM Analyzer production backend and this connector.
 - The strategy is a rules-based market-scoring engine, not a trained predictive model. It does not guarantee profitable exits or prevent slippage, gaps, broker outages or losses.
+
+
+## Gold scalp entry and exit behaviour
+
+The aggressive entry trigger remains a distinct 0.75-second M1 tick burst and
+can trade either direction independently of the broader M1/M5 score. The same
+fast tick burst is not an exit signal. Exit management uses a separate
+five-second price-drift confirmation, an eight-second minimum hold for
+non-emergency exits, a twelve-second recovery window plus a 0.35 ATR adverse
+excursion before cutting a losing basket on reversal, and a 1.75 ATR emergency
+software stop. Profitable baskets use a 0.20 account-currency profit arm and
+a 30% giveback trail; closes still require the net basket result to cover
+estimated close costs and the minimum profit floor.
+
+The account-tier schedule keeps one 0.01-lot ticket up to $10 and two 0.01-lot
+tickets above $10 through $30. Any positive balance below $5 is assigned the
+one-ticket tier; there is no application-side margin calculation, free-margin
+reserve or spread veto. MT5/the broker remains responsible for accepting or
+rejecting the requested market order. Three consecutive losing completed
+baskets or the configured daily drawdown limit stop new entries until the
+broker-local day resets. Any basket already open continues to be managed.
