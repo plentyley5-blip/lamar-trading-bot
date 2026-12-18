@@ -26,14 +26,21 @@ $files = @(
     'managed_vps/README.md'
 )
 
+# The new loss-control regression test may not exist in older ZIP checkouts.
+$optionalNewFiles = @('tests/test_managed_vps_loss_controls.py')
+$existingFiles = @()
+
 foreach ($file in $files) {
     $destination = Join-Path $root $file
-    if (!(Test-Path -LiteralPath $destination -PathType Leaf)) {
-        throw "Missing project file: $destination"
+    if (Test-Path -LiteralPath $destination -PathType Leaf) {
+        $existingFiles += $file
+    }
+    elseif ($file -notin $optionalNewFiles) {
+        throw "Missing required project file: $destination"
     }
 }
 
-foreach ($file in $files) {
+foreach ($file in $existingFiles) {
     $destination = Join-Path $root $file
     $backupFile = Join-Path $backup $file
     New-Item -ItemType Directory -Force -Path (Split-Path $backupFile) | Out-Null
@@ -81,6 +88,9 @@ catch {
         $backupFile = Join-Path $backup $file
         if (Test-Path -LiteralPath $backupFile -PathType Leaf) {
             Copy-Item -LiteralPath $backupFile -Destination $destination -Force
+        }
+        elseif ($file -notin $existingFiles -and (Test-Path -LiteralPath $destination -PathType Leaf)) {
+            Remove-Item -LiteralPath $destination -Force
         }
     }
     throw
