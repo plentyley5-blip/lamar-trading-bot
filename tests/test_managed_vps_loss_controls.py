@@ -16,6 +16,67 @@ worker_module = importlib.import_module("managed_vps.worker")
 GoldScalperWorker = worker_module.GoldScalperWorker
 
 
+class BrokerStopOrderTests(unittest.TestCase):
+    def test_opening_market_order_carries_broker_stop_loss(self):
+        worker = object.__new__(GoldScalperWorker)
+        worker.symbol = "XAUUSDm"
+        worker._type_filling = Mock(return_value=1)
+
+        tick = SimpleNamespace(ask=2400.10, bid=2400.00)
+        info = SimpleNamespace()
+        accepted = SimpleNamespace(retcode=10009)
+        with (
+            patch.object(worker_module.mt5, "symbol_info_tick", return_value=tick, create=True),
+            patch.object(worker_module.mt5, "symbol_info", return_value=info, create=True),
+            patch.object(worker_module.mt5, "ORDER_TYPE_BUY", 0, create=True),
+            patch.object(worker_module.mt5, "ORDER_TYPE_SELL", 1, create=True),
+            patch.object(worker_module.mt5, "TRADE_ACTION_DEAL", 1, create=True),
+            patch.object(worker_module.mt5, "ORDER_TIME_GTC", 0, create=True),
+            patch.object(worker_module.mt5, "TRADE_RETCODE_INVALID_FILL", 10030, create=True),
+            patch.object(worker_module.mt5, "order_send", return_value=accepted, create=True) as send,
+        ):
+            result = worker._send_market_order(
+                is_buy=True,
+                volume=0.01,
+                comment="LMB:test",
+                stop_loss=2399.10,
+            )
+
+        self.assertIs(result, accepted)
+        request = send.call_args.args[0]
+        self.assertEqual(request["sl"], 2399.10)
+        self.assertNotIn("position", request)
+
+    def test_closing_order_does_not_replace_or_attach_an_opening_stop(self):
+        worker = object.__new__(GoldScalperWorker)
+        worker.symbol = "XAUUSDm"
+        worker._type_filling = Mock(return_value=1)
+
+        tick = SimpleNamespace(ask=2400.10, bid=2400.00)
+        info = SimpleNamespace()
+        accepted = SimpleNamespace(retcode=10009)
+        with (
+            patch.object(worker_module.mt5, "symbol_info_tick", return_value=tick, create=True),
+            patch.object(worker_module.mt5, "symbol_info", return_value=info, create=True),
+            patch.object(worker_module.mt5, "ORDER_TYPE_BUY", 0, create=True),
+            patch.object(worker_module.mt5, "ORDER_TYPE_SELL", 1, create=True),
+            patch.object(worker_module.mt5, "TRADE_ACTION_DEAL", 1, create=True),
+            patch.object(worker_module.mt5, "ORDER_TIME_GTC", 0, create=True),
+            patch.object(worker_module.mt5, "TRADE_RETCODE_INVALID_FILL", 10030, create=True),
+            patch.object(worker_module.mt5, "order_send", return_value=accepted, create=True) as send,
+        ):
+            result = worker._send_market_order(
+                is_buy=False,
+                volume=0.01,
+                position_ticket=123456,
+            )
+
+        self.assertIs(result, accepted)
+        request = send.call_args.args[0]
+        self.assertEqual(request["position"], 123456)
+        self.assertNotIn("sl", request)
+
+
 class GoldScalperLossControlTests(unittest.TestCase):
     def make_worker(self, losing_baskets=0):
         worker = object.__new__(GoldScalperWorker)
