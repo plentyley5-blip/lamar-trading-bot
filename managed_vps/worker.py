@@ -23,6 +23,7 @@ from .strategy import (
     direction_from_micro_spike,
     effective_basket_order_count,
     market_scores,
+    pending_spike_entry_is_current,
     direction_from_scores,
     m1_ema_rsi_momentum_signal,
     within_trading_hours,
@@ -843,6 +844,7 @@ class GoldScalperWorker:
 
             labels = {
                 "close_losing_basket_on_confirmed_reversal": "confirmed adverse momentum reversal; closing the losing basket",
+                "close_losing_basket_on_micro_spike_reversal": "opposite M1 micro-spike confirmed; closing the old basket to trade the new swing",
                 "close_losing_basket_hard_stop": "dynamic ATR emergency protection reached; closing the losing basket",
                 "close_profitable_basket": "dynamic scalp profit condition reached; closing the basket",
                 "secure_basket_profit_on_weak_followthrough": "M1/M5 follow-through weakened; securing available basket profit",
@@ -1217,12 +1219,11 @@ class GoldScalperWorker:
                     self.pending_spike_time = 0.0
 
         # Do not execute a stale reversal after the market has already changed direction.
-        if (
-            self.pending_spike_direction
-            and (
-                now - self.pending_spike_time > 1.5
-                or micro_direction != self.pending_spike_direction
-            )
+        if self.pending_spike_direction and not pending_spike_entry_is_current(
+            pending_direction=self.pending_spike_direction,
+            tick_direction=micro_direction,
+            age_seconds=now - self.pending_spike_time,
+            maximum_age_seconds=1.5,
         ):
             self.pending_spike_direction = 0
             self.pending_spike_time = 0.0
