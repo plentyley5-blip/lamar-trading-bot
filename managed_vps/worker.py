@@ -294,12 +294,6 @@ class GoldScalperWorker:
                 ),
             }}
         if action == "start":
-            self._apply_limits()
-            if self.daily_loss_hit:
-                raise RuntimeError(
-                    self.session_stop_reason
-                    or "The consecutive-loss circuit breaker has been reached; it resets at broker-local midnight."
-                )
             if "live_authorized" in payload:
                 self.live_authorized = bool(payload.get("live_authorized"))
             info = mt5.account_info()
@@ -319,8 +313,12 @@ class GoldScalperWorker:
             if not bool(getattr(info, "trade_expert", True)):
                 raise RuntimeError("The broker account has disabled automated trading.")
 
-            # No application-side daily-loss latch or session-profit conversion
-            # is used to prevent Start. Broker permissions remain authoritative.
+            # A manual Start begins a fresh operator-authorized session.
+            # It clears any previous session's consecutive-loss latch so an
+            # old losing streak cannot reject the user's explicit restart.
+            # The three-loss guard is then counted only within this new session.
+            self.daily_loss_hit = False
+            self.last_risk_check = 0.0
             self.session_target_hit = False
             self.session_active = True
             self.session_started = datetime.now(timezone.utc)
@@ -1096,11 +1094,14 @@ class GoldScalperWorker:
             self.last_risk_check = 0.0
             self.session_stop_reason = ""
 
-    def _consecutive_losing_baskets_today(self) -> int:
-        """Read completed LM basket outcomes from broker history, not per-ticket noise."""
+    def _consecutive_losing_baskets_this_session(self) -> int:
+        """Read completed LM basket outcomes since the current manual Start."""
         now_local = datetime.now()
-        day_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
-        deals = mt5.history_deals_get(day_start, now_local) or []
+        if self.session_started is not None:
+            history_start = datetime.fromtimestamp(self.session_started.timestamp())
+        else:
+            history_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+        deals = mt5.history_deals_get(history_start, now_local) or []
         relevant = [
             deal for deal in deals
             if int(getattr(deal, "magic", -1)) == MAGIC
@@ -1165,14 +1166,14 @@ class GoldScalperWorker:
         # app settings, but it is intentionally NOT used to stop this scalper.
         # Session Start/Stop remains under the user's manual control.
         # MT5/broker margin and stop-out rules remain broker-side.
-        loss_streak = self._consecutive_losing_baskets_today()
+        loss_streak = self._consecutive_losing_baskets_this_session()
         self.last_market_scan["consecutive_losing_baskets"] = loss_streak
         if loss_streak >= MAX_CONSECUTIVE_LOSING_BASKETS:
             self.daily_loss_hit = True
             self.session_active = False
             self.session_stop_reason = (
                 "Consecutive-loss circuit breaker: {} completed losing baskets. "
-                "New entries are stopped until broker-local midnight; open baskets remain managed."
+                "This session is paused; tap Start to begin a new session. Open baskets remain managed."
             ).format(loss_streak)
             self.last_error = self.session_stop_reason
             self.last_market_scan["risk_circuit_breaker"] = "CONSECUTIVE_BASKET_LOSSES"

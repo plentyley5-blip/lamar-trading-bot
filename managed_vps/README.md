@@ -149,5 +149,6 @@ broker-local day resets. Any basket already open continues to be managed.
 The legacy `max_daily_loss_percent` setting is still accepted for compatibility
 with existing LM Analyzer clients, but the managed Gold scalper does not use it
 to stop a trading session or reject the Start command. The separate consecutive
-losing-basket guard remains: three completed losing baskets stop new entries
-until broker-local midnight. Any already-open basket remains under exit management.
+losing-basket guard remains: three completed losing baskets pause the current
+session. Tapping Start manually creates a fresh session and resets the previous
+session's streak baseline; any already-open basket remains under exit management.

@@ -3,7 +3,9 @@ import importlib
 import sys
 import types
 import unittest
-from unittest.mock import Mock
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 # The managed worker only needs the MetaTrader5 bridge when connecting to a
 # terminal. A lightweight module stub lets these control-flow tests run on CI.
@@ -24,7 +26,7 @@ class GoldScalperLossControlTests(unittest.TestCase):
         worker.session_active = True
         worker.session_stop_reason = ""
         worker.last_error = ""
-        worker._consecutive_losing_baskets_today = Mock(return_value=losing_baskets)
+        worker._consecutive_losing_baskets_this_session = Mock(return_value=losing_baskets)
         worker._daily_pnl = Mock(return_value=(-100.0, 100.0))
         return worker
 
@@ -49,6 +51,46 @@ class GoldScalperLossControlTests(unittest.TestCase):
             worker.last_market_scan["risk_circuit_breaker"],
             "CONSECUTIVE_BASKET_LOSSES",
         )
+
+
+    def test_manual_start_clears_previous_loss_latch_and_rearms_the_bot(self):
+        worker = object.__new__(GoldScalperWorker)
+        worker.daily_loss_hit = True
+        worker.last_risk_check = 999.0
+        worker.live_authorized = False
+        worker.session_target_hit = True
+        worker.session_active = False
+        worker.session_started = datetime(2026, 12, 17, tzinfo=timezone.utc)
+        worker.session_stop_reason = "Consecutive-loss circuit breaker: 3 completed losing baskets."
+        worker.last_error = "old loss latch"
+        worker.last_decision = 999.0
+        worker.step = Mock()
+
+        account = SimpleNamespace(
+            trade_mode=1,
+            trade_allowed=True,
+            trade_expert=True,
+        )
+        terminal = SimpleNamespace(
+            connected=True,
+            trade_allowed=True,
+            tradeapi_disabled=False,
+        )
+        with (
+            patch.object(worker_module.mt5, "ACCOUNT_TRADE_MODE_REAL", 2, create=True),
+            patch.object(worker_module.mt5, "account_info", return_value=account, create=True),
+            patch.object(worker_module.mt5, "terminal_info", return_value=terminal, create=True),
+        ):
+            result = worker.command("start", {})
+
+        self.assertTrue(result["ok"])
+        self.assertTrue(worker.session_active)
+        self.assertFalse(worker.daily_loss_hit)
+        self.assertEqual(worker.session_stop_reason, "")
+        self.assertEqual(worker.last_error, "")
+        self.assertEqual(worker.last_risk_check, 0.0)
+        self.assertTrue(worker.session_started > datetime(2026, 12, 17, tzinfo=timezone.utc))
+        worker.step.assert_called_once()
 
 
 if __name__ == "__main__":
