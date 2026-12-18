@@ -12,29 +12,48 @@ from typing import Sequence
 
 
 def balance_equity_entry_plan(balance_usd: float, equity_usd: float) -> tuple[float, int]:
-    """Return (lot size, max open Gold positions) for the lower USD account value.
+    """Return the hard per-ticket lot and basket-order ceiling for account capital.
 
-    Tiers are deliberately stepped and bounded to the user's requested schedule.
-    Above $500 the final tier remains in force until a new schedule is specified.
+    The lower of USD balance and equity determines the tier. Accounts from
+    $5 through $10 trade one 0.01-lot ticket. Above $10 through $30 they may
+    trade two 0.01-lot tickets. Above $30, only the lot size scales upward;
+    the basket remains capped at two tickets. Below $5, entries are disabled.
     """
-    balance = float(balance_usd)
-    equity = float(equity_usd)
+    try:
+        balance = float(balance_usd)
+        equity = float(equity_usd)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0, 0
     if not isfinite(balance) or not isfinite(equity):
         return 0.0, 0
     capital = min(balance, equity)
     if capital < 5.0:
         return 0.0, 0
+    if capital <= 10.0:
+        return 0.01, 1
     if capital <= 30.0:
         return 0.01, 2
     if capital <= 50.0:
-        return 0.02, 3
+        return 0.02, 2
     if capital <= 100.0:
-        return 0.03, 4
+        return 0.03, 2
     if capital <= 300.0:
-        return 0.04, 5
+        return 0.04, 2
     if capital < 400.0:
-        return 0.05, 6
-    return 0.06, 7
+        return 0.05, 2
+    return 0.06, 2
+
+
+def effective_basket_order_count(configured_order_count: int, tier_max_positions: int) -> int:
+    """Apply account-tier limits even when persisted app settings request more orders."""
+    try:
+        configured = int(configured_order_count)
+        tier_limit = int(tier_max_positions)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    if configured < 1 or tier_limit < 1:
+        return 0
+    return min(configured, tier_limit)
 
 def account_tier_slots_used(open_positions: int, open_volume: float, entry_volume: float) -> int:
     """Count occupied account-tier entry slots on both hedging and netting MT5 accounts."""
