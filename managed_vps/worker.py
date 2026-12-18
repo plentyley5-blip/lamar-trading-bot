@@ -21,6 +21,8 @@ from .strategy import (
     basket_profit_exit_allowed,
     confirmed_spike_entry_direction,
     direction_from_micro_spike,
+    direction_from_recent_price_drift,
+    consecutive_loss_streak,
     effective_basket_order_count,
     market_scores,
     pending_spike_entry_is_current,
@@ -33,6 +35,8 @@ MAGIC = 26112701
 DECISION_INTERVAL = 0.25
 REENTRY_COOLDOWN = 0.25
 MAX_SLIPPAGE_POINTS = 25
+RISK_CHECK_INTERVAL = 3.0
+MAX_CONSECUTIVE_LOSING_BASKETS = 3
 
 
 def _as_dict(value: Any) -> dict:
@@ -68,6 +72,7 @@ class GoldScalperWorker:
         self.last_seen_exit_deal_epoch = 0
         self.stopout_cooldown_until = 0.0
         self.last_decision = 0.0
+        self.last_risk_check = 0.0
         self.last_heartbeat = 0.0
         self.previous_bid = 0.0
         self.previous_delta = 0.0
@@ -81,7 +86,7 @@ class GoldScalperWorker:
         # the reversal event to the one-basket-at-a-time rule.
         self.pending_spike_direction = 0
         self.pending_spike_time = 0.0
-        self.exit_price_samples = []
+        self.exit_price_samples = deque(maxlen=64)
         self.peak_profit = {}
         self.peak_basket_profit = {}
         self.entry_commission_cache = {}
@@ -277,7 +282,7 @@ class GoldScalperWorker:
             return {"ok": True, "data": {
                 "saved": True,
                 "risk_config": dict(self.risk),
-                "daily_loss_hit": False,
+                "daily_loss_hit": self.daily_loss_hit,
                 "session": {
                     "status": "active" if self.session_active else "stopped",
                     "active": bool(self.session_active),
@@ -289,6 +294,12 @@ class GoldScalperWorker:
                 ),
             }}
         if action == "start":
+            self._apply_limits()
+            if self.daily_loss_hit:
+                raise RuntimeError(
+                    self.session_stop_reason
+                    or "The daily loss circuit breaker has been reached; it resets at broker-local midnight."
+                )
             if "live_authorized" in payload:
                 self.live_authorized = bool(payload.get("live_authorized"))
             info = mt5.account_info()
@@ -310,7 +321,6 @@ class GoldScalperWorker:
 
             # No application-side daily-loss latch or session-profit conversion
             # is used to prevent Start. Broker permissions remain authoritative.
-            self.daily_loss_hit = False
             self.session_target_hit = False
             self.session_active = True
             self.session_started = datetime.now(timezone.utc)
@@ -490,8 +500,8 @@ class GoldScalperWorker:
         )
         if requested <= 0.0 or tier_max_positions <= 0:
             self.last_error = (
-                "Entry blocked: account balance/equity is below the $5 minimum "
-                "for LM Gold trading."
+                "Entry unavailable: account balance/equity must be positive for the "
+                "minimum broker lot; broker margin acceptance is left to MT5."
             )
             return 0.0, 0
         requested = min(requested, float(self.risk["max_lot"]))
@@ -834,7 +844,7 @@ class GoldScalperWorker:
                 "basket_peak_profit": round(peak, 2),
                 "basket_age_seconds": round(basket_age, 1),
                 "basket_adverse_move_atr": round(adverse_move_atr, 3),
-                "basket_exit_policy": "DYNAMIC_PROFIT_LOCK_FOLLOWTHROUGH_REVERSAL_ATR_GUARD",
+                "basket_exit_policy": "5S_CONFIRMED_SWING_REVERSAL_8S_HOLD_30PCT_PROFIT_TRAIL_1_75ATR_GUARD",
                 "fixed_basket_tp_enabled": False,
                 "fixed_basket_sl_enabled": False,
             })
@@ -844,10 +854,12 @@ class GoldScalperWorker:
 
             labels = {
                 "close_losing_basket_on_confirmed_reversal": "confirmed adverse momentum reversal; closing the losing basket",
-                "close_losing_basket_on_micro_spike_reversal": "opposite M1 micro-spike confirmed; closing the old basket to trade the new swing",
+                "close_losing_basket_on_micro_spike_reversal": "legacy micro-spike reversal exit",
+                "close_losing_basket_on_confirmed_swing_reversal": "five-second adverse swing confirmed after the recovery window; closing the losing basket",
                 "close_losing_basket_hard_stop": "dynamic ATR emergency protection reached; closing the losing basket",
                 "close_profitable_basket": "dynamic scalp profit condition reached; closing the basket",
-                "secure_basket_profit_on_weak_followthrough": "M1/M5 follow-through weakened; securing available basket profit",
+                "secure_basket_profit_on_weak_followthrough": "legacy weak-follow-through exit",
+                "secure_basket_profit_on_confirmed_swing_reversal": "five-second opposite swing confirmed; securing the net basket profit",
                 "secure_basket_profit_after_giveback": "basket gave back its protected profit; securing the remainder",
             }
             reason = labels.get(exit_reason, exit_reason)
@@ -978,7 +990,7 @@ class GoldScalperWorker:
         # accept or reject each order.
 
         reference_balance = float(account.balance)
-        basket_tag = int(time.time()) % 100000000
+        basket_tag = int(time.time() * 1000) % 100000000
         basket_comment = "LMB:{:.2f}:{:08d}".format(reference_balance, basket_tag)[:31]
         filled = 0
         failed = ""
@@ -1081,20 +1093,99 @@ class GoldScalperWorker:
         if current_day.date() != self.day_start.date():
             self.day_start = current_day
             self.daily_loss_hit = False
+            self.last_risk_check = 0.0
             self.session_stop_reason = ""
 
-    def _apply_limits(self):
-        """Publish account margin telemetry without imposing application-side guards."""
-        account = mt5.account_info()
-        if account is not None:
-            margin = float(getattr(account, "margin", 0.0) or 0.0)
-            if margin > 0:
-                margin_level = float(account.equity) / margin * 100.0
-                self.last_market_scan["margin_level_percent"] = round(margin_level, 2)
+    def _consecutive_losing_baskets_today(self) -> int:
+        """Read completed LM basket outcomes from broker history, not per-ticket noise."""
+        now_local = datetime.now()
+        day_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+        deals = mt5.history_deals_get(day_start, now_local) or []
+        relevant = [
+            deal for deal in deals
+            if int(getattr(deal, "magic", -1)) == MAGIC
+            and str(getattr(deal, "symbol", "")) == self.symbol
+        ]
 
-        # Deliberately do not stop the session, flatten baskets, enforce daily
-        # loss limits, or reserve margin. Broker-side margin and stop-out rules
-        # remain the only margin enforcement.
+        entry_code = int(mt5.DEAL_ENTRY_IN)
+        closing_codes = {
+            int(mt5.DEAL_ENTRY_OUT),
+            int(getattr(mt5, "DEAL_ENTRY_OUT_BY", mt5.DEAL_ENTRY_OUT)),
+            int(getattr(mt5, "DEAL_ENTRY_INOUT", -999)),
+        }
+        grouped_positions = {}
+        for deal in relevant:
+            if int(getattr(deal, "entry", -1)) != entry_code:
+                continue
+            comment = str(getattr(deal, "comment", "") or "")
+            if not comment.startswith("LMB:"):
+                continue
+            position_id = int(getattr(deal, "position_id", 0) or 0)
+            if position_id:
+                grouped_positions.setdefault(comment, set()).add(position_id)
+
+        active_ids = {
+            int(getattr(position, "identifier", getattr(position, "ticket", 0)) or 0)
+            for position in self._managed_positions()
+        }
+        completed = []
+        for basket_comment, position_ids in grouped_positions.items():
+            if position_ids & active_ids:
+                continue
+            basket_deals = [
+                deal for deal in relevant
+                if int(getattr(deal, "position_id", 0) or 0) in position_ids
+            ]
+            closing = [
+                deal for deal in basket_deals
+                if int(getattr(deal, "entry", -1)) in closing_codes
+            ]
+            if not closing:
+                continue
+            net = sum(
+                float(getattr(deal, "profit", 0.0) or 0.0)
+                + float(getattr(deal, "commission", 0.0) or 0.0)
+                + float(getattr(deal, "swap", 0.0) or 0.0)
+                for deal in basket_deals
+            )
+            closed_at = max(int(getattr(deal, "time", 0) or 0) for deal in closing)
+            completed.append((closed_at, net))
+
+        completed.sort(key=lambda item: item[0])
+        return consecutive_loss_streak([net for _, net in completed])
+
+    def _apply_limits(self):
+        """Apply only post-loss circuit breakers; never pre-check or reserve margin."""
+        now = time.monotonic()
+        if self.daily_loss_hit or now - self.last_risk_check < RISK_CHECK_INTERVAL:
+            return
+        self.last_risk_check = now
+
+        daily_pnl, starting_balance = self._daily_pnl()
+        loss_percent = float(self.risk.get("max_daily_loss_percent", 0.0) or 0.0)
+        daily_loss_limit = starting_balance * loss_percent / 100.0
+        if starting_balance > 0.0 and daily_loss_limit > 0.0 and daily_pnl <= -daily_loss_limit:
+            self.daily_loss_hit = True
+            self.session_active = False
+            self.session_stop_reason = (
+                "Daily drawdown circuit breaker: {:.2f}% loss reached. New entries are stopped; "
+                "any open basket remains under exit management until broker-local midnight."
+            ).format(loss_percent)
+            self.last_error = self.session_stop_reason
+            self.last_market_scan["risk_circuit_breaker"] = "DAILY_DRAWDOWN"
+            return
+
+        loss_streak = self._consecutive_losing_baskets_today()
+        self.last_market_scan["consecutive_losing_baskets"] = loss_streak
+        if loss_streak >= MAX_CONSECUTIVE_LOSING_BASKETS:
+            self.daily_loss_hit = True
+            self.session_active = False
+            self.session_stop_reason = (
+                "Consecutive-loss circuit breaker: {} completed losing baskets. "
+                "New entries are stopped until broker-local midnight; open baskets remain managed."
+            ).format(loss_streak)
+            self.last_error = self.session_stop_reason
+            self.last_market_scan["risk_circuit_breaker"] = "CONSECUTIVE_BASKET_LOSSES"
 
     def step(self):
         terminal = mt5.terminal_info()
@@ -1118,6 +1209,7 @@ class GoldScalperWorker:
 
         tick_mid = (float(tick.bid) + float(tick.ask)) / 2.0
         self.tick_samples.append((now, tick_mid))
+        self.exit_price_samples.append((now, float(tick.bid)))
 
         m1_raw = mt5.copy_rates_from_pos(self.symbol, mt5.TIMEFRAME_M1, 0, 120)
         if m1_raw is None or len(m1_raw) < 20:
@@ -1191,6 +1283,18 @@ class GoldScalperWorker:
             lookback_seconds=0.75,
             minimum_move=max(point * 2.0, atr * 0.025),
         )
+        # Exits use a separate five-second drift confirmation. A fast entry
+        # spike therefore cannot immediately close a trade on the next flicker.
+        exit_minimum_move = (
+            max(point * 3.0, atr * 0.10)
+            if point > 0.0 and atr > 0.0 else float("inf")
+        )
+        exit_direction = direction_from_recent_price_drift(
+            list(self.exit_price_samples),
+            now=now,
+            lookback_seconds=5.0,
+            minimum_move=exit_minimum_move,
+        )
         spike_event, self.last_spike_direction = confirmed_spike_entry_direction(
             context_direction=context_direction,
             tick_direction=micro_direction,
@@ -1242,6 +1346,7 @@ class GoldScalperWorker:
             "ema_rsi_signal": "BUY" if ema_rsi_direction > 0 else "SELL" if ema_rsi_direction < 0 else "WAIT",
             "context_direction": "BUY" if context_direction > 0 else "SELL" if context_direction < 0 else "NEUTRAL",
             "tick_spike_direction": "BUY" if micro_direction > 0 else "SELL" if micro_direction < 0 else "WAIT",
+            "exit_swing_direction": "BUY" if exit_direction > 0 else "SELL" if exit_direction < 0 else "WAIT",
             "signal": "BUY" if direction > 0 else "SELL" if direction < 0 else "WAIT",
             "m1_signal_bar": signal_bar,
             "spread_price": round(float(tick.ask) - float(tick.bid), 6),
@@ -1269,11 +1374,11 @@ class GoldScalperWorker:
             ),
         }
 
-        # Dynamic exits use the short tick direction, not the slower entry context.
-        # A stalled or reversing spike can therefore release a profitable basket
-        # promptly, while the existing cost-cover and loss-protection rules remain.
+        # Dynamic exits use the slower five-second price swing, never the
+        # 0.75-second entry spike. This lets normal pullbacks breathe while
+        # preserving the independent fast entry engine.
         self._manage_positions(
-            buy_score, sell_score, atr, current_signal=micro_direction
+            buy_score, sell_score, atr, current_signal=exit_direction
         )
         self._apply_limits()
 
