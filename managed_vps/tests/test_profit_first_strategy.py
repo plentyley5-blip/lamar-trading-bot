@@ -9,6 +9,7 @@ from managed_vps.strategy import (
     basket_profit_exit_allowed,
     broker_emergency_stop_price,
     confirmed_spike_entry_direction,
+    risk_limited_volume,
     entry_spread_allowed,
     direction_from_tick_delta,
     direction_from_micro_spike,
@@ -114,6 +115,32 @@ class TickReactiveSignalTests(unittest.TestCase):
     def test_broker_emergency_stop_rejects_invalid_prices_or_atr(self):
         self.assertIsNone(broker_emergency_stop_price("BUY", 0.0, 0.8, 0.01))
         self.assertIsNone(broker_emergency_stop_price("SELL", 2400.0, 0.0, 0.01))
+
+    def test_risk_budget_caps_volume_below_the_balance_tier_ceiling(self):
+        volume = risk_limited_volume(
+            tier_volume=0.05,
+            minimum_volume=0.01,
+            volume_step=0.01,
+            maximum_volume=1.0,
+            per_ticket_risk_budget_usd=1.00,
+            minimum_lot_stop_loss_usd=0.50,
+        )
+        self.assertAlmostEqual(volume, 0.02)
+
+    def test_risk_budget_rejects_minimum_lot_when_it_exceeds_allowed_loss(self):
+        volume = risk_limited_volume(
+            tier_volume=0.01,
+            minimum_volume=0.01,
+            volume_step=0.01,
+            maximum_volume=1.0,
+            per_ticket_risk_budget_usd=0.10,
+            minimum_lot_stop_loss_usd=0.50,
+        )
+        self.assertEqual(volume, 0.0)
+
+    def test_risk_sizing_rejects_invalid_or_unavailable_broker_loss_calculation(self):
+        self.assertEqual(risk_limited_volume(0.1, 0.01, 0.01, 1.0, 0.5, 0.0), 0.0)
+        self.assertEqual(risk_limited_volume(0.1, 0.01, 0.0, 1.0, 0.5, 0.5), 0.0)
 
     def test_micro_spike_detects_a_short_upward_burst(self):
         self.assertEqual(
