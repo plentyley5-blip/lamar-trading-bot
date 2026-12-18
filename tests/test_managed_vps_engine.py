@@ -157,7 +157,7 @@ class ManagedGoldBasketLifecycleTests(unittest.TestCase):
             confirmed_direction=-1,
         )
         hard_stop = basket_exit_reason(
-            "SELL", 75.0, -1.0, 0.0, 80, 50, 1.75, 0.10,
+            "SELL", 75.0, -1.0, 0.0, 80, 50, 1.25, 0.10,
             confirmed_direction=-1,
         )
         self.assertEqual(after_review, "")
