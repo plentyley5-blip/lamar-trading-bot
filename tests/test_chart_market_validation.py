@@ -892,8 +892,11 @@ class ChartMarketValidationTests(unittest.TestCase):
             market_context(),
             "SCALP",
         )
-        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["setup_status"], "WAITING")
+        self.assertEqual(result["order_type"], "WAIT")
         self.assertEqual(result["market_validation_status"], "STRUCTURAL_STOP")
+        self.assertEqual(result["entry"], "")
 
 
     def test_waiting_scalp_rebuilds_ai_stop_that_fails_confirmed_swing_clearance(self):
