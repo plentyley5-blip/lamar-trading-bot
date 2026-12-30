@@ -838,6 +838,36 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(checked["entry"], "")
         self.assertEqual(checked["stop_loss"], "")
 
+    def test_waiting_scalp_rebuilds_oversized_ai_stop_from_verified_15m_structure(self):
+        result = buy_result(
+            setup_status="WAITING",
+            order_type="WAIT",
+            entry_price=1.1000,
+            stop_price=1.0968,
+            take_profit_1_price=1.1048,
+            take_profit_2_price=1.1080,
+            entry="1.1000",
+            stop_loss="1.0968",
+            take_profit_1="1.1048",
+            take_profit_2="1.1080",
+            risk_reward="1:1.5",
+        )
+
+        checked = validate_chart_analysis(result, market_context(), "SCALP")
+
+        self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["setup_status"], "WAITING")
+        self.assertEqual(checked["order_type"], "WAIT")
+        self.assertEqual(checked["market_validation_status"], "PASSED")
+        self.assertAlmostEqual(checked["entry_price"], 1.0995)
+        self.assertAlmostEqual(checked["stop_price"], 1.09865)
+        self.assertAlmostEqual(checked["take_profit_1_price"], 1.10086)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.1012)
+        self.assertTrue(all(checked[key] for key in (
+            "entry", "stop_loss", "take_profit_1", "take_profit_2", "risk_reward"
+        )))
+        self.assertTrue(any("REBUILT AFTER VOLATILITY CHECK" in item for item in checked["warnings"]))
+
     def test_sell_direction_survives_structural_stop_rejection_without_levels(self):
         data = market_context()
         data["timeframes"]["4H"]["trend"] = "BEARISH"
