@@ -296,6 +296,47 @@ class ChartAnalysisDecisionTests(unittest.TestCase):
         self.assertEqual(result["duration"], "Approximately 3–5 trading days")
         self.assertIn("Trade horizon: SWING", result["data_analysis"])
 
+    def test_complete_valid_plan_recovers_contradictory_no_setup_for_all_focuses(self):
+        for focus in ("SCALP", "DAY TRADE", "SWING"):
+            with self.subTest(focus=focus):
+                result = self.parse(self.make_result(
+                    signal="NO TRADE",
+                    setup_status="NO_SETUP",
+                    order_type="NONE",
+                    duration="Approximately 45–90 minutes to TP1",
+                ), focus=focus)
+                self.assertEqual(result["signal"], "BUY")
+                self.assertEqual(result["setup_status"], "WAITING")
+                self.assertEqual(result["order_type"], "WAIT")
+                self.assertEqual(result["entry"], "1.08")
+                self.assertEqual(result["risk_reward"], "1:2")
+                self.assertTrue(any(
+                    "DECISION CONSISTENCY RECOVERY" in item
+                    for item in result["warnings"]
+                ))
+
+    def test_contradictory_no_setup_is_not_recovered_when_price_geometry_fails(self):
+        result = self.parse(self.make_result(
+            signal="NO TRADE",
+            setup_status="NO_SETUP",
+            order_type="NONE",
+            stop_price=1.0830,
+            stop_loss="1.0830",
+        ))
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["setup_status"], "NO_SETUP")
+        self.assertEqual(result["entry"], "")
+
+    def test_contradictory_no_setup_is_not_recovered_for_unusable_chart(self):
+        result = self.parse(self.make_result(
+            signal="NO TRADE",
+            setup_status="NO_SETUP",
+            order_type="NONE",
+            chart_quality_status="UNUSABLE",
+        ))
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["setup_status"], "INVALID")
+
     def test_no_trade_never_keeps_an_executable_order(self):
         result = self.parse(self.make_result(
             signal="NO TRADE",
