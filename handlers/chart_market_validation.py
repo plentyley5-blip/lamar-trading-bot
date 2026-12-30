@@ -1641,7 +1641,7 @@ def validate_chart_analysis(result, market_context, trade_focus):
         # whole plan from the verified 15M pullback pivot rather than throwing
         # away a valid directional setup or silently widening a live trade.
         rebuilt = False
-        if trade_focus == "SCALP":
+        if trade_focus == "SCALP" and setup == "WAITING" and order_type == "WAIT":
             _clear_levels(result)
             rebuilt = _derive_waiting_reference_levels(
                 result, signal, current, swing, execution_atr, max_pending_distance
