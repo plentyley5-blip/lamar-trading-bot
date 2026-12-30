@@ -2455,7 +2455,10 @@ def parse_completed_response(
             else ""
         )
         directional_read = signal if signal in {"BUY", "SELL"} else idea_direction
-        if directional_read:
+        no_exact_price_plan = all(value <= 0 for value in (
+            entry_price, stop_price, tp1_price, tp2_price
+        ))
+        if directional_read and no_exact_price_plan:
             signal = directional_read
             setup_status = "WAITING"
             order_type = "WAIT"
