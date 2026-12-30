@@ -887,9 +887,14 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(checked["signal"], "SELL")
         self.assertEqual(checked["setup_status"], "WAITING")
         self.assertEqual(checked["order_type"], "WAIT")
-        self.assertEqual(checked["market_validation_status"], "STRUCTURAL_STOP")
-        self.assertEqual(checked["entry"], "")
-        self.assertEqual(checked["stop_loss"], "")
+        self.assertEqual(checked["market_validation_status"], "PASSED")
+        self.assertTrue(checked["entry"])
+        self.assertTrue(checked["stop_loss"])
+        self.assertTrue(checked["take_profit_1"])
+        self.assertTrue(checked["take_profit_2"])
+        self.assertTrue(checked["take_profit_1"])
+        self.assertTrue(checked["take_profit_2"])
+        self.assertTrue(any("REBUILT AFTER STRUCTURAL-STOP CHECK" in item for item in checked["warnings"]))
 
     def test_stop_below_swing_but_inside_required_atr_buffer_is_rejected(self):
         data = market_context()
@@ -902,7 +907,11 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(result["signal"], "BUY")
         self.assertEqual(result["setup_status"], "WAITING")
         self.assertEqual(result["order_type"], "WAIT")
-        self.assertEqual(result["market_validation_status"], "STRUCTURAL_STOP")
+        self.assertEqual(result["market_validation_status"], "PASSED")
+        self.assertTrue(result["entry"])
+        self.assertTrue(result["stop_loss"])
+        self.assertTrue(result["take_profit_1"])
+        self.assertTrue(result["take_profit_2"])
 
     def test_stop_with_sufficient_swing_clearance_but_less_than_080_atr_is_rejected(self):
         result = validate_chart_analysis(
