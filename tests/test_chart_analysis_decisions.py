@@ -315,6 +315,61 @@ class ChartAnalysisDecisionTests(unittest.TestCase):
                     for item in result["warnings"]
                 ))
 
+    def test_directional_signal_is_retained_when_no_setup_has_no_exact_prices(self):
+        result = self.parse(self.make_result(
+            signal="BUY",
+            setup_status="NO_SETUP",
+            order_type="NONE",
+            entry_price=0,
+            stop_price=0,
+            take_profit_1_price=0,
+            take_profit_2_price=0,
+            entry="",
+            stop_loss="",
+            take_profit_1="",
+            take_profit_2="",
+        ))
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["setup_status"], "WAITING")
+        self.assertEqual(result["order_type"], "WAIT")
+        self.assertEqual(result["entry"], "")
+        self.assertEqual(result["stop_loss"], "")
+        self.assertEqual(result["take_profit_1"], "")
+        self.assertEqual(result["take_profit_2"], "")
+        self.assertTrue(any("DIRECTIONAL SETUP RETAINED" in item for item in result["warnings"]))
+
+    def test_explicit_buy_trade_idea_recovers_direction_from_no_trade_label(self):
+        result = self.parse(self.make_result(
+            signal="NO TRADE",
+            setup_status="NO_SETUP",
+            order_type="NONE",
+            trade_idea="Buy the confirmed 15M support retest; wait for candle close.",
+            entry_price=0,
+            stop_price=0,
+            take_profit_1_price=0,
+            take_profit_2_price=0,
+        ))
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["setup_status"], "WAITING")
+        self.assertEqual(result["order_type"], "WAIT")
+        self.assertEqual(result["entry"], "")
+        self.assertTrue(any("DIRECTIONAL SETUP RETAINED" in item for item in result["warnings"]))
+
+    def test_explicit_sell_trade_idea_recovers_direction_from_no_trade_label(self):
+        result = self.parse(self.make_result(
+            signal="NO TRADE",
+            setup_status="NO_SETUP",
+            order_type="NONE",
+            trade_idea="SELL: wait for a rejection at resistance.",
+            entry_price=0,
+            stop_price=0,
+            take_profit_1_price=0,
+            take_profit_2_price=0,
+        ))
+        self.assertEqual(result["signal"], "SELL")
+        self.assertEqual(result["setup_status"], "WAITING")
+        self.assertEqual(result["order_type"], "WAIT")
+
     def test_contradictory_no_setup_is_not_recovered_when_price_geometry_fails(self):
         result = self.parse(self.make_result(
             signal="NO TRADE",
