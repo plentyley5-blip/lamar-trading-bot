@@ -526,6 +526,7 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(incomplete["take_profit_1"], "")
         self.assertEqual(incomplete["risk_reward"], "")
         self.assertTrue(any("DIRECTIONAL SETUP RETAINED" in x for x in incomplete["warnings"]))
+        self.assertEqual(incomplete["market_validation_status"], "WAITING_LEVELS_UNAVAILABLE")
 
 
     def test_reward_to_risk_materially_below_150_still_fails(self):
