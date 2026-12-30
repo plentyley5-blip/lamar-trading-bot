@@ -1105,9 +1105,11 @@ def _withhold_pending_entry(
 
 
 def ensure_waiting_plan_complete(result, trade_focus=None):
-    """Final response guard: no directional WAITING result can have blank price fields.
+    """Keep a valid directional WAITING read visible without inventing prices.
 
-    Called after both market validation and saved-plan reconciliation.
+    This runs after market validation and saved-plan reconciliation. A WAITING
+    idea is not an order. Missing exact levels must not erase the BUY/SELL
+    direction; only complete but invalid price geometry/R:R is rejected here.
     """
     if not isinstance(result, dict):
         return result
@@ -1129,14 +1131,51 @@ def ensure_waiting_plan_complete(result, trade_focus=None):
             target2 = entry + (target2_r * risk if side == "BUY" else -target2_r * risk)
 
     complete = None not in (entry, stop, target, target2)
-    geometry = bool(
-        complete and (
-            (side == "BUY" and stop < entry < target < target2)
-            or (side == "SELL" and target2 < target < entry < stop)
+    if not complete:
+        # Preserve only levels that were actually supplied and parsed. Never
+        # manufacture a stop/target to make the result look like a trade.
+        for display_key, value in (
+            ("entry", entry),
+            ("stop_loss", stop),
+            ("take_profit_1", target),
+            ("take_profit_2", target2),
+        ):
+            result[display_key] = format(value, ".10g") if value is not None else ""
+        result["entry_price"] = entry if entry is not None else 0.0
+        result["stop_price"] = stop if stop is not None else 0.0
+        result["take_profit_1_price"] = target if target is not None else 0.0
+        result["take_profit_2_price"] = target2 if target2 is not None else 0.0
+        result["risk_reward"] = ""
+        result["setup_status"] = "WAITING"
+        result["order_type"] = "WAIT"
+        warnings = result.get("warnings")
+        if not isinstance(warnings, list):
+            warnings = []
+        note = (
+            "DIRECTIONAL SETUP RETAINED — exact entry/stop/target levels could not "
+            "all be independently verified. This is a BUY/SELL watch idea only, "
+            "NOT an order. Wait for fresh chart evidence and a complete validated plan."
         )
+        if note not in warnings:
+            warnings.append(note)
+        result["warnings"] = warnings
+        result["market_validation_status"] = (
+            result.get("market_validation_status") or "WAITING_LEVELS_UNAVAILABLE"
+        )
+        reasons = result.get("market_validation_reasons")
+        if not isinstance(reasons, list):
+            reasons = []
+        if note not in reasons:
+            reasons.append(note)
+        result["market_validation_reasons"] = reasons
+        return result
+
+    geometry = (
+        (side == "BUY" and stop < entry < target < target2)
+        or (side == "SELL" and target2 < target < entry < stop)
     )
-    risk = abs(entry - stop) if complete else 0.0
-    reward = abs(target - entry) if complete else 0.0
+    risk = abs(entry - stop)
+    reward = abs(target - entry)
     ratio = reward / risk if risk > 0 else 0.0
 
     if (
@@ -1145,8 +1184,8 @@ def ensure_waiting_plan_complete(result, trade_focus=None):
     ):
         return _reject(
             result,
-            "A WAITING directional result was incomplete: exact entry, stop-loss, TP1, TP2 and minimum 1.50R TP1 could not all be verified. No incomplete BUY/SELL result is published as a waiting trade.",
-            "WAITING_PLAN_INCOMPLETE",
+            "A complete WAITING price plan failed exact price geometry or the minimum 1.50R TP1 requirement.",
+            "WAITING_PLAN_INVALID",
         )
 
     for display_key, value in (
