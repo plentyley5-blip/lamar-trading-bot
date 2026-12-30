@@ -446,9 +446,25 @@ def _clear_levels(result):
 
 
 def _reject(result, reason, status="REJECTED"):
-    result["signal"] = "NO TRADE"
-    result["setup_status"] = "NO_SETUP"
-    result["order_type"] = "NONE"
+    # Separate directional structure from the validity of its proposed prices.
+    # A structurally invalid stop, insufficient R:R, or volatility-distance
+    # failure must block the plan, but must not erase a clearly identified
+    # BUY/SELL bias. Return WAITING with no levels and no executable order.
+    direction = str(result.get("signal") or "").strip().upper()
+    preserve_direction = direction in {"BUY", "SELL"} and status in {
+        "STRUCTURAL_STOP",
+        "VOLATILITY_RISK",
+        "POOR_RISK_REWARD",
+        "SCALP_TP2_WINDOW_EXCEEDED",
+    }
+    if preserve_direction:
+        result["signal"] = direction
+        result["setup_status"] = "WAITING"
+        result["order_type"] = "WAIT"
+    else:
+        result["signal"] = "NO TRADE"
+        result["setup_status"] = "NO_SETUP"
+        result["order_type"] = "NONE"
     _clear_levels(result)
     warnings = result.get("warnings")
     if not isinstance(warnings, list):
@@ -456,6 +472,15 @@ def _reject(result, reason, status="REJECTED"):
     warning = "INDEPENDENT MARKET VALIDATION — {}: {}".format(status, reason)
     if warning not in warnings:
         warnings.append(warning)
+    if preserve_direction:
+        directional_note = (
+            "DIRECTIONAL SETUP RETAINED — {} bias remains visible, but the proposed "
+            "price plan failed independent risk validation. This is WAITING, not an "
+            "order. Entry, stop-loss and targets are withheld; do not place a trade "
+            "until a new exact plan passes every check.".format(direction)
+        )
+        if directional_note not in warnings:
+            warnings.append(directional_note)
     result["warnings"] = warnings
     result["market_validation_status"] = status
     result["market_validation_reasons"] = [reason]
