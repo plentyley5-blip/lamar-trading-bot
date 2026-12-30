@@ -1203,6 +1203,68 @@ def ensure_waiting_plan_complete(result, trade_focus=None):
     return result
 
 
+def _recover_direction_from_consistent_evidence(result, market_context, trade_focus):
+    """Recover a missing direction only when AI narrative and candle trends agree."""
+    if not isinstance(result, dict) or not isinstance(market_context, dict):
+        return False
+    if str(result.get("signal") or "").upper() != "NO TRADE":
+        return False
+    if str(result.get("setup_status") or "").upper() not in {"NO_SETUP", "INVALID"}:
+        return False
+    if str(market_context.get("status") or "").upper() not in {"READY", "CANDLES_READY"}:
+        return False
+    frames = market_context.get("timeframes") or {}
+    frame_4h = frames.get("4H") or {}
+    frame_15m = frames.get("15M") or {}
+    trend_4h = str(frame_4h.get("trend") or "").upper()
+    trend_15m = str(frame_15m.get("trend") or "").upper()
+    focus = str(trade_focus or "DAY TRADE").upper()
+    required_trend = trend_4h if focus == "SWING" else trend_15m
+    if required_trend not in {"BULLISH", "BEARISH"}:
+        return False
+    if focus == "DAY TRADE" and trend_4h not in {required_trend, "RANGE"}:
+        return False
+    if focus == "SCALP" and trend_4h not in {required_trend, "RANGE"}:
+        return False
+    narrative = " ".join(str(result.get(key) or "") for key in (
+        "explanation", "data_analysis", "trade_idea", "trend",
+        "higher_timeframe_context", "lower_timeframe_confirmation"
+    ))
+    patterns = result.get("chart_patterns")
+    if isinstance(patterns, list):
+        narrative += " " + " ".join(str(item) for item in patterns)
+    narrative = narrative.lower()
+    if required_trend == "BEARISH":
+        explicit = ("bearish continuation" in narrative or
+                    "bearish breakdown" in narrative or
+                    ("breakdown" in narrative and "bearish" in narrative) or
+                    "bearish displacement" in narrative)
+        side = "SELL"
+    else:
+        explicit = ("bullish continuation" in narrative or
+                    "bullish breakout" in narrative or
+                    ("breakout" in narrative and "bullish" in narrative) or
+                    "bullish displacement" in narrative)
+        side = "BUY"
+    if not explicit:
+        return False
+    result["signal"] = side
+    result["setup_status"] = "WAITING"
+    result["order_type"] = "WAIT"
+    warnings = result.get("warnings")
+    if not isinstance(warnings, list):
+        warnings = []
+    note = ("DIRECTIONAL DECISION RECOVERED FROM CONSISTENT EVIDENCE — AI narrative "
+            "identified a specific " + side + " continuation setup and independent "
+            + ("4H" if focus == "SWING" else "15M")
+            + " completed-candle trend agrees. Conditional levels will be derived "
+            "from verified candle pivots and must pass full market validation. "
+            "This is not an order.")
+    if note not in warnings:
+        warnings.append(note)
+    result["warnings"] = warnings
+    return True
+
 def validate_chart_analysis(result, market_context, trade_focus):
     """Hard-check trade geometry, recency, volatility and independently observed trend."""
     if not isinstance(result, dict):
@@ -1211,6 +1273,7 @@ def validate_chart_analysis(result, market_context, trade_focus):
         return _reject(result, "Market reference data was not supplied.", "UNAVAILABLE")
 
     data_status = str(market_context.get("status") or "").upper()
+    _recover_direction_from_consistent_evidence(result, market_context, trade_focus)
     result["market_data_provider"] = str(market_context.get("provider") or "Unavailable")
     result["market_data_as_of"] = str(market_context.get("as_of") or "")
     result["market_data_status"] = data_status
