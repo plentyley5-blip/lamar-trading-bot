@@ -2,6 +2,10 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
     {
+      "source": "/",
+      "destination": "/api/router?route=website_paused"
+    },
+    {
       "source": "/api/chart_ai",
       "destination": "/api/router?route=chart_ai"
     },
