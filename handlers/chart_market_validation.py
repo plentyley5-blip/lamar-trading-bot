@@ -1712,13 +1712,66 @@ def validate_chart_analysis(result, market_context, trade_focus):
             return _reject(result, reason, "STRUCTURAL_STOP")
 
     if risk < min_stop_distance or risk > max_stop_distance:
-        return _reject(
-            result,
-            "Stop distance is {:.2f} ATR14; it must be between {:.2f} and 3.00 ATR14 for this trade horizon.".format(
-                risk / execution_atr, _MIN_STOP_ATR
-            ),
-            "VOLATILITY_RISK",
-        )
+        # A WAITING scalp is a conditional plan, so an oversized AI stop must
+        # not erase an otherwise valid direction when verified 15M structure
+        # can produce a tighter, still-structural retest plan. Never resize a
+        # READY/MARKET trade and never widen a stop to force a pass.
+        rebuilt_for_volatility = False
+        if trade_focus == "SCALP" and setup == "WAITING" and order_type == "WAIT":
+            _clear_levels(result)
+            rebuilt_for_volatility = _derive_waiting_reference_levels(
+                result, signal, current, swing, execution_atr, max_pending_distance
+            )
+            if rebuilt_for_volatility:
+                rebuilt_entry = _price(result.get("entry_price"))
+                rebuilt_stop = _price(result.get("stop_price"))
+                rebuilt_target = _price(result.get("take_profit_1_price"))
+                rebuilt_target2 = _price(result.get("take_profit_2_price"))
+                rebuilt_geometry = (
+                    None not in (rebuilt_entry, rebuilt_stop, rebuilt_target, rebuilt_target2)
+                    and (
+                        (signal == "BUY" and rebuilt_stop < rebuilt_entry < rebuilt_target < rebuilt_target2)
+                        or (signal == "SELL" and rebuilt_target2 < rebuilt_target < rebuilt_entry < rebuilt_stop)
+                    )
+                )
+                rebuilt_risk = abs(rebuilt_entry - rebuilt_stop) if rebuilt_geometry else 0.0
+                rebuilt_reward = abs(rebuilt_target - rebuilt_entry) if rebuilt_geometry else 0.0
+                rebuilt_ratio = rebuilt_reward / rebuilt_risk if rebuilt_risk > 0 else 0.0
+                rebuilt_target2, rebuilt_tp2_ok = _cap_scalp_tp2(
+                    result, signal, trade_focus, rebuilt_entry, rebuilt_stop,
+                    rebuilt_target, rebuilt_target2
+                ) if rebuilt_geometry else (None, False)
+                rebuilt_for_volatility = bool(
+                    rebuilt_geometry and rebuilt_tp2_ok
+                    and min_stop_distance <= rebuilt_risk <= max_stop_distance
+                    and rebuilt_ratio + _REWARD_RISK_EPSILON >= _MIN_REWARD_RISK
+                )
+                if rebuilt_for_volatility:
+                    entry, stop, target, target2 = (
+                        rebuilt_entry, rebuilt_stop, rebuilt_target, rebuilt_target2
+                    )
+                    risk, reward, ratio = rebuilt_risk, rebuilt_reward, rebuilt_ratio
+                    warnings = result.get("warnings")
+                    if not isinstance(warnings, list):
+                        warnings = []
+                    note = (
+                        "WAITING SCALP LEVELS REBUILT AFTER VOLATILITY CHECK — the original "
+                        "AI stop exceeded the scalp risk limit. Entry and stop were recalculated "
+                        "from verified completed 15M structure; the replacement passed the "
+                        "0.80–3.00 ATR stop range and minimum 1.50R TP1 check. This is a "
+                        "conditional plan only, not an order."
+                    )
+                    if note not in warnings:
+                        warnings.append(note)
+                    result["warnings"] = warnings
+        if not rebuilt_for_volatility:
+            return _reject(
+                result,
+                "Stop distance is {:.2f} ATR14; it must be between {:.2f} and 3.00 ATR14 for this trade horizon.".format(
+                    risk / execution_atr, _MIN_STOP_ATR
+                ),
+                "VOLATILITY_RISK",
+            )
     if ratio + _REWARD_RISK_EPSILON < _MIN_REWARD_RISK:
         return _reject(
             result,
