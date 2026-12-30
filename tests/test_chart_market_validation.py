@@ -840,8 +840,19 @@ class ChartMarketValidationTests(unittest.TestCase):
 
     def test_sell_direction_survives_structural_stop_rejection_without_levels(self):
         data = market_context()
+        data["timeframes"]["4H"]["trend"] = "BEARISH"
+        data["timeframes"]["15M"]["trend"] = "BEARISH"
         data["timeframes"]["15M"]["recent_swing_high"] = {"price": 1.1010}
-        result = sell_result(stop_price=1.1009, stop_loss="1.1009")
+        result = buy_result(
+            signal="SELL",
+            entry_price=1.1000,
+            stop_price=1.1009,
+            take_profit_1_price=1.0985,
+            take_profit_2_price=1.0970,
+            stop_loss="1.1009",
+            take_profit_1="1.0985",
+            take_profit_2="1.0970",
+        )
         checked = validate_chart_analysis(result, data, "SCALP")
         self.assertEqual(checked["signal"], "SELL")
         self.assertEqual(checked["setup_status"], "WAITING")
