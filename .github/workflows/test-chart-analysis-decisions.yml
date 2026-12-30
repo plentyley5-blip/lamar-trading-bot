@@ -1,6 +1,14 @@
 name: LM chart analysis decision tests
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - "analysis_common.py"
+      - "handlers/analysis_worker.py"
+      - "tests/test_chart_analysis_decisions.py"
+      - ".github/workflows/test-chart-analysis-decisions.yml"
   pull_request:
     branches:
       - main
