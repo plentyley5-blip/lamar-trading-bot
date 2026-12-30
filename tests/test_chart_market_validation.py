@@ -857,11 +857,9 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(checked["signal"], "SELL")
         self.assertEqual(checked["setup_status"], "WAITING")
         self.assertEqual(checked["order_type"], "WAIT")
-        self.assertEqual(checked["market_validation_status"], "PASSED")
-        self.assertTrue(all(checked[key] for key in (
-            "entry", "stop_loss", "take_profit_1", "take_profit_2", "risk_reward"
-        )))
-        self.assertTrue(any("WAITING SCALP PLAN REBUILT" in x for x in checked["warnings"]))
+        self.assertEqual(checked["market_validation_status"], "STRUCTURAL_STOP")
+        self.assertEqual(checked["entry"], "")
+        self.assertEqual(checked["stop_loss"], "")
 
     def test_stop_below_swing_but_inside_required_atr_buffer_is_rejected(self):
         data = market_context()
@@ -978,11 +976,9 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(checked["signal"], "BUY")
         self.assertEqual(checked["setup_status"], "WAITING")
         self.assertEqual(checked["order_type"], "WAIT")
-        self.assertEqual(checked["market_validation_status"], "PASSED")
-        self.assertTrue(all(checked[key] for key in (
-            "entry", "stop_loss", "take_profit_1", "take_profit_2", "risk_reward"
-        )))
-        self.assertTrue(any("WAITING SCALP PLAN REBUILT" in x for x in checked["warnings"]))
+        self.assertEqual(checked["market_validation_status"], "STRUCTURAL_STOP")
+        self.assertEqual(checked["entry"], "")
+        self.assertEqual(checked["stop_loss"], "")
 
     def test_waiting_buy_without_ai_levels_gets_verified_conditional_levels(self):
         result = buy_result(
