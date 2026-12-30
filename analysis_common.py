@@ -2441,6 +2441,42 @@ def parse_completed_response(
                 if recovery_note not in warnings:
                     warnings.append(recovery_note)
 
+    # Keep an explicitly identified directional read separate from order
+    # readiness. Gemini can correctly describe a BUY/SELL setup in trade_idea
+    # while returning NO_SETUP/NO TRADE because it cannot defend every exact
+    # price field. That is a directional WAITING result, not proof that no
+    # direction exists. Never manufacture entry, SL or targets in this path.
+    if setup_status in {"INVALID", "NO_SETUP"} and chart_quality_status != "UNUSABLE":
+        idea_text = _clean_string(result.get("trade_idea")).strip()
+        idea_upper = idea_text.upper()
+        idea_direction = (
+            "BUY" if idea_upper.startswith(("BUY ", "BUY:", "BUY—", "BUY-"))
+            else "SELL" if idea_upper.startswith(("SELL ", "SELL:", "SELL—", "SELL-"))
+            else ""
+        )
+        directional_read = signal if signal in {"BUY", "SELL"} else idea_direction
+        if directional_read:
+            signal = directional_read
+            setup_status = "WAITING"
+            order_type = "WAIT"
+            # Incomplete or internally inconsistent price geometry is not an
+            # executable plan. Preserve the side only and leave every level blank.
+            entry_price = stop_price = tp1_price = tp2_price = 0.0
+            result["entry"] = ""
+            result["stop_loss"] = ""
+            result["take_profit_1"] = ""
+            result["take_profit_2"] = ""
+            result["risk_reward"] = ""
+            directional_note = (
+                "DIRECTIONAL SETUP RETAINED — the chart analysis identifies a "
+                + directional_read
+                + " bias, but the exact price plan did not pass completeness checks. "
+                "This is WAITING, not an order. Entry, stop-loss and targets are "
+                "withheld rather than guessed; confirm exact levels on the live chart."
+            )
+            if directional_note not in warnings:
+                warnings.append(directional_note)
+
     if setup_status in {"INVALID", "NO_SETUP"}:
         order_type = "NONE"
         signal = "NO TRADE"
