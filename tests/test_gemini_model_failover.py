@@ -168,9 +168,12 @@ class GeminiModelFailoverTests(unittest.TestCase):
         self.assertEqual(json.loads(stale_request.data.decode("utf-8"))["model"], "gpt-5-mini")
         self.assertEqual(json.loads(working_request.data.decode("utf-8"))["model"], "gpt-6.1-terra")
 
-    def test_gemini_provider_quota_error_skips_remaining_gemini_models(self):
-        openai_payload = {
-            "choices": [{"message": {"content": json.dumps({"signal": "NO TRADE"})}}]
+    def test_gemini_model_specific_quota_error_continues_to_next_model(self):
+        gemini_payload = {
+            "candidates": [{
+                "content": {"parts": [{"text": json.dumps({"signal": "BUY"})}]
+                }
+            }]
         }
         with patch.dict(os.environ, {
             "GEMINI_API_KEY": "test-gemini-key",
@@ -184,23 +187,23 @@ class GeminiModelFailoverTests(unittest.TestCase):
                         _http_error(503, "overloaded"),
                         _http_error(503, "overloaded"),
                         _http_error(429, "You exceeded your current quota. Check billing details."),
-                        _Response(openai_payload),
+                        _Response(gemini_payload),
                     ],
                 ) as mocked:
                     result = self._call()
 
         self.assertEqual(
             result["candidates"][0]["content"]["parts"][0]["text"],
-            openai_payload["choices"][0]["message"]["content"],
+            gemini_payload["candidates"][0]["content"]["parts"][0]["text"],
         )
         self.assertEqual(mocked.call_count, 4)
         self.assertIn(
             "gemini-3.1-flash-lite:generateContent",
             mocked.call_args_list[2].args[0].full_url,
         )
-        self.assertEqual(
+        self.assertIn(
+            "gemini-3.8-flash:generateContent",
             mocked.call_args_list[3].args[0].full_url,
-            "https://api.openai.com/v1/chat/completions",
         )
 
     def test_openai_fallback_works_when_gemini_key_is_missing(self):
