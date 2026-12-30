@@ -1724,11 +1724,11 @@ def create_background_response(
             if model and model not in model_chain:
                 model_chain.append(model)
 
-    # Gemini model rotation is useful for model-specific overloads, but all
-    # Gemini models still share one provider and one credential/quota.
+    # Gemini free-tier request/token quotas are enforced per model. A 429
+    # from one model must not prevent trying another configured model that may
+    # still have independent free-tier capacity under the same project/key.
     if key:
         gemini_network_timed_out = False
-        gemini_quota_exhausted = False
         for model_index, model in enumerate(model_chain):
             model_url = GEMINI_API_BASE + model + ":generateContent"
             request = urllib.request.Request(
@@ -1773,8 +1773,14 @@ def create_background_response(
                         for marker in ("quota", "billing", "resource exhausted", "limit exceeded")
                     )
                     if quota_exhausted:
-                        failures.append("Gemini account quota is exhausted; stopping model rotation and preserving time for the independent OpenAI provider.")
-                        gemini_quota_exhausted = True
+                        failures.append(
+                            "Gemini {} appears to have reached a model-specific quota; "
+                            "continuing to the next configured Gemini model because free-tier "
+                            "quotas can differ by model.".format(model)
+                        )
+                        # Do not stop model rotation on a generic quota 429.
+                        # The response may identify a per-model RPM/TPM/RPD cap,
+                        # while another configured model can still be available.
                         break
                     transient = exc.code in {408, 425, 429} or 500 <= exc.code <= 599
                     if transient and attempt < attempts - 1:
@@ -1801,8 +1807,6 @@ def create_background_response(
             if gemini_network_timed_out:
                 failures.append("Gemini model timed out; continuing to the next configured Gemini model.")
                 gemini_network_timed_out = False
-            if gemini_quota_exhausted:
-                break
             if provider_deadline - time.monotonic() <= 20.0:
                 failures.append("Gemini model rotation stopped early to preserve time for independent provider failover.")
                 break
