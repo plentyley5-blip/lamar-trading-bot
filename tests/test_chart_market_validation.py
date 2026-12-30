@@ -991,7 +991,7 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(checked["risk_reward"], "1:1.6")
         self.assertTrue(any("WAITING SCALP PLAN REBUILT" in item for item in checked["warnings"]))
 
-    def test_ready_scalp_with_invalid_structural_stop_is_still_rejected(self):
+    def test_ready_scalp_with_invalid_structural_stop_rebuilds_verified_waiting_plan(self):
         result = buy_result(
             setup_status="READY",
             order_type="MARKET",
@@ -1006,9 +1006,15 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(checked["signal"], "BUY")
         self.assertEqual(checked["setup_status"], "WAITING")
         self.assertEqual(checked["order_type"], "WAIT")
-        self.assertEqual(checked["market_validation_status"], "STRUCTURAL_STOP")
-        self.assertEqual(checked["entry"], "")
-        self.assertEqual(checked["stop_loss"], "")
+        self.assertEqual(checked["market_validation_status"], "PASSED")
+        self.assertAlmostEqual(checked["entry_price"], 1.0995)
+        self.assertAlmostEqual(checked["stop_price"], 1.09865)
+        self.assertAlmostEqual(checked["take_profit_1_price"], 1.10086)
+        self.assertAlmostEqual(checked["take_profit_2_price"], 1.1012)
+        self.assertTrue(all(checked[key] for key in (
+            "entry", "stop_loss", "take_profit_1", "take_profit_2", "risk_reward"
+        )))
+        self.assertTrue(any("REBUILT AFTER STRUCTURAL-STOP CHECK" in item for item in checked["warnings"]))
 
     def test_waiting_buy_without_ai_levels_gets_verified_conditional_levels(self):
         result = buy_result(
