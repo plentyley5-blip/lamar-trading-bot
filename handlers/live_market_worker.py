@@ -185,7 +185,10 @@ def _process_one():
     combos=[(symbol,interval) for symbol in INSTRUMENTS for interval in INTERVALS]
     symbol,interval=combos[index%len(combos)]
     if not SYMBOLS.get(symbol): return {"scanned":True,"instrument":symbol,"timeframe":interval,"reason":"provider_symbol_unavailable"}
-    if claim_provider_credits(1,credit_limit=8,window_seconds=60)<1:
+    # Reserve three of the shared eight Twelve Data credits for a user-
+    # initiated chart analysis (4H candles, 15M candles and a live quote).
+    # Background scanning must never consume the entire minute allowance.
+    if claim_provider_credits(1,credit_limit=5,window_seconds=60)<1:
         return {"scanned":False,"reason":"shared_minute_credit_budget_reached"}
     data=_candles(symbol,interval,os.environ.get("TWELVE_DATA_API_KEY","").strip())
     signal=_evaluate(symbol,interval,data.get("candles"))
