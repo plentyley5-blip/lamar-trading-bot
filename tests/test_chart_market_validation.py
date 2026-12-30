@@ -488,7 +488,7 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(checked["market_validation_status"], "PASSED")
         self.assertEqual(checked["risk_reward"], "1:1.5")
 
-    def test_final_waiting_guard_fills_tp2_and_rejects_incomplete_plan(self):
+    def test_final_waiting_guard_fills_tp2_and_preserves_direction_without_exact_levels(self):
         valid = ensure_waiting_plan_complete({
             "signal": "SELL",
             "setup_status": "WAITING",
@@ -518,11 +518,14 @@ class ChartMarketValidationTests(unittest.TestCase):
             "take_profit_2_price": 0,
             "warnings": [],
         }, "SCALP")
-        self.assertEqual(incomplete["signal"], "NO TRADE")
-        self.assertEqual(incomplete["setup_status"], "NO_SETUP")
-        self.assertEqual(incomplete["order_type"], "NONE")
+        self.assertEqual(incomplete["signal"], "SELL")
+        self.assertEqual(incomplete["setup_status"], "WAITING")
+        self.assertEqual(incomplete["order_type"], "WAIT")
         self.assertEqual(incomplete["entry"], "")
-        self.assertTrue(any("WAITING_PLAN_INCOMPLETE" in x for x in incomplete["warnings"]))
+        self.assertEqual(incomplete["stop_loss"], "")
+        self.assertEqual(incomplete["take_profit_1"], "")
+        self.assertEqual(incomplete["risk_reward"], "")
+        self.assertTrue(any("DIRECTIONAL SETUP RETAINED" in x for x in incomplete["warnings"]))
 
 
     def test_reward_to_risk_materially_below_150_still_fails(self):
