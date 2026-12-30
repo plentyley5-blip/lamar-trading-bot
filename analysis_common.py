@@ -2387,6 +2387,49 @@ def parse_completed_response(
             setup_status = "WAITING"
             order_type = "WAIT"
 
+    # Reconcile contradictory model fields before collapsing the result to NO TRADE.
+    # Some Gemini responses describe a complete, directional plan in their exact
+    # numeric fields but incorrectly label setup_status=NO_SETUP (or signal=NO TRADE).
+    # Recover only when the numeric geometry itself unambiguously proves BUY/SELL,
+    # TP1 is at least 1.50R, TP2 is beyond TP1, and the required charts are CLEAR.
+    # The recovered idea is WAITING only; the independent market validator still
+    # decides whether it can survive live-price, trend, ATR and structure checks.
+    if setup_status in {"INVALID", "NO_SETUP"} and chart_quality_status == "CLEAR":
+        if None not in (entry_price, stop_price, tp1_price, tp2_price):
+            risk = abs(entry_price - stop_price)
+            reward = abs(tp1_price - entry_price)
+            buy_geometry = (
+                stop_price < entry_price < tp1_price < tp2_price
+            )
+            sell_geometry = (
+                tp2_price < tp1_price < entry_price < stop_price
+            )
+            exact_direction = (
+                "BUY" if buy_geometry else "SELL" if sell_geometry else ""
+            )
+            if (
+                exact_direction
+                and risk > 0
+                and reward / risk >= 1.50
+                and duration
+                and duration.upper() not in {
+                    "N/A", "N/A — NO VALID TRADE SETUP",
+                    "NOT RELIABLY ESTIMABLE FROM THE AVAILABLE CHART EVIDENCE",
+                }
+            ):
+                signal = exact_direction
+                setup_status = "WAITING"
+                order_type = "WAIT"
+                recovery_note = (
+                    "DECISION CONSISTENCY RECOVERY — the AI returned a complete "
+                    "directional price plan but marked it NO_SETUP/INVALID. Exact "
+                    "price geometry and TP1 reward-to-risk were internally valid, "
+                    "so the plan is retained as WAITING for independent market "
+                    "validation. This is not an executable order."
+                )
+                if recovery_note not in warnings:
+                    warnings.append(recovery_note)
+
     if setup_status in {"INVALID", "NO_SETUP"}:
         order_type = "NONE"
         signal = "NO TRADE"
