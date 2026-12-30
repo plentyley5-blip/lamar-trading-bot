@@ -1677,6 +1677,14 @@ def validate_chart_analysis(result, market_context, trade_focus):
                         and stop >= swing_high + required_structure_buffer - 1e-9
                     )
                 if rebuilt_geometry_valid and rebuilt_structure_valid:
+                    # The replacement is a conditional pending plan, not the
+                    # original market entry. Keep it in WAITING state so the
+                    # normal market-entry distance check cannot discard its
+                    # newly calculated limit reference.
+                    result["setup_status"] = "WAITING"
+                    result["order_type"] = "WAIT"
+                    setup = "WAITING"
+                    order_type = "WAIT"
                     risk = abs(entry - stop)
                     reward = abs(target - entry)
                     ratio = reward / risk if risk > 0 else 0.0
