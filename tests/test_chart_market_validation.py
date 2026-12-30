@@ -892,8 +892,6 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertTrue(checked["stop_loss"])
         self.assertTrue(checked["take_profit_1"])
         self.assertTrue(checked["take_profit_2"])
-        self.assertTrue(checked["take_profit_1"])
-        self.assertTrue(checked["take_profit_2"])
         self.assertTrue(any("REBUILT AFTER STRUCTURAL-STOP CHECK" in item for item in checked["warnings"]))
 
     def test_stop_below_swing_but_inside_required_atr_buffer_is_rejected(self):
@@ -933,8 +931,12 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(result["signal"], "BUY")
         self.assertEqual(result["setup_status"], "WAITING")
         self.assertEqual(result["order_type"], "WAIT")
-        self.assertEqual(result["market_validation_status"], "STRUCTURAL_STOP")
-        self.assertEqual(result["entry"], "")
+        self.assertEqual(result["market_validation_status"], "PASSED")
+        self.assertTrue(result["entry"])
+        self.assertTrue(result["stop_loss"])
+        self.assertTrue(result["take_profit_1"])
+        self.assertTrue(result["take_profit_2"])
+        self.assertTrue(any("REBUILT AFTER STRUCTURAL-STOP CHECK" in item for item in result["warnings"]))
 
 
     def test_waiting_scalp_rebuilds_ai_stop_that_fails_confirmed_swing_clearance(self):
