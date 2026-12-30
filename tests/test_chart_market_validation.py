@@ -135,6 +135,37 @@ class ChartMarketValidationTests(unittest.TestCase):
         self.assertEqual(context["age_seconds"], 80 * 60)
         self.assertEqual(context["candles"][-1]["time"], "2026-12-03T08:00:00Z")
 
+    def test_explicit_bearish_explanation_recovers_sell_and_builds_validated_levels(self):
+        data = market_context()
+        data["timeframes"]["4H"]["trend"] = "BEARISH"
+        data["timeframes"]["4H"]["recent_swing_high"] = {"price": 1.1015}
+        data["timeframes"]["15M"]["trend"] = "BEARISH"
+        data["timeframes"]["15M"]["recent_swing_high"] = {"price": 1.1005}
+        bars = []
+        for index in range(30):
+            high = 1.1003
+            if index == 26:
+                high = 1.1005
+            bars.append({"open": 1.1001, "high": high, "low": 1.0995, "close": 1.0998})
+        data["timeframes"]["15M"]["candles"] = bars
+        result = buy_result(
+            signal="NO TRADE", setup_status="NO_SETUP", order_type="NONE",
+            entry_price=0, stop_price=0, take_profit_1_price=0, take_profit_2_price=0,
+            entry="", stop_loss="", take_profit_1="", take_profit_2="",
+            observed_current_price=1.1000,
+            explanation="Both 4H context and 15M execution structure are aligned in a bearish trend.",
+            data_analysis="Bearish continuation channel breakdown on 15M with strong bearish displacement.",
+        )
+        checked = validate_chart_analysis(result, data, "SCALP")
+        self.assertEqual(checked["signal"], "SELL")
+        self.assertEqual(checked["setup_status"], "WAITING")
+        self.assertEqual(checked["order_type"], "WAIT")
+        self.assertGreater(checked["entry_price"], 0)
+        self.assertGreater(checked["stop_price"], checked["entry_price"])
+        self.assertLess(checked["take_profit_1_price"], checked["entry_price"])
+        self.assertLess(checked["take_profit_2_price"], checked["take_profit_1_price"])
+        self.assertTrue(checked["risk_reward"].startswith("1:"))
+
     def test_missing_market_data_preserves_direction_but_withholds_order(self):
         result = validate_chart_analysis(buy_result(confidence=78), {
             "status": "UNAVAILABLE",
