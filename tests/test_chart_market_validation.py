@@ -574,7 +574,10 @@ class ChartMarketValidationTests(unittest.TestCase):
 
         checked = validate_chart_analysis(result, market_context(), "SCALP")
 
-        self.assertEqual(checked["signal"], "NO TRADE")
+        self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["setup_status"], "WAITING")
+        self.assertEqual(checked["order_type"], "WAIT")
+        self.assertEqual(checked["entry"], "")
         self.assertEqual(checked["market_validation_status"], "POOR_RISK_REWARD")
 
     def test_low_reward_to_risk_is_rejected(self):
@@ -583,7 +586,9 @@ class ChartMarketValidationTests(unittest.TestCase):
             market_context(),
             "SCALP",
         )
-        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["setup_status"], "WAITING")
+        self.assertEqual(result["order_type"], "WAIT")
         self.assertEqual(result["market_validation_status"], "POOR_RISK_REWARD")
 
     def test_limit_order_must_be_on_correct_side_and_near_market(self):
@@ -826,10 +831,25 @@ class ChartMarketValidationTests(unittest.TestCase):
             take_profit_2_price=3780.0,
         )
         checked = validate_chart_analysis(result, data, "SCALP")
-        self.assertEqual(checked["signal"], "NO TRADE")
+        self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["setup_status"], "WAITING")
+        self.assertEqual(checked["order_type"], "WAIT")
         self.assertEqual(checked["market_validation_status"], "VOLATILITY_RISK")
         self.assertEqual(checked["entry"], "")
         self.assertEqual(checked["stop_loss"], "")
+
+    def test_sell_direction_survives_structural_stop_rejection_without_levels(self):
+        data = market_context()
+        data["timeframes"]["15M"]["recent_swing_high"] = {"price": 1.1010}
+        result = sell_result(stop_price=1.1009, stop_loss="1.1009")
+        checked = validate_chart_analysis(result, data, "SCALP")
+        self.assertEqual(checked["signal"], "SELL")
+        self.assertEqual(checked["setup_status"], "WAITING")
+        self.assertEqual(checked["order_type"], "WAIT")
+        self.assertEqual(checked["market_validation_status"], "STRUCTURAL_STOP")
+        self.assertEqual(checked["entry"], "")
+        self.assertEqual(checked["stop_loss"], "")
+        self.assertTrue(any("DIRECTIONAL SETUP RETAINED" in x for x in checked["warnings"]))
 
     def test_stop_below_swing_but_inside_required_atr_buffer_is_rejected(self):
         data = market_context()
@@ -839,7 +859,9 @@ class ChartMarketValidationTests(unittest.TestCase):
             data,
             "SCALP",
         )
-        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["setup_status"], "WAITING")
+        self.assertEqual(result["order_type"], "WAIT")
         self.assertEqual(result["market_validation_status"], "STRUCTURAL_STOP")
 
     def test_stop_with_sufficient_swing_clearance_but_less_than_080_atr_is_rejected(self):
@@ -848,7 +870,9 @@ class ChartMarketValidationTests(unittest.TestCase):
             market_context(),
             "SCALP",
         )
-        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["setup_status"], "WAITING")
+        self.assertEqual(result["order_type"], "WAIT")
         self.assertEqual(result["market_validation_status"], "VOLATILITY_RISK")
 
     def test_buy_stop_must_be_below_latest_confirmed_swing_low(self):
@@ -936,7 +960,9 @@ class ChartMarketValidationTests(unittest.TestCase):
 
         checked = validate_chart_analysis(result, market_context(), "SCALP")
 
-        self.assertEqual(checked["signal"], "NO TRADE")
+        self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["setup_status"], "WAITING")
+        self.assertEqual(checked["order_type"], "WAIT")
         self.assertEqual(checked["market_validation_status"], "STRUCTURAL_STOP")
 
     def test_waiting_buy_without_ai_levels_gets_verified_conditional_levels(self):
@@ -1167,7 +1193,9 @@ class ChartMarketValidationTests(unittest.TestCase):
 
         checked = validate_chart_analysis(result, market_context(), "SCALP")
 
-        self.assertEqual(checked["signal"], "NO TRADE")
+        self.assertEqual(checked["signal"], "BUY")
+        self.assertEqual(checked["setup_status"], "WAITING")
+        self.assertEqual(checked["order_type"], "WAIT")
         self.assertEqual(checked["market_validation_status"], "SCALP_TP2_WINDOW_EXCEEDED")
         self.assertEqual(checked["take_profit_2_price"], 0.0)
 
