@@ -1636,12 +1636,15 @@ def validate_chart_analysis(result, market_context, trade_focus):
         )
 
     if structural_stop_invalid:
-        # A WAITING scalp is a conditional plan, not an active position. If
-        # the AI's stop failed the independent pivot clearance, rebuild the
-        # whole plan from the verified 15M pullback pivot rather than throwing
-        # away a valid directional setup or silently widening a live trade.
+        # If the AI stop fails independent pivot clearance, only a scalp may
+        # be rebuilt as a fresh conditional retest plan from verified structure.
+        # The replacement is always WAIT, never an executable market order.
         rebuilt = False
-        if trade_focus == "SCALP" and setup == "WAITING" and order_type == "WAIT":
+        if trade_focus == "SCALP":
+            # A bad AI stop must not erase an otherwise valid directional
+            # scalp when verified 15M structure can produce a safe retest plan.
+            # Rebuild the ENTIRE plan from a confirmed pivot, then downgrade
+            # it to WAIT. Never silently widen/replace a live market stop.
             _clear_levels(result)
             rebuilt = _derive_waiting_reference_levels(
                 result, signal, current, swing, execution_atr, max_pending_distance
