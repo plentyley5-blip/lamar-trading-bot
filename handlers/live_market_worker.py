@@ -6,7 +6,7 @@ from analysis_common import json_response
 from api.lm_push import notify_user_ids
 from api.user_security import get_supabase_service_key, get_supabase_url
 from handlers.market_candles import SYMBOLS, _candles
-from service_cache import claim_provider_credits
+from service_cache import claim_provider_credits, write_shared_cache
 
 INSTRUMENTS = [
  "EURUSD","GBPUSD","USDJPY","USDCHF","USDCAD","AUDUSD","NZDUSD",
@@ -191,6 +191,13 @@ def _process_one():
     if claim_provider_credits(1,credit_limit=5,window_seconds=60)<1:
         return {"scanned":False,"reason":"shared_minute_credit_budget_reached"}
     data=_candles(symbol,interval,os.environ.get("TWELVE_DATA_API_KEY","").strip())
+    # Keep the shared chart-analysis cache warm from the same provider response.
+    # Without this write, the scanner spends credits fetching fresh candles but
+    # chart analysis continues reading days-old cached 4H/15M history.
+    try:
+        write_shared_cache("market_candles_{}_{}".format(symbol,interval),data)
+    except Exception as cache_error:
+        print("live market cache warm failed:",type(cache_error).__name__)
     signal=_evaluate(symbol,interval,data.get("candles"))
     if not signal: return {"scanned":True,"instrument":symbol,"timeframe":interval,"alert":False}
     alert=_insert_alert(signal)
